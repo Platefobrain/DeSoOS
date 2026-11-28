@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# The reliability rules of v0.84 must be caught by their tests when switched off:
+#
+#   tests/reliability-mutants.sh            (KVM by default – a full run per mutant, about 20 min)
+#   ACCEL=tcg tests/reliability-mutants.sh
+#
+# For each mutant (DESO_RELIAB_MUTANT, build.sh) a self-test build and a full tests/test.sh run;
+# the run must FAIL, and in the expected suite:
+#   nolimit     libdeso waits for init practically without a limit  -> SERVICES TEST
+#   noservices  the reset before a new init skips ending the services -> USB DISK TEST 3/3
+#   nocheck     the reset skips its final check of what is left      -> USB DISK TEST 3/3
+# (No mutant for the order "unmount, then usbd": usbd ends on its own when init's channels close,
+# before the reset starts, so the order cannot be observed – and with DeSoFS committing every
+# operation it changes nothing; docs/ARCHITECTURE.md "init ends".)
+# Logs: logs/mutant-NAME.log (the QEMU log of the first start) and logs/mutant-NAME.out.
+# Ends with a self-test build without a mutant in build/ (as tests/test.sh leaves it).
+# Exit code: 0 every mutant caught, 1 one was not caught (or a build failed).
+set -uo pipefail
+
+T="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(dirname "$T")"
+cd "$ROOT"
+export ACCEL="${ACCEL:-kvm}"
+mkdir -p logs
+
+declare -A WANT=(
+  [nolimit]="[SERVICES TEST] FAIL"
+  [noservices]="[USB DISK TEST] FAIL: 3/3"
+  [nocheck]="[USB DISK TEST] FAIL: 3/3"
+)
+FAILED=0
+for m in nolimit noservices nocheck; do
+  echo "mutant $m: building..."
+  if ! DESO_RELIAB_MUTANT="$m" ./build.sh --selftest > "logs/mutant-$m.out" 2>&1; then
+    tail -n 20 "logs/mutant-$m.out"
+    echo "FAIL - ./build.sh --selftest with the mutant $m"
+    FAILED=1
+    continue
+  fi
+  echo "mutant $m: running tests/test.sh ($ACCEL)..."
+  tests/test.sh --no-build >> "logs/mutant-$m.out" 2>&1
+  CODE=$?
+  cp logs/test.log "logs/mutant-$m.log"
+  line="$(grep -F -m1 "${WANT[$m]}" logs/test.log)"
+  if [ "$CODE" != 0 ] && [ -n "$line" ]; then
+    echo "mutant $m: caught - $line"
+  else
+    echo "FAIL - mutant $m not caught (tests/test.sh code $CODE, no \"${WANT[$m]}\" in the log)"
+    FAILED=1
+  fi
+done
+echo "self-test build without a mutant..."
+if ! env -u DESO_RELIAB_MUTANT ./build.sh --selftest > logs/mutant-none.out 2>&1; then
+  tail -n 20 logs/mutant-none.out
+  echo "FAIL - ./build.sh --selftest without a mutant"
+  exit 1
+fi
+if [ "$FAILED" = 0 ]; then
+  echo "PASS - 3/3 mutants caught"
+  exit 0
+fi
+echo "FAIL - see logs/mutant-*.out"
+exit 1

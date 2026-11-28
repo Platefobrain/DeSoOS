@@ -48,6 +48,18 @@ if [ -n "${DESO_PKG_MUTANT:-}" ]; then
   esac
   [ "$MODE" = "selftest" ] || { echo "DESO_PKG_MUTANT only with --selftest"; exit 1; }
 fi
+# DESO_RELIAB_MUTANT (tests/reliability-mutants.sh): one reliability rule switched off – only
+# with --selftest, only a known name; the kernel and libdeso get it.
+RELIAB_CFG=()
+if [ -n "${DESO_RELIAB_MUTANT:-}" ]; then
+  case "$DESO_RELIAB_MUTANT" in
+    nolimit|noservices|nocheck) ;;
+    *) echo "DESO_RELIAB_MUTANT: nolimit, noservices or nocheck (got: $DESO_RELIAB_MUTANT)"; exit 1 ;;
+  esac
+  [ "$MODE" = "selftest" ] || { echo "DESO_RELIAB_MUTANT only with --selftest"; exit 1; }
+  RELIAB_CFG=(--cfg "reliab_mutant=\"$DESO_RELIAB_MUTANT\"")
+fi
+RELIAB_CHECK='cfg(reliab_mutant, values("nolimit", "noservices", "nocheck"))'
 # The random number generator's trust policy (kernel/random.rs): 0 = the source is still
 # mixed into the pool, but its entropy is not counted.  DESO_TRUST_CPU – RDSEED;
 # DESO_TRUST_BOOTLOADER – the firmware's RNG (RAW algorithm).  Default 1 (counted).
@@ -135,6 +147,8 @@ rustc \
   -C opt-level=2 \
   -C codegen-units=1 \
   --check-cfg 'cfg(feature, values("unstable"))' \
+  --check-cfg "$RELIAB_CHECK" \
+  "${RELIAB_CFG[@]}" \
   -o build/user/liblibdeso.rlib \
   sdk/libdeso/src/lib.rs || { echo "ERROR: sdk/libdeso does not build"; exit 1; }
 INITRD=build/user/initrd.rs.tmp
@@ -164,6 +178,8 @@ for src in user/bin/*.rs; do
     EXTRA_CFG=(--cfg selftest)
     [ -n "${DESO_PKG_MUTANT:-}" ] && EXTRA_CFG+=(--cfg "pkg_mutant=\"$DESO_PKG_MUTANT\"")
   fi
+  # init's panic on request (INIT RESTART TEST: /tmp/init-panic) – only in the self-test image.
+  [ "$name" = init ] && [ "$MODE" = "selftest" ] && EXTRA_CFG=(--cfg selftest)
   # The shell's pause before starting a package program (PKG TEST: a gc between the lookup and
   # exec) – only in the self-test image.
   [ "$name" = sh ] && [ "$MODE" = "selftest" ] && EXTRA_CFG=(--cfg selftest)
@@ -281,8 +297,10 @@ rustc \
   -C overflow-checks=on \
   -C link-arg=-Tkernel/linker.ld \
   --check-cfg 'cfg(selftest, desocrypto_test, desotls_test, desocrypto_no_simd)' \
+  --check-cfg "$RELIAB_CHECK" \
   --cfg desocrypto_no_simd \
   "${SELFTEST_CFG[@]}" \
+  "${RELIAB_CFG[@]}" \
   -o build/kernel.elf \
   kernel/kernel.rs
 

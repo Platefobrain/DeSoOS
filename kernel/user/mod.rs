@@ -498,6 +498,11 @@ pub fn spawn_child(
     child.trusted = parent_pid == procs::init_pid();
     // Before the child becomes visible (the parent's on_exit checks this).
     parent.has_children.store(true, Ordering::SeqCst);
+    child.role = fds.iter().flatten().fold(process::ROLE_PROGRAM, |r, h| match h.obj {
+        process::Fd::Blk => process::ROLE_DISKS,
+        process::Fd::Device(_) | process::Fd::Irq(_) | process::Fd::SetTime if r == process::ROLE_PROGRAM => process::ROLE_SERVICE,
+        _ => r,
+    });
     child.fds = process::FdTable::from_vec(fds);
     let name = path.rsplit('/').next().unwrap_or(path);
     // Loading the program and building the address space happen without the BKL; the
@@ -526,6 +531,7 @@ pub const INIT_PATH: &str = "/bin/init";
 /// -> kernel shell (fallback, all diagnostic commands).
 pub fn run_init() -> ! {
     let mut failures: Vec<u64> = Vec::new();
+    let before = Resources::now();
     loop {
         let pid = match exec(INIT_PATH, &["init"], "/", &SpawnOptions { hw_root: true, sysctl: true, input: true, blk: true, settime: true, ..SpawnOptions::default() }) {
             Ok(pid) => pid,
@@ -544,6 +550,15 @@ pub fn run_init() -> ! {
             crate::time::sleep_ms(50);
         }
         procs::set_init_pid(0);
+        // A clean user space for the next init: no services of the old one left running.
+        match reset_userspace(&before) {
+            Ok(r) => serial_println!("[INIT] user space reset ({} USB volume(s) unmounted before usbd ended)", r.unmounted),
+            Err(left) => {
+                serial_println!("[INIT] user space not clean after init ended: {} - starting the kernel shell", left);
+                crate::console::print_fmt(format_args!("\x1b[1;31muser space not clean after init ended: {}\x1b[0m - kernel shell\n", left));
+                crate::shell::run()
+            }
+        }
         let now = crate::time::uptime_ms();
         failures.retain(|&t| now.saturating_sub(t) < 10_000);
         failures.push(now);
@@ -558,6 +573,139 @@ pub fn run_init() -> ! {
         crate::time::sleep_ms(200);
     }
 }
+
+/// What user space holds of the machine, compared before the first init and after
+/// `reset_userspace`: everything here is tied to a process and released by the kernel when the
+/// process ends.  Not covered (not tied to a process): what a device was told to do by DMA
+/// before its service ended – that waits for the IOMMU (docs/RELEASE.md, limitations).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Resources {
+    /// PCI devices claimed by services (dev_claim).
+    pub devices: usize,
+    /// Free MSI vectors (services' interrupts come from them).
+    pub msi_free: usize,
+    /// USB disks registered by usbd (blk_attach).
+    pub usb_disks: usize,
+    /// Live channels (every one has an end in some process or message).
+    pub channels: usize,
+}
+
+impl Resources {
+    pub fn now() -> Resources {
+        let devices = (0..crate::drivers::pci::devices().len()).filter(|&i| crate::drivers::pci::owner(i) == crate::drivers::pci::OWNER_USER).count();
+        Resources {
+            devices,
+            msi_free: crate::arch::x86_64::msi::free_count(),
+            usb_disks: ublk::count(),
+            channels: channel::LIVE_CHANNELS.load(Ordering::SeqCst),
+        }
+    }
+}
+
+/// Ends every process of `role` (or every process when `role` is None) and waits up to `ms` for
+/// them to be gone; the names of those still there.
+fn end_processes(role: Option<u8>, ms: u64) -> Vec<alloc::string::String> {
+    let pick = |t: &sched::TaskInfo| t.user && role.is_none_or(|r| sched::with_process(t.id, |p| p.role).unwrap_or(r) == r);
+    for t in sched::tasks().into_iter().filter(|t| pick(t)) {
+        let _ = sched::request_exit(t.id);
+    }
+    let end = crate::time::uptime_ms() + ms;
+    loop {
+        sched::reap();
+        let left: Vec<alloc::string::String> = sched::tasks().into_iter().filter(|t| pick(t)).map(|t| alloc::format!("{} (pid {})", t.name, t.id)).collect();
+        if left.is_empty() || crate::time::uptime_ms() >= end {
+            return left;
+        }
+        crate::time::sleep_ms(20);
+    }
+}
+
+/// After init ended, before the next one starts (docs/ARCHITECTURE.md "init ends"): the old
+/// services must not keep running beside new ones.  In order:
+///   1. every file system synced, each one's result logged (a failure does not stop the reset –
+///      DeSoFS commits each operation, and a rw mount always runs `desofs check` first);
+///   2. programs (the shell and what it started, test programs) ended – up to 2 s;
+///   3. the USB volumes still mounted are unmounted, the stick's write registration withdrawn (the
+///      same way as `desofs unmount`).  usbd usually has ended by then on its own – a service
+///      ends when init's channels close – and /disk went the way of a pulled stick (every DeSoFS
+///      operation is committed before it returns, so nothing waits in memory); this step is
+///      for a service that stays, and the order matters once a file system buffers writes;
+///   4. services ended (netd, the time service…), then the disk services (usbd) – up to 5 s each;
+///   5. checked: no user process left, and devices, MSI vectors, USB disks and channels back to
+///      what they were before the first init.  Anything left – Err (the caller starts the kernel
+///      shell: two copies of the services would fight over the same devices).
+/// What the reset did (logged).
+#[derive(Clone, Copy, Debug)]
+pub struct ResetReport {
+    /// USB volumes unmounted in step 3 while usbd still served them.
+    pub unmounted: usize,
+}
+
+pub fn reset_userspace(before: &Resources) -> Result<ResetReport, alloc::string::String> {
+    let t0 = crate::time::uptime_ms();
+    // 1.
+    for (path, r) in crate::fs::sync_each() {
+        match r {
+            Ok(()) => serial_println!("[INIT] reset 1/5 sync {}: OK", path),
+            Err(e) => serial_println!("[INIT] reset 1/5 sync {}: failed ({}) - unmounted below anyway", path, e),
+        }
+    }
+    // 2.
+    let left = end_processes(Some(process::ROLE_PROGRAM), 2000);
+    serial_println!("[INIT] reset 2/5 programs ended{}", if left.is_empty() { alloc::string::String::new() } else { alloc::format!(", still there: {}", left.join(", ")) });
+    // 3.
+    let (lines, unmounted) = usbdisk::release_all();
+    for line in lines {
+        serial_println!("[INIT] reset 3/5 {}", line);
+    }
+    // 4.  (Mutant "noservices": skipped.)
+    #[cfg(not(reliab_mutant = "noservices"))]
+    let (left1, left2, left3) = (end_processes(Some(process::ROLE_SERVICE), 5000), end_processes(Some(process::ROLE_DISKS), 5000), end_processes(None, 2000));
+    #[cfg(reliab_mutant = "noservices")]
+    let (left1, left2, left3): (Vec<alloc::string::String>, Vec<alloc::string::String>, Vec<alloc::string::String>) = (Vec::new(), Vec::new(), Vec::new());
+    serial_println!("[INIT] reset 4/5 services ended, then disk services");
+    // Mutant "nocheck": step 5 skipped.
+    #[cfg(reliab_mutant = "nocheck")]
+    return Ok(ResetReport { unmounted });
+    // 5.
+    let mut problems: Vec<alloc::string::String> = Vec::new();
+    for l in left1.iter().chain(&left2).chain(&left3) {
+        problems.push(alloc::format!("process {} did not end", l));
+    }
+    let mut now = Resources::now();
+    let end = crate::time::uptime_ms() + 3000;
+    // usbd's disks go and channels close a moment after the processes.
+    while now != *before && crate::time::uptime_ms() < end {
+        crate::time::sleep_ms(20);
+        sched::reap();
+        now = Resources::now();
+    }
+    if now.devices != before.devices {
+        problems.push(alloc::format!("{} devices still claimed (were {})", now.devices, before.devices));
+    }
+    if now.msi_free != before.msi_free {
+        problems.push(alloc::format!("{} MSI vectors free (were {})", now.msi_free, before.msi_free));
+    }
+    if now.usb_disks != before.usb_disks {
+        problems.push(alloc::format!("{} USB disks registered (were {})", now.usb_disks, before.usb_disks));
+    }
+    if now.channels != before.channels {
+        problems.push(alloc::format!("{} channels alive (were {})", now.channels, before.channels));
+    }
+    #[cfg(selftest)]
+    if RESET_LEAK_FOR_TEST.load(Ordering::SeqCst) {
+        problems.push(alloc::string::String::from("a resource kept on purpose (test)"));
+    }
+    if !problems.is_empty() {
+        return Err(problems.join("; "));
+    }
+    serial_println!("[INIT] reset 5/5 user space clean in {} ms - starting a new init", crate::time::uptime_ms() - t0);
+    Ok(ResetReport { unmounted })
+}
+
+/// Self-tests: the check of step 5 must stop the restart when something is left.
+#[cfg(selftest)]
+pub static RESET_LEAK_FOR_TEST: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// First entry of a process task (ring 0, process CR3 already loaded).
 /// Asm programs: RSP = USER_STACK_TOP; ELF: RSP points to argc.

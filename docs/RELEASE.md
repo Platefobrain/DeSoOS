@@ -49,6 +49,20 @@ timings move by ±15% from run to run on the same build).
 - limits are global, not per user: 1024 processes, kernel memory reserve, 16 MiB of IPC buffers, 24 MiB ramfs; kernel heap 64 MiB
 - `read(0)` reads a whole line; background processes compete with the shell for the keyboard (`readkey`/`read` – first come, first served)
 
+**Services**
+- no watchdog for a service that is alive but no longer answers: init restarts a service only when it ends; clients
+  get `ERROR_TIMED_OUT` from libdeso's limits (5 s for init, 10 s for netd's UDP open, 30 s / 60 s in netget and
+  desopkg), and `kill <name>` restarts it by hand
+- a service marked broken (5 failures in 30 s) stays so until the system restarts – no `services start`
+- no explicit stop for services: a service ends when init closes its channels; when init dies, usbd goes before the
+  kernel's reset can unmount the stick, so /disk goes as if the stick were pulled – harmless with DeSoFS (every
+  operation committed before it returns), needed once a file system buffers writes
+- the reset before a new init checks only what the kernel ties to a process (devices claimed by services, MSI vectors,
+  USB disks, channels); DMA a device was told to do before its service ended is not stopped – that needs the IOMMU
+  (planned next)
+- the reset's sync step has no time limit of its own; it is bounded by the disks' own limits (a USB disk is dropped
+  after 3 timeouts in a row)
+
 **Packages (desopkg)**
 - one repository and one key (`decodesoft-2026-01`): no second key for a key change yet, no revocation – a lost or
   leaked private key means a new image with a new key
@@ -250,6 +264,65 @@ timings move by ±15% from run to run on the same build).
 - soak leak checks compare kernel counters and handle counts at checkpoints (with tolerances: free frames 1 MiB,
   kernel heap 512 KiB, the console scrollback counted apart) – no per-allocation tracking like kmemleak; a slow leak
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
+
+---
+
+## v0.84.0 — 2026-11-28
+
+**Status: IPC and service reliability – a failing service must not hang programs, leave old services behind or
+damage data. ABI 1.0, the kernel's IPC and the frozen `sdk/compat/abi-1.0` are unchanged.**
+
+### What is new (details: `CHANGELOG.md`)
+
+- Client limits in libdeso: requests to init give `ERROR_TIMED_OUT` after 5 s (also a full queue), `udp_open_via` waits
+  for netd at most 10 s; netget / desopkg: 30 s for netd's answer to a connection, at most 60 s without data.
+- init ends → a clean user space: the kernel syncs, ends programs, unmounts what is still mounted, ends the services
+  and usbd, and starts a new init only when no process is left and devices, MSI vectors, USB disks and channels are
+  back to what they were – otherwise the kernel shell.
+- Tests: SERVICES TEST against silent / closed fake services; USB DISK TEST 2/3 kills usbd during writes to /disk
+  (no code change needed); 3/3 makes init end twice (a panic, then killed); `tests/reliability-mutants.sh`;
+  `test.sh` timeout 720 s.
+
+### Tests (build machine, 2026-11-28)
+
+The numbers below were taken on the last build before the version number moved to 0.84.0 (`ver=0.83.0` in the
+`[RESULT-…]` lines); the code is the same. With `ver=0.84.0`: TCG **PASS** 526 s, KVM **PASS** 440 s, 354 tests, soak
+leaks 0.
+
+- `tests/test.sh` (TCG, 4 CPUs): **PASS**, 521 s (restart 23 s, USB restart 6 s, one stick 9 s, soak 130 s), 45/45
+  suites, ABI host 5/5, pkg host 6/6, 354 tests, soak leaks 0, errors 0.
+- `ACCEL=kvm tests/test.sh`: **PASS**, 437 s (restart 13 s, USB restart 5 s, one stick 8 s, soak 126 s), the same
+  counts, soak leaks 0, errors 0.
+- USB DISK TEST 2/3 (KVM): usbd killed during writes – the writer stopped with an error 7–12 ms after the kill, /disk
+  back read-write, the 3 committed versions all there, each file one whole version. 3/3: the reset took 53–63 ms,
+  the next init had usbd, netd and echod once each and /disk back with the file written just before.
+- `tests/sdk-test.sh`: 13/13 (TCG and KVM). `ACCEL=kvm tests/pkg-test.sh`: **PASS** (196 + 279 checks, 4 power
+  losses).
+- `tests/reliability-mutants.sh` (KVM): **3/3 caught** – `nolimit` (SERVICES TEST: 60 s instead of 5), `noservices`
+  (USB DISK TEST 3/3: 2 channels of a staying service left), `nocheck` (3/3: a resource left did not stop the
+  restart). A fourth mutant (usbd ended before the unmount) was dropped: usbd ends on its own when init's channels
+  close, so the order cannot be observed.
+
+### Real hardware (test laptop, Ryzen 7 4800H, the "Wilk" stick)
+
+- Start: 6 services running (edu: no device), /disk on Wilk read-write, the time from 3 NTS operators saved to
+  `/disk/.deso/lkg`, DHCP at 15.7 s.
+- `kill usb1` (the controller Wilk is on): `sda: removed, /usb0 /disk unmounted`, usb1 restarted (pid 30, restart 1),
+  the stick back as `sdb` (generation 2) and /disk read-write again about 1.6 s after the kill; `ls /disk` shows
+  `.deso`, `bin`, `pkg`; the other services and the laptop keyboard untouched.
+
+### Performance against v0.83.0
+
+| | TCG v0.83.0 | TCG v0.84.0 | KVM v0.83.0 | KVM v0.84.0 |
+|---|---|---|---|---|
+| TLS hello (ms) | 96 | 100 | 55 | 49 |
+| DeSoFS write 8 MiB (KiB/s) | 7945 | 7787 | 16616 | 17925 |
+| DeSoFS read 8 MiB (KiB/s) | 12760 | 12487 | 53194 | 53194 |
+| 1000 files – create (ms) | 12883 | 12560 | 8488 | 8473 |
+| 1000 files – read (ms) | 3950 | 3670 | 808 | 858 |
+
+Verdict: no regression. The whole run is about 40 s longer in TCG and 35 s in KVM – the new tests wait on purpose
+(the client limits about 25 s, USB DISK TEST 3/3 two init restarts).
 
 ---
 

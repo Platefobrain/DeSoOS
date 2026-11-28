@@ -36,7 +36,7 @@ BUILD=1
 VERBOSE=0
 LOOP="${LOOP:-}"
 # Loop mode takes longer – a larger default timeout (set TIMEOUT to change it).
-if [ -n "$LOOP" ]; then TIMEOUT="${TIMEOUT:-3600}"; else TIMEOUT="${TIMEOUT:-600}"; fi
+if [ -n "$LOOP" ]; then TIMEOUT="${TIMEOUT:-3600}"; else TIMEOUT="${TIMEOUT:-720}"; fi
 # Number of QEMU cores.  More virtual CPUs than host threads =
 # long stalls (the host suspends the virtual CPU whose turn it is to take
 # the Big Kernel Lock; the watchdog reports it) – on a weak host: SMP=2 ./test.sh
@@ -95,7 +95,13 @@ if [ -n "$OLD_NAME" ]; then
   exit 1
 fi
 ABI_HOST=$(grep -ac "^\[ABI HOST TEST\] [0-9]/5 .* PASS" "$LOG_ABI" || true)
-# desopkg's formats on the host: tools/desopkg.py --test (every rule on its own, the
+
+if [ "$BUILD" = 1 ]; then
+  ./build.sh --selftest || { echo "ERROR: build failed"; exit 3; }
+fi
+
+# desopkg's formats on the host (after the build: the reserved names are the /bin of build/user –
+# an interrupted earlier build would leave it empty): tools/desopkg.py --test (every rule on its own, the
 # reserved names, pack -> index -> check) and user/lib/pkgfmt.rs compiled for the host judging the
 # same vectors (tests/pkg/pkgfmt-host.sh, logs/test-pkg.log).  The QEMU half is PKG FORMAT TEST.
 LOG_PKG="$ROOT/logs/test-pkg.log"
@@ -105,10 +111,6 @@ if ! { python3 tools/desopkg.py --test && bash tests/pkg/pkgfmt-host.sh; } > "$L
   exit 1
 fi
 PKG_HOST=$(grep -ac "^\[PKG HOST TEST\] [0-9]/6 .* PASS" "$LOG_PKG" || true)
-
-if [ "$BUILD" = 1 ]; then
-  ./build.sh --selftest || { echo "ERROR: build failed"; exit 3; }
-fi
 
 OVMF_CODE="/usr/share/OVMF/OVMF_CODE_4M.fd"
 [ -f "$OVMF_CODE" ] || OVMF_CODE="/usr/share/OVMF/OVMF_CODE.fd"

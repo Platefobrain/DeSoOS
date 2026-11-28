@@ -272,9 +272,20 @@ impl FdTable {
     }
 }
 
+/// What a process is for the shutdown before a new init (`reset_userspace`): decided at spawn
+/// from the handles it was given – only init hands out device, interrupt, disk-registration
+/// and clock handles, and a process gets no new ones of these later.
+pub const ROLE_PROGRAM: u8 = 0;
+/// Holds a device, an interrupt or the clock (netd, the time service…).
+pub const ROLE_SERVICE: u8 = 1;
+/// Registers disks (BLK – usbd): ended last, after its volumes are unmounted.
+pub const ROLE_DISKS: u8 = 2;
+
 pub struct Process {
     /// Child of init (shell, services) – may dip into the process reserve.
     pub(super) trusted: bool,
+    /// ROLE_PROGRAM / ROLE_SERVICE / ROLE_DISKS.
+    pub(super) role: u8,
     /// File sandbox: no file system access by path (open, stat, readdir,
     /// mkdir, unlink, chdir, spawn) – only the handles it was given.  Set by
     /// `spawn` with SPAWN_NO_FILES, inherited by every child, never cleared.
@@ -390,6 +401,7 @@ impl Process {
             child_gen: AtomicU64::new(0),
             key_decoder: SerialDecoder::new(),
             trusted: false,
+            role: ROLE_PROGRAM,
             no_files: false,
         }
         .counted()

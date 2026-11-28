@@ -1041,6 +1041,13 @@ fn try_concurrent_change<R>(path: &str, f: impl FnOnce(&dyn ConcurrentFs, &str) 
     Some(f(c, &rel))
 }
 
+/// Flushes every file system, each on its own: (mount point, result) – one failure does not
+/// skip the others (the reset before a new init logs each).
+pub fn sync_each() -> Vec<(String, Result<()>)> {
+    let _g = FsWrite::lock();
+    mounts().iter_mut().map(|m| (m.path.clone(), m.fs.sync())).collect()
+}
+
 /// Flushes the buffers of all file systems.
 pub fn sync_all() -> Result<()> {
     let _g = FsWrite::lock();

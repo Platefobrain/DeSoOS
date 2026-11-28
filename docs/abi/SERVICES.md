@@ -29,6 +29,22 @@ channel to netd (timekeeper), usbd / blkd, `sysctl`, edud / echod (test services
 `libdeso`: `svc_version()` / `svc_version_via(svc, timeout_ms)`, `net_version(connection, timeout_ms)`,
 `parse_version(answer, protocol)` – each gives `(major, minor)`.
 
+## Client limits
+
+A client never waits for a service without an end. `libdeso` (not the kernel – ABI 1.0 is unchanged):
+
+| Call | Waits for | Limit | Past the limit |
+|---|---|---|---|
+| `svc_list`, `svc_kill`, `svc_narrow` (and `_via`) | init's answer | 5 s | `ERROR_TIMED_OUT` |
+| every request to init, `svc_connect` too | room in init's queue (64 messages) | 5 s | `ERROR_TIMED_OUT` |
+| `udp_open_via` | netd's answer (it resolves the name and asks ARP first) | 10 s | the text `no answer from the network service within 10 s` |
+| `svc_version_via`, `net_version` | the answer | the caller's `timeout_ms` | `ERROR_TIMED_OUT` |
+
+The reply end is closed at the limit, so a late answer lands in a closed channel and is dropped. The service is
+neither told nor killed; a UDP socket netd made for a client that is gone is freed when netd finds the client's
+connection closed. A service that closed its channel is still `ERROR_CLOSED` at once (no waiting), Ctrl+C still
+`ERROR_INTERRUPTED`. Programs built with the frozen `sdk/compat/abi-1.0` keep that library's behaviour.
+
 ## svc 1.0 – the service manager (init)
 
 Every request is one message on the `svc` channel carrying **exactly one handle** – the channel end the answer goes
@@ -98,6 +114,8 @@ SERVICES TEST runs `/bin/prototest` through the real init (`init test /bin/proto
 | garbage, `svc 01.0`, `net 1.x`, an answer with a handle | `ERROR_IO` (the handle closed), no panic |
 | the service closes the channel half-way | `ERROR_CLOSED` |
 | the service never answers | `ERROR_TIMED_OUT` after the client's limit |
+| a manager / netd that stops answering (fakes) | `svc_narrow` / `svc_kill` `ERROR_TIMED_OUT` after 5 s, `udp_open_via` after 10 s, a full queue: `svc_connect` after 5 s; a closed one at once |
+| a client closes its UDP connection | netd's socket count (`udp=` in `status`) goes back |
 
 ## Compared with other systems
 

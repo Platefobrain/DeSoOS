@@ -1,7 +1,7 @@
 // USB DISK TEST – a USB stick's "DeSo system" partition as /disk (docs/ARCHITECTURE.md "A USB
 // stick as /disk").  Only in builds with --cfg selftest.
 //
-// 1/2 fake sticks with a write cache (/bin/blkdtest): `desofs format` only in a format session
+// 1/3 fake sticks with a write cache (/bin/blkdtest): `desofs format` only in a format session
 //     (ESP refused, the session counter used up – nothing written), /disk from the only
 //     candidate (rw after the probe and `desofs check`), the last known good time (rule D: a
 //     volume without the file / with an older one gets the time from memory, a stick lost
@@ -9,9 +9,14 @@
 //     candidates – none; /disk never taken away; a stick removed – decided anew; two
 //     partitions on one stick), the internal disk keeps /disk (also damaged), /disk in use,
 //     power loss at every write of an operation – the old or the new version.
-// 2/2 real usbd and the writable QEMU stick: formatted, /disk read-write, files and the LKG on
-//     it, unplugged and plugged back – /disk again with the files; it is left with the LKG and a
-//     marker for the third start (USB RESTART TEST: QEMU without virtio and NVMe).
+// 2/3 real usbd and the writable QEMU stick: formatted, /disk read-write, files and the LKG on
+//     it, unplugged and plugged back – /disk again with the files; usbd killed while files are
+//     written (each version to `tmp`, then renamed) – the writer stops with an error, /disk goes
+//     and comes back read-write, every committed version is there and every file is one whole
+//     version; it is left with the LKG and a marker for the third start (USB RESTART TEST: QEMU
+//     without virtio and NVMe).
+// 3/3 init ends (a panic, then killed) with usb0, net0, echo and /disk running – the kernel's
+//     reset of user space leaves nothing, the next init gets every service once and /disk back.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -525,6 +530,47 @@ mkdir /disk/x\ncp /bin/privtest /disk/x/netconfig\nhellod\nprimes 30\nmem\necho 
 }
 
 /// 2/2 – real usbd and the writable QEMU stick.
+/// Files written while usbd is killed: version `v` of the content, the whole file decided
+/// by `v` alone (its number in the first line, then a pattern of it), so any file read back
+/// is either exactly one version or damage.
+fn kill_content(v: u64) -> Vec<u8> {
+    let mut b = alloc::format!("version {:012}\n", v).into_bytes();
+    let mut x = v.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    while b.len() < 16 * 1024 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        b.push(x as u8);
+    }
+    b
+}
+
+/// Last version renamed into place (`/disk/kill/f<v>` – the rename returned Ok, so it is
+/// committed), the writer's end (1 = stopped by an error, 2 = ran out of time).
+static KILL_COMMITTED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static KILL_DONE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// The writer: each version into `tmp` first, then renamed to its own name – the way a
+/// program replaces a file safely; it stops at the first error (the stick went with usbd).
+fn kill_writer(_: usize) {
+    let t0 = ticks();
+    let mut v = 1;
+    let end = loop {
+        if ticks() - t0 > 30_000 || v > 400 {
+            break 2;
+        }
+        if crate::fs::write_file("/disk/kill/tmp", &kill_content(v)).is_err() {
+            break 1;
+        }
+        if crate::fs::rename("/disk/kill/tmp", &alloc::format!("/disk/kill/f{}", v)).is_err() {
+            break 1;
+        }
+        KILL_COMMITTED.store(v, Ordering::SeqCst);
+        v += 1;
+    };
+    KILL_DONE.store(end, Ordering::SeqCst);
+}
+
 fn real_test() -> Result<String, String> {
     use crate::fs::desofs::format::format;
     let vectors0 = crate::arch::x86_64::msi::free_count();
@@ -569,7 +615,51 @@ fn real_test() -> Result<String, String> {
         ck!(wait_for(20_000, || w().is_some_and(|s| s.generation > g && s.disk_part().is_some())), "the stick plugged back did not become /disk");
         ck!(crate::fs::read_file("/disk/big").ok().as_deref() == Some(&big[..]) && crate::fs::read_file("/disk/usbrestart").ok().as_deref() == Some(marker.as_bytes()), "files after replugging");
         ck!(crate::time_lkg::file_state() == crate::time_lkg::FileState::Good && lkg_on_disk() == Some(T0 + 500), "LKG after replugging");
-        Ok(alloc::format!("formatted (session), /disk read-write, 1 MiB written in {} ms, LKG {} saved, unplugged -> /disk gone (no volume), plugged back -> /disk again with the files and the LKG", w_ms, T0 + 500))
+        // usbd killed while files are written to /disk: the writes end with an error (no
+        // hang), /disk goes, init restarts usbd, /disk comes back read-write (desofs check
+        // first), and every file is one whole version – nothing half-written, nothing
+        // committed lost.
+        ck!(crate::fs::mkdir("/disk/kill").is_ok(), "mkdir /disk/kill");
+        KILL_COMMITTED.store(0, Ordering::SeqCst);
+        KILL_DONE.store(0, Ordering::SeqCst);
+        let g_kill = w().map(|s| s.generation).unwrap_or(0);
+        ck!(crate::sched::spawn("kill-writer", kill_writer, 0).is_ok(), "writer task");
+        ck!(wait_for(20_000, || KILL_COMMITTED.load(Ordering::SeqCst) >= 3), "the writer committed {} versions in 20 s", KILL_COMMITTED.load(Ordering::SeqCst));
+        let usbd = sched::tasks().into_iter().find(|t| t.user && t.name.contains("usbd"));
+        ck!(usbd.as_ref().is_some_and(|t| sched::request_exit(t.id)), "usbd not found / not killed");
+        let t_kill = ticks();
+        ck!(wait_for(10_000, || KILL_DONE.load(Ordering::SeqCst) != 0), "the writer still writing 10 s after usbd was killed");
+        let stop_ms = ticks() - t_kill;
+        ck!(KILL_DONE.load(Ordering::SeqCst) == 1, "the writer ran out of time instead of getting an error");
+        let committed = KILL_COMMITTED.load(Ordering::SeqCst);
+        ck!(wait_for(15_000, || mounted("/disk").is_none()), "/disk still mounted after usbd was killed");
+        ck!(crate::time_lkg::file_state() == crate::time_lkg::FileState::NoVolume, "LKG file state after usbd was killed: {:?}", crate::time_lkg::file_state());
+        ck!(wait_for(30_000, || w().is_some_and(|s| s.generation > g_kill && s.disk_part().is_some())), "/disk not back after init restarted usbd");
+        ck!(!crate::fs::is_read_only("/disk/kill/x"), "/disk read-only after the usbd restart");
+        ck!(crate::time_lkg::file_state() == crate::time_lkg::FileState::Good, "LKG after the usbd restart: {:?}", crate::time_lkg::file_state());
+        let names: Vec<String> = crate::fs::read_dir("/disk/kill").map_err(|e| alloc::format!("/disk/kill: {}", e))?.into_iter().map(|e| e.name).collect();
+        let mut found = 0u64;
+        for name in &names {
+            if name == "tmp" {
+                continue;
+            }
+            let v: u64 = name.strip_prefix('f').and_then(|n| n.parse().ok()).ok_or_else(|| alloc::format!("unexpected file /disk/kill/{}", name))?;
+            let data = crate::fs::read_file(&alloc::format!("/disk/kill/{}", name)).map_err(|e| alloc::format!("/disk/kill/{}: {}", name, e))?;
+            ck!(data == kill_content(v), "/disk/kill/{} is not one whole version ({} bytes)", name, data.len());
+            ck!(v <= committed + 1, "/disk/kill/{} newer than anything written", name);
+            found += 1;
+        }
+        for v in 1..=committed {
+            ck!(names.iter().any(|n| *n == alloc::format!("f{}", v)), "committed version {} lost (of {})", v, committed);
+        }
+        for name in &names {
+            let _ = crate::fs::remove(&alloc::format!("/disk/kill/{}", name));
+        }
+        let _ = crate::fs::remove("/disk/kill");
+        Ok(alloc::format!(
+            "formatted (session), /disk read-write, 1 MiB written in {} ms, LKG {} saved, unplugged -> /disk gone (no volume), plugged back -> /disk again with the files and the LKG; usbd killed during writes -> the writer stopped with an error in {} ms, /disk gone and back read-write, {} committed versions all there, {} files each one whole version",
+            w_ms, T0 + 500, stop_ms, committed, found
+        ))
     })();
     AUTO.store(false, Ordering::SeqCst);
     let _ = crate::fs::write_file("/tmp/usbw-done", b"1");
@@ -597,23 +687,141 @@ fn real_test() -> Result<String, String> {
     Ok(line)
 }
 
+/// The writable QEMU stick as ublk sees it (one "DeSo system" partition, a QEMU device).
+fn qemu_stick() -> Option<alloc::sync::Arc<super::ublk::Shared>> {
+    super::ublk::list().into_iter().find(|s| !s.gone() && s.probed() && sys_parts(s.index.load(Ordering::SeqCst)).len() == 1 && s.desc.contains("QEMU"))
+}
+
+/// User processes whose name contains `name`.
+fn running(name: &str) -> usize {
+    sched::tasks().into_iter().filter(|t| t.user && t.name.contains(name)).count()
+}
+
+/// 3/3 – init ends (docs/ARCHITECTURE.md "init ends"): twice – a panic in init, then init killed
+/// – with usb0, net0 and echo running and /disk on the stick.  A file is written to /disk just
+/// before (no sync); `user::reset_userspace` (what the kernel's init loop calls) must end every
+/// process in order, unmount /disk, and give back every device, MSI vector, USB disk and channel;
+/// the next init must get each service exactly once, /disk read-write again with the file and
+/// the LKG.  Then the check of step 5 is shown to stop a restart when something is left.
+fn init_restart_test() -> Result<String, String> {
+    macro_rules! ck {
+        ($cond:expr, $($msg:tt)*) => {
+            if !$cond {
+                return Err(alloc::format!($($msg)*));
+            }
+        };
+    }
+    let internal = block::test_set_internal(None);
+    crate::time_lkg::reset_for_test();
+    let _ = crate::fs::remove("/tmp/usbw-done");
+    let _ = crate::fs::remove("/tmp/init-panic");
+    AUTO.store(true, Ordering::SeqCst);
+    super::usbdisk::changed();
+    let before = super::Resources::now();
+    // settime: init hands the test program (usbtest hold) the clock handle too, so the kernel
+    // counts it a service – one that does NOT end when init's channels close (it waits for
+    // /tmp/usbw-done).  usbd, netd and echod end on their own when init dies; this one must be
+    // ended by the reset's step 4.
+    let opts = SpawnOptions { stdin: Some(Vec::new()), capture: true, hw_root: true, sysctl: true, input: true, blk: true, settime: true, ..SpawnOptions::default() };
+    let start = || exec("/bin/init", &["init", "test", "/bin/usbtest", "hold"], "/", &opts).map_err(|_| String::from("cannot start init"));
+    // Up: /disk from the stick read-write, usbd and netd running.
+    let up = |what: &str| -> Result<(), String> {
+        if !wait_for(40_000, || qemu_stick().is_some_and(|s| s.disk_part().is_some()) && !crate::fs::is_read_only("/disk/x")) {
+            return Err(alloc::format!("{}: /disk from the stick not read-write", what));
+        }
+        if !wait_for(20_000, || running("usbd") == 1 && running("netd") == 1) {
+            return Err(alloc::format!("{}: usbd {} / netd {} running (want 1 each)", what, running("usbd"), running("netd")));
+        }
+        Ok(())
+    };
+    let r = (|| -> Result<String, String> {
+        let mut report = Vec::new();
+        for (round, how) in ["panic", "kill"].iter().enumerate() {
+            let id = start()?;
+            up(&alloc::format!("round {} before", round + 1))?;
+            ck!(wait_for(5_000, || running("usbtest") == 1), "round {}: the test program (a service that stays) not running", round + 1);
+            let path = alloc::format!("/disk/init-{}-{}", how, ticks());
+            let body = kill_content(1000 + round as u64);
+            ck!(crate::fs::write_file(&path, &body).is_ok(), "write {}", path);
+            let t0 = ticks();
+            if *how == "panic" {
+                ck!(crate::fs::write_file("/tmp/init-panic", b"1").is_ok(), "/tmp/init-panic");
+            } else {
+                ck!(sched::request_exit(id), "init not killed");
+            }
+            ck!(wait_for(10_000, || sched::task_info(id).is_none()), "init still running 10 s after the {}", how);
+            if *how == "panic" {
+                let kind = exit_info(id).map(|i| i.kind);
+                ck!(kind == Some(ExitKind::Exit(101)), "init did not end by its panic (exit 101): {:?}", kind);
+            }
+            let reset = super::reset_userspace(&before);
+            ck!(reset.is_ok(), "round {}: reset_userspace: {}", round + 1, reset.as_ref().err().cloned().unwrap_or_default());
+            let reset_ms = ticks() - t0;
+            ck!(sched::tasks().iter().all(|t| !t.user), "user processes left after the reset");
+            ck!(mounted("/disk").is_none() && super::ublk::count() == 0, "/disk or a USB disk left after the reset");
+            ck!(crate::time_lkg::file_state() == crate::time_lkg::FileState::NoVolume, "LKG after the reset: {:?}", crate::time_lkg::file_state());
+            // The next init: every service once, /disk back with the file.
+            let id2 = start()?;
+            up(&alloc::format!("round {} after", round + 1))?;
+            crate::time::sleep_ms(1000);
+            ck!(running("usbd") == 1 && running("netd") == 1 && running("echod") == 1, "two copies of a service: usbd {} netd {} echod {}", running("usbd"), running("netd"), running("echod"));
+            ck!(crate::fs::read_file(&path).ok().as_deref() == Some(&body[..]), "{} lost or changed across the init restart", path);
+            ck!(crate::time_lkg::file_state() == crate::time_lkg::FileState::Good, "LKG not read again: {:?}", crate::time_lkg::file_state());
+            let _ = crate::fs::remove(&path);
+            // This init ends the normal way (its services stopped by it).
+            ck!(crate::fs::write_file("/tmp/usbw-done", b"1").is_ok(), "/tmp/usbw-done");
+            ck!(wait_for(30_000, || sched::task_info(id2).is_none()), "the second init did not end");
+            let _ = crate::fs::remove("/tmp/usbw-done");
+            ck!(wait_for(5_000, || super::ublk::count() == 0 && mounted("/disk").is_none()), "USB disks left after the second init");
+            report.push(alloc::format!("{}: clean in {} ms ({} volume(s) unmounted before usbd went)", how, reset_ms, reset.map(|r| r.unmounted).unwrap_or(0)));
+        }
+        // Step 5 stops a restart when something is left.
+        super::RESET_LEAK_FOR_TEST.store(true, Ordering::SeqCst);
+        let refused = super::reset_userspace(&before);
+        super::RESET_LEAK_FOR_TEST.store(false, Ordering::SeqCst);
+        ck!(refused.as_ref().is_err_and(|e| e.contains("kept on purpose")), "a resource left did not stop the restart: {:?}", refused);
+        Ok(alloc::format!(
+            "{}; usbd and netd end on their own when init's channels close (the stick's /disk goes the way of a pulled stick), a service that stays is ended by the reset; nothing left (devices, MSI, USB disks, channels as before); the next init: usbd, netd, echod once each, /disk read-write with the file written just before, LKG read; a resource left -> no new init",
+            report.join(", ")
+        ))
+    })();
+    AUTO.store(false, Ordering::SeqCst);
+    // Whatever happened: no process of these inits left for the next suites.
+    if sched::tasks().iter().any(|t| t.user) {
+        let _ = super::reset_userspace(&before);
+    }
+    let _ = crate::fs::remove("/tmp/usbw-done");
+    let _ = crate::fs::remove("/tmp/init-panic");
+    block::test_restore_internal(internal);
+    crate::time_lkg::reset_for_test();
+    crate::time_lkg::volume_gone();
+    r
+}
+
 pub fn self_test() {
     serial_println!("[USB DISK TEST] Starting tests of a USB stick as /disk (format session, rules D2 / E / D, power loss)...");
     crate::selftest::begin();
     match fake_test() {
         Ok(l) => serial_println!(
-            "[USB DISK TEST] 1/2 fake sticks: disk identities never wrap, format only in a session (ESP refused, session counter used up -> nothing written), the only candidate -> /disk read-write (probe, desofs check), LKG: older file / no file -> the time in memory written, stick lost during the save -> not saved, written later; /disk never taken away, 3 candidates -> none, the remaining one -> from /usbN to /disk, 2 partitions on one stick -> none, the internal disk keeps /disk (also damaged), /disk in use kept, no free /usbN -> not counted (used once freed), a working mount clears earlier failures, the user unmounts /usbN or /disk -> left alone until replugged (registration withdrawn at once), unmounted some other way -> record dropped, mounted again; programs from /disk/bin: run by name, never instead of a built-in / /bin / info / kernel-only name, the same handles as a /bin program (no SYSCTL, SETTIME or administration channel), still running after the stick is pulled, then not found; the administration channel only to /bin/netconfig (real handles: /disk/x/netconfig, mynetconfig, /disk/netconfig/... get the program channel); {} PASS",
+            "[USB DISK TEST] 1/3 fake sticks: disk identities never wrap, format only in a session (ESP refused, session counter used up -> nothing written), the only candidate -> /disk read-write (probe, desofs check), LKG: older file / no file -> the time in memory written, stick lost during the save -> not saved, written later; /disk never taken away, 3 candidates -> none, the remaining one -> from /usbN to /disk, 2 partitions on one stick -> none, the internal disk keeps /disk (also damaged), /disk in use kept, no free /usbN -> not counted (used once freed), a working mount clears earlier failures, the user unmounts /usbN or /disk -> left alone until replugged (registration withdrawn at once), unmounted some other way -> record dropped, mounted again; programs from /disk/bin: run by name, never instead of a built-in / /bin / info / kernel-only name, the same handles as a /bin program (no SYSCTL, SETTIME or administration channel), still running after the stick is pulled, then not found; the administration channel only to /bin/netconfig (real handles: /disk/x/netconfig, mynetconfig, /disk/netconfig/... get the program channel); {} PASS",
             l
         ),
         Err(e) => {
-            serial_println!("[USB DISK TEST] FAIL: 1/2: {}", e);
+            serial_println!("[USB DISK TEST] FAIL: 1/3: {}", e);
             return;
         }
     }
     match real_test() {
-        Ok(l) => serial_println!("[USB DISK TEST] 2/2 usbd + writable QEMU stick: {} PASS", l),
+        Ok(l) => serial_println!("[USB DISK TEST] 2/3 usbd + writable QEMU stick: {} PASS", l),
         Err(e) => {
-            serial_println!("[USB DISK TEST] FAIL: 2/2: {}", e);
+            serial_println!("[USB DISK TEST] FAIL: 2/3: {}", e);
+            return;
+        }
+    }
+    match init_restart_test() {
+        Ok(l) => serial_println!("[USB DISK TEST] 3/3 init ends (a panic, then killed): {} PASS", l),
+        Err(e) => {
+            serial_println!("[USB DISK TEST] FAIL: 3/3: {}", e);
             return;
         }
     }

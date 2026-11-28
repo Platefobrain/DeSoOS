@@ -3,9 +3,63 @@
 #[allow(unused_imports)]
 use crate::*;
 
+/// How long the requests to the service manager below wait for init (ms).  Init answers at
+/// once; past this the call gives ERROR_TIMED_OUT and the program goes on – init itself is
+/// neither told nor killed (docs/abi/SERVICES.md).
+pub(crate) const SVC_TIMEOUT_MS: u64 = 5000;
+
+/// Sends one request with its handles, waiting for room in the queue until `deadline`
+/// (uptime ms): a full queue of a manager that stopped answering must not hold the
+/// caller forever.  On any error the handles stay with the caller.
+pub(crate) fn send_until(c: u64, msg: &[u8], hs: &[u64], deadline: u64) -> i64 {
+    loop {
+        let r = chan_send_h(c, msg, hs, CHAN_NONBLOCK);
+        if r != ERROR_WOULD_BLOCK {
+            return r;
+        }
+        if uptime_ms() >= deadline {
+            return ERROR_TIMED_OUT;
+        }
+        sleep_ms(10);
+    }
+}
+
+/// Sends `msg` with a new reply channel to init and waits for one answer until
+/// `SVC_TIMEOUT_MS` has passed.  Ok(reply end) when an answer is waiting on it (or the other
+/// side closed it – the caller's receive then reports ERROR_CLOSED); Err otherwise (the reply
+/// end is closed: a late answer lands in a closed channel and is dropped).
+#[allow(unexpected_cfgs)]
+fn ask(svc: u64, msg: &[u8]) -> Result<u64, i64> {
+    let deadline = uptime_ms().saturating_add(SVC_TIMEOUT_MS);
+    let (mine, theirs) = channel_create()?;
+    let r = send_until(svc, msg, &[theirs], deadline);
+    if r != 0 {
+        close(mine);
+        close(theirs);
+        return Err(r);
+    }
+    let left = deadline.saturating_sub(uptime_ms()).max(1);
+    // Mutant (tests/reliability-mutants.sh): practically no limit.  (The SDK builds this file
+    // without that cfg declared – the allow on `ask` keeps it quiet there.)
+    #[cfg(reliab_mutant = "nolimit")]
+    let left = 3_600_000;
+    match wait_many(&[(mine, W_READABLE)], left) {
+        Ok(0) => {
+            close(mine);
+            Err(ERROR_TIMED_OUT)
+        }
+        Ok(_) => Ok(mine),
+        Err(e) => {
+            close(mine);
+            Err(e)
+        }
+    }
+}
+
 /// Connects to a service by name (e.g. "edu") – returns a channel end for
 /// talking to the service.  Unknown / not running service: the channel is closed by
-/// init, the first operation on it gives ERROR_CLOSED.
+/// init, the first operation on it gives ERROR_CLOSED.  Waits for init only while its queue is
+/// full, at most `SVC_TIMEOUT_MS` (ERROR_TIMED_OUT).
 pub fn svc_connect(name: &str) -> Result<u64, i64> {
     svc_connect_via(SVC, name)
 }
@@ -20,7 +74,7 @@ pub fn svc_connect_via(svc: u64, name: &str) -> Result<u64, i64> {
     msg[..p.len()].copy_from_slice(p);
     msg[p.len()..p.len() + name.len()].copy_from_slice(name.as_bytes());
     let (mine, theirs) = channel_create()?;
-    let r = chan_send_h(svc, &msg[..p.len() + name.len()], &[theirs], 0);
+    let r = send_until(svc, &msg[..p.len() + name.len()], &[theirs], uptime_ms().saturating_add(SVC_TIMEOUT_MS));
     if r != 0 {
         close(mine);
         close(theirs);
@@ -33,6 +87,7 @@ pub fn svc_connect_via(svc: u64, name: &str) -> Result<u64, i64> {
 /// opens only network connections – `tokens` "net" (client: connect, resolve,
 /// ping), plus "listen" (servers) and / or "udp" (UDP sockets).  No other services, no administrator
 /// requests (DNS server, DHCP renew).  A narrowed channel can only narrow further.
+/// No answer within `SVC_TIMEOUT_MS`: ERROR_TIMED_OUT.
 pub fn svc_narrow(tokens: &str) -> Result<u64, i64> {
     svc_narrow_via(SVC, tokens)
 }
@@ -46,17 +101,11 @@ pub fn svc_narrow_via(svc: u64, tokens: &str) -> Result<u64, i64> {
     }
     msg[..p.len()].copy_from_slice(p);
     msg[p.len()..p.len() + tokens.len()].copy_from_slice(tokens.as_bytes());
-    let (mine, theirs) = channel_create()?;
-    let r = chan_send_h(svc, &msg[..p.len() + tokens.len()], &[theirs], 0);
-    if r != 0 {
-        close(mine);
-        close(theirs);
-        return Err(r);
-    }
+    let mine = ask(svc, &msg[..p.len() + tokens.len()])?;
     let mut buf = [0u8; 64];
     let mut hs = [0u64; 1];
     let mut info = RecvInfo::default();
-    let r = chan_recv_h(mine, &mut buf, &mut hs, 0, &mut info);
+    let r = chan_recv_h(mine, &mut buf, &mut hs, CHAN_NONBLOCK, &mut info);
     close(mine);
     if r < 0 {
         return Err(r);
@@ -68,18 +117,12 @@ pub fn svc_narrow_via(svc: u64, tokens: &str) -> Result<u64, i64> {
 }
 
 /// Service list from init (lines "name state pid N restarts N (program)")
-/// into `buf`; returns the length.
+/// into `buf`; returns the length.  No answer within `SVC_TIMEOUT_MS`: ERROR_TIMED_OUT.
 pub fn svc_list(buf: &mut [u8]) -> Result<usize, i64> {
-    let (mine, theirs) = channel_create()?;
-    let r = chan_send_h(SVC, b"list", &[theirs], 0);
-    if r != 0 {
-        close(mine);
-        close(theirs);
-        return Err(r);
-    }
+    let mine = ask(SVC, b"list")?;
     let mut msg = [0u8; MSG_MAX];
     let mut info = RecvInfo::default();
-    let r = chan_recv(mine, &mut msg, 0, &mut info);
+    let r = chan_recv(mine, &mut msg, CHAN_NONBLOCK, &mut info);
     close(mine);
     if r < 0 {
         return Err(r);
@@ -91,7 +134,8 @@ pub fn svc_list(buf: &mut [u8]) -> Result<usize, i64> {
 
 /// Ends a service through init ("kill <name>"; init restarts it by its rules) –
 /// the answer: "killed <name> (pid N)", "not allowed", "no such service" or
-/// "not running" (into `buf`).  Only with the shell's own service channel.
+/// "not running" (into `buf`).  Only with the shell's own service channel.  No answer within
+/// `SVC_TIMEOUT_MS`: ERROR_TIMED_OUT (the service is not touched by the library).
 pub fn svc_kill<'a>(name: &str, buf: &'a mut [u8]) -> Result<&'a str, i64> {
     svc_kill_via(SVC, name, buf)
 }
@@ -105,15 +149,9 @@ pub fn svc_kill_via<'a>(svc: u64, name: &str, buf: &'a mut [u8]) -> Result<&'a s
     }
     msg[..p.len()].copy_from_slice(p);
     msg[p.len()..p.len() + name.len()].copy_from_slice(name.as_bytes());
-    let (mine, theirs) = channel_create()?;
-    let r = chan_send_h(svc, &msg[..p.len() + name.len()], &[theirs], 0);
-    if r != 0 {
-        close(mine);
-        close(theirs);
-        return Err(r);
-    }
+    let mine = ask(svc, &msg[..p.len() + name.len()])?;
     let mut info = RecvInfo::default();
-    let r = chan_recv(mine, buf, 0, &mut info);
+    let r = chan_recv(mine, buf, CHAN_NONBLOCK, &mut info);
     close(mine);
     if r < 0 {
         return Err(r);

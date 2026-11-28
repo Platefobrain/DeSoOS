@@ -181,6 +181,23 @@ kernel ── starts ──> /bin/init ──> /bin/sh ──> programs (ls, pri
 - The kernel starts only `/bin/init`. If init dies it is restarted; 3 deaths within 10 s → the kernel
   emergency shell. Init starts the shell and services (it contains the service manager) and reaps orphans;
   `kill(init)` → `ERROR_NOT_PERMITTED`.
+- **init ends → a clean user space first** (`user::reset_userspace`, before the next init): the old services
+  would otherwise keep running beside new ones (their devices still claimed). In order: every file system synced
+  (each result logged; a failure does not stop it – DeSoFS commits each operation and a rw mount always runs
+  `desofs check`); programs ended (≤ 2 s); the USB volumes still mounted unmounted and the stick's write registration
+  withdrawn; services ended (≤ 5 s), then the disk services – usbd – last; then
+  checked: no user process, and the devices claimed by services, free MSI vectors, USB disks and live channels as
+  they were before the first init. Anything left → the kernel emergency shell, never a second set of services. A
+  process's role (program / service / disk service) is fixed at spawn from the handles init gave it (device,
+  interrupt, clock → service; BLK → disk service). Not checked, because it is not tied to a process: DMA a device
+  was told to do before its service ended (the IOMMU, planned). Linux panics when PID 1 ends, Windows stops
+  (wininit / csrss); this is closer to systemd's soft reboot. In practice usbd and netd have already ended by the
+  time the reset starts – a service ends when init's channels close (that is how init stops them) – so /disk on a
+  stick goes the way of a pulled stick: harmless with DeSoFS, which commits every operation before it returns
+  (USB DISK TEST 2/3 kills usbd during writes). The unmount-first step is for a service that stays; when a file
+  system that buffers writes arrives, services must wait for an explicit stop instead (planned then, not needed
+  now). Tested in USB DISK TEST 3/3; switching a step off (`tests/reliability-mutants.sh`: no service ending, no
+  final check) is caught there.
 - **`kill` only for descendants:** a process may end itself and its descendants (children, their children...),
   anything else → `ERROR_ACCESS_DENIED` (the kernel walks the parent links). Init is everyone's ancestor, so it can
   end anything; services are init's children, so a program ends a service only by asking init (`"kill <name>"` on
@@ -779,6 +796,13 @@ When the last `DEVICE` handle disappears (process exit, close), the kernel, in t
   `"version"` + an end → `svc 1.0` (the protocol's version, `abi/SERVICES.md`); any other request → `unknown
   request` and the end closed. Library: `svc_connect("edu")`, `svc_list(buf)`, `svc_kill("net0", buf)`,
   `svc_version()`; commands `services`, `kill <name>`.
+- Client limits (libdeso): a request to init that waits for an answer (`svc_list`, `svc_kill`, `svc_narrow`) gives
+  `ERROR_TIMED_OUT` after 5 s, and every request waits for room in init's queue at most that long
+  (`svc_connect` too); `udp_open_via` waits for netd's answer at most 10 s (above netd's own
+  DNS + ARP path). The reply end is closed, so a late answer is dropped; the service is neither told nor killed (a
+  socket netd made for a client that is gone is freed when netd finds the connection closed). `fetch` (netget,
+  desopkg): netd's answer to the connection request within 30 s, and at most 60 s without any message before the
+  answer is whole. A closed service is still `ERROR_CLOSED` at once, Ctrl+C still `ERROR_INTERRUPTED`.
 - Service crashed → its clients get `ERROR_CLOSED` and reconnect (after the restart).
 - The shell checks at startup whether slot 3 is a channel; if so, it starts programs with `spawn_ex` and
   `[(in,0), (out,1), (2,2), (5,3)]` – the program channel from slot 5 as the child's slot 3 (only `netconfig` gets
@@ -1073,7 +1097,11 @@ number.
 Tests – **USB DISK TEST**: fake sticks with a write cache (`/bin/blkdtest`: a write is durable only after a FLUSH; power
 loss at the k-th write keeps a random part of the unflushed writes) for every rule above and power loss at each of
 12 writes of an operation (the old or the new version, the volume comes back read-write after `desofs check`); real
-usbd with the writable QEMU stick (formatted, /disk, 1 MiB, the LKG, unplugged and plugged back). **USB RESTART
+usbd with the writable QEMU stick (formatted, /disk, 1 MiB, the LKG, unplugged and plugged back; usbd killed while
+files are written and renamed into place – the writes fail at once instead of hanging, /disk goes and comes back
+read-write after `desofs check`, every committed version is there and every file is one whole version; init ends –
+by a panic, then killed – with usb0, net0, echo and /disk running: `reset_userspace` leaves nothing, the next init
+gets each service once and /disk back with a file written just before; a resource left stops the restart). **USB RESTART
 TEST** – a third QEMU start without virtio and NVMe: the stick becomes /disk by itself and the LKG is read from it.
 In a self-test kernel the automatic /disk is off (`usbdisk::AUTO`) except in these tests – the other suites keep the
 /disk they expect. Mutations caught (9 + 4): no pending save for a volume without the LKG file / with an older one; the
@@ -1097,7 +1125,7 @@ MiB – no big kernel-heap block; the loader reads it through `elf_loader::Sourc
 No signatures or versions yet – packages (PKG) come later; until then a program in `/disk/bin` is as trusted as a
 command typed by hand. Linux: `PATH` with `/usr/local/bin` before `/usr/bin` lets a local copy hide a system command –
 here the order is fixed the other way; Windows: the current directory used to come first in the search order (DLL /
-EXE planting) – not here. Tested in USB DISK TEST 1/2 (`/bin/privtest` compares the handles).
+EXE planting) – not here. Tested in USB DISK TEST 1/3 (`/bin/privtest` compares the handles).
 
 ### A stick with a disk: `make-usb.sh --with-disk` (v0.80)
 

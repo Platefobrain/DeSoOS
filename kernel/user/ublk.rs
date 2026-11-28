@@ -138,6 +138,11 @@ pub struct Shared {
 pub(super) const RO_TRIES: u8 = 3;
 
 impl Shared {
+    /// usbd (the server of this disk) still holds its end of the disk's channel.
+    pub fn served(&self) -> bool {
+        !self.chan.peer_closed()
+    }
+
     pub fn gone(&self) -> bool {
         self.gone.load(Ordering::SeqCst)
     }

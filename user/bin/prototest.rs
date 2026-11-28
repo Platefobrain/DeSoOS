@@ -18,6 +18,10 @@ use deso::*;
 
 entry!(main);
 
+/// libdeso's client limits (docs/abi/SERVICES.md "Client limits"): init 5 s, udp_open 10 s.
+const SVC_TIMEOUT_MS: u64 = 5000;
+const UDP_OPEN_TIMEOUT_MS: u64 = 10_000;
+
 macro_rules! check {
     ($n:ident, $cond:expr, $($msg:tt)*) => {
         $n += 1;
@@ -58,6 +62,20 @@ fn net_ask<'a>(c: u64, req: &str, buf: &'a mut [u8]) -> Option<&'a str> {
         return None;
     }
     core::str::from_utf8(&buf[..r as usize]).ok()
+}
+
+/// The number after " NAME=" in netd's "netd-status" line.
+fn field(status: &str, name: &str) -> Option<u64> {
+    let status = &status[status.find("netd-status")?..];
+    let mut key = [0u8; 32];
+    let k = name.len() + 2;
+    key[0] = b' ';
+    key[1..k - 1].copy_from_slice(name.as_bytes());
+    key[k - 1] = b'=';
+    let key = core::str::from_utf8(&key[..k]).ok()?;
+    let at = status.find(key)? + k;
+    let digits = status[at..].split(|c: char| !c.is_ascii_digit()).next()?;
+    digits.parse().ok()
 }
 
 /// A fake service: this program in slot-3 mode with the other end of a new channel;
@@ -183,6 +201,58 @@ fn main(args: Args) -> i32 {
     let took = uptime_ms() - t0;
     check!(n, r == Err(ERROR_TIMED_OUT) && (450..5000).contains(&took), "a silent manager: {:?} after {} ms", r, took);
 
+    // The client's limits (libdeso): a manager that stops answering holds no caller longer
+    // than SVC_TIMEOUT_MS, a netd that stops answering no udp_open longer than
+    // UDP_OPEN_TIMEOUT_MS; a closed one is reported at once.  The fake reads only the first
+    // request and never answers.
+    let Some((c, pid)) = fake("svc", "silent") else {
+        println!("prototest: FAIL: no fake service");
+        return 1;
+    };
+    let t0 = uptime_ms();
+    let r = svc_narrow_via(c, "net");
+    let took = uptime_ms() - t0;
+    check!(n, r == Err(ERROR_TIMED_OUT) && (SVC_TIMEOUT_MS - 200..SVC_TIMEOUT_MS + 2000).contains(&took), "narrow at a silent manager: {:?} after {} ms", r, took);
+    let t0 = uptime_ms();
+    let r = svc_kill_via(c, "echo", &mut buf).map(|_| ());
+    let took = uptime_ms() - t0;
+    check!(n, r == Err(ERROR_TIMED_OUT) && (SVC_TIMEOUT_MS - 200..SVC_TIMEOUT_MS + 2000).contains(&took), "kill at a silent manager: {:?} after {} ms", r, took);
+    let mut reply = [0u8; 128];
+    let t0 = uptime_ms();
+    let r = udp_open_via(c, "net0", "10.0.2.2", 9, &mut reply);
+    let took = uptime_ms() - t0;
+    let why = match r { Err(k) => core::str::from_utf8(&reply[..k]).unwrap_or(""), Ok(_) => "a socket" };
+    check!(n, r.is_err() && why.contains("within 10 s") && (UDP_OPEN_TIMEOUT_MS - 200..UDP_OPEN_TIMEOUT_MS + 2000).contains(&took), "udp_open at a silent netd: {:?} after {} ms", why, took);
+    // Its queue fills: connect waits for room only up to the limit.
+    let mut sent = 0;
+    let t0 = uptime_ms();
+    let last = loop {
+        match svc_connect_via(c, "net0") {
+            Ok(h) => {
+                close(h);
+                sent += 1;
+                if sent > 100 {
+                    break Ok(());
+                }
+            }
+            Err(e) => break Err(e),
+        }
+    };
+    let took = uptime_ms() - t0;
+    check!(n, last == Err(ERROR_TIMED_OUT) && sent >= 60 && (SVC_TIMEOUT_MS - 200..SVC_TIMEOUT_MS + 3000).contains(&took), "connect to a full queue: {:?} after {} requests, {} ms", last, sent, took);
+    end_fake(c, pid);
+    let Some((c, pid)) = fake("svc", "close") else {
+        println!("prototest: FAIL: no fake service");
+        return 1;
+    };
+    sleep_ms(200);
+    let t0 = uptime_ms();
+    let r = svc_narrow_via(c, "net");
+    let r2 = udp_open_via(c, "net0", "10.0.2.2", 9, &mut reply);
+    let took = uptime_ms() - t0;
+    check!(n, r == Err(ERROR_CLOSED) && r2.is_err() && took < 1000, "a closed manager: narrow {:?}, udp_open {:?}, {} ms (no waiting)", r, r2.is_err(), took);
+    end_fake(c, pid);
+
     // The network service (net0 starts with init – wait for it).
     let t0 = uptime_ms();
     let c = loop {
@@ -204,6 +274,25 @@ fn main(args: Args) -> i32 {
     check!(n, net_ask(c, "bogus", &mut buf).is_some_and(|s| s.starts_with("netd: unknown request \"bogus\"")), "unknown request");
     check!(n, net_ask(c, "status extra", &mut buf).is_some_and(|s| s.starts_with("netd: unknown request")), "unknown field");
     check!(n, net_ask(c, "version", &mut buf) == Some("net 1.0\n"), "the connection after the bad requests");
+    // A client gone before (or after) netd's answer leaves no socket behind: the socket lives
+    // on the client's connection, closing it frees the socket.
+    let udp0 = net_ask(c, "status", &mut buf).and_then(|s| field(s, "udp"));
+    let mut reply = [0u8; 128];
+    let sock = udp_open_via(SVC, "net0", "10.0.2.2", 9, &mut reply);
+    check!(n, sock.is_ok(), "udp_open to 10.0.2.2:9: {:?}", core::str::from_utf8(&reply).unwrap_or(""));
+    let during = net_ask(c, "status", &mut buf).and_then(|s| field(s, "udp"));
+    if let Ok(h) = sock {
+        close(h);
+    }
+    let t0 = uptime_ms();
+    let after = loop {
+        let a = net_ask(c, "status", &mut buf).and_then(|s| field(s, "udp"));
+        if a == udp0 || uptime_ms() - t0 > 3000 {
+            break a;
+        }
+        sleep_ms(50);
+    };
+    check!(n, udp0.is_some() && during == udp0.map(|v| v + 1) && after == udp0, "UDP sockets in netd: {:?} before, {:?} open, {:?} after closing", udp0, during, after);
     close(c);
 
     // Fake netds.
@@ -220,7 +309,7 @@ fn main(args: Args) -> i32 {
     check!(n, r == Err(ERROR_TIMED_OUT) && (450..5000).contains(&took), "a silent netd: {:?} after {} ms", r, took);
 
     println!(
-        "prototest: {} checks OK, svc 1.0 and net 1.0; old clients unchanged; unknown request / field answered, channels alive; fakes: old = 1.0, 1.7 / 1.3 / 2.0 read, garbage / bad / a handle = ERROR_IO, closed half-way = ERROR_CLOSED, silent = ERROR_TIMED_OUT",
+        "prototest: {} checks OK, svc 1.0 and net 1.0; old clients unchanged; unknown request / field answered, channels alive; fakes: old = 1.0, 1.7 / 1.3 / 2.0 read, garbage / bad / a handle = ERROR_IO, closed half-way = ERROR_CLOSED, silent = ERROR_TIMED_OUT; client limits: narrow / kill 5 s, udp_open 10 s, a full queue 5 s, a closed manager at once; a closed client frees its UDP socket",
         n
     );
     0

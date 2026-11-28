@@ -789,8 +789,8 @@ fn start_shell(path: &str, test: bool, extra: Option<&str>, svc_client: u64, pro
             map[n] = (SYSCTL, 4);
             n += 1;
         }
-        // Test mode: SETTIME too, when init has it (only the kernel's NTS TEST gives it to
-        // `init test`; the shell never gets it).
+        // Test mode: SETTIME too, when init has it (only the kernel's NTS TEST and USB DISK TEST
+        // 3/3 give it to `init test`; the shell never gets it).
         if test && handle_info(SETTIME).map(|(k, _)| k) == Ok(KIND_SETTIME) {
             map[n] = (SETTIME, 7);
             n += 1;
@@ -867,6 +867,13 @@ fn main(args: Args) -> i32 {
             }
         }
         let ready = wait_many(&list[..k], timeout.max(1)).unwrap_or(0);
+        // Self-test image only: the kernel's INIT RESTART TEST makes init panic, to see the
+        // kernel clean user space up before the next init.
+        #[cfg(selftest)]
+        if stat("/tmp/init-panic").is_ok() {
+            let _ = unlink("/tmp/init-panic");
+            panic!("init: a panic on purpose (self-test)");
+        }
         if ready & 1 != 0 {
             serve_svc(svc, G_ALL, defs, svcs, &mut narrowed);
         }

@@ -19,6 +19,13 @@ use libdeso::*;
 
 /// How long a whole answer waits for the connection's end.
 pub const LINGER_MS: u64 = 2000;
+/// How long the answer to "tcp host port" may take: netd's own longest path is DNS
+/// (1 + 1 + 2 s), ARP and the SYN tries (about 15 s), so this only ends a netd that stopped
+/// answering.
+pub const CONNECT_WAIT_MS: u64 = 30_000;
+/// At most this long without any message on the connection (before the answer is whole):
+/// a server or a netd that went silent ends the transfer instead of holding it forever.
+pub const IDLE_MS: u64 = 60_000;
 
 static mut MSG: [u8; MSG_MAX] = [0; MSG_MAX];
 static mut PARSER: http::Parser = http::Parser::new();
@@ -97,12 +104,20 @@ struct Chan {
     len: usize,
     deadline: Option<u64>,
     timed_out: bool,
+    /// Nothing arrived for IDLE_MS before the answer was whole.
+    idle: bool,
 }
 
 impl Chan {
     /// Waits for the channel until the deadline; false = it passed.
     fn ready(&mut self) -> bool {
-        let Some(d) = self.deadline else { return true };
+        let Some(d) = self.deadline else {
+            if matches!(wait_many(&[(self.c, W_READABLE)], IDLE_MS), Ok(m) if m != 0) {
+                return true;
+            }
+            self.idle = true;
+            return false;
+        };
         let now = uptime_ms();
         let left = d.saturating_sub(now);
         if left > 0 && matches!(wait_many(&[(self.c, W_READABLE)], left), Ok(m) if m != 0) {
@@ -159,6 +174,8 @@ enum Got {
     Reset,
     /// After a whole answer the server did not end the connection in LINGER_MS.
     Linger,
+    /// Nothing arrived for IDLE_MS before the answer was whole.
+    Silent,
     Refused(TlsError),
 }
 
@@ -193,7 +210,12 @@ pub fn fetch(u: &Url<'_>, o: &Options<'_>, sink: &mut dyn http::Sink) -> (i32, O
         eprintln!("{}: {} is not running", o.prog, card);
         return (EXIT_CONNECT, None);
     }
-    let r = chan_recv(c, msg, 0, &mut info);
+    if !matches!(wait_many(&[(c, W_READABLE)], CONNECT_WAIT_MS), Ok(m) if m != 0) {
+        eprintln!("{}: no answer from netd within {} s", o.prog, CONNECT_WAIT_MS / 1000);
+        close(c);
+        return (EXIT_CONNECT, None);
+    }
+    let r = chan_recv(c, msg, CHAN_NONBLOCK, &mut info);
     let reply = if r > 0 { core::str::from_utf8(&msg[..r as usize]).unwrap_or("") } else { "" };
     if !reply.starts_with("connected ") {
         eprintln!("{}: {}", o.prog, if reply.is_empty() { "no answer from netd" } else { reply.trim().trim_start_matches("tcp: ") });
@@ -206,7 +228,7 @@ pub fn fetch(u: &Url<'_>, o: &Options<'_>, sink: &mut dyn http::Sink) -> (i32, O
 
     // 2. TLS (https).
     let tls = unsafe { &mut *core::ptr::addr_of_mut!(TLS) };
-    let mut chan = Chan { c, pos: 0, len: 0, deadline: None, timed_out: false };
+    let mut chan = Chan { c, pos: 0, len: 0, deadline: None, timed_out: false, idle: false };
     if u.tls {
         let mut random = Random { client_random: [0; 32], session_id: [0; 32], x25519_secret: [0; 32] };
         if getrandom(&mut random.client_random).is_err() || getrandom(&mut random.session_id).is_err() || getrandom(&mut random.x25519_secret).is_err() {
@@ -240,6 +262,11 @@ pub fn fetch(u: &Url<'_>, o: &Options<'_>, sink: &mut dyn http::Sink) -> (i32, O
                     i.path.certs,
                     core::str::from_utf8(&ca[..ca_len]).unwrap_or("?")
                 ); }
+            }
+            Err(_) if chan.idle => {
+                close(c);
+                eprintln!("{}: no answer for {} s during the TLS handshake", o.prog, IDLE_MS / 1000);
+                return (EXIT_CONNECT, None);
             }
             Err(e) => {
                 close(c);
@@ -306,12 +333,13 @@ pub fn fetch(u: &Url<'_>, o: &Options<'_>, sink: &mut dyn http::Sink) -> (i32, O
                 Ok(0) => Got::End,
                 Ok(k) => Got::Data(k),
                 Err(e) if e.is_security() => Got::Refused(e),
+                Err(_) if chan.idle => Got::Silent,
                 Err(_) if chan.timed_out => Got::Linger,
                 Err(TlsError { kind: client::Kind::Reset, .. }) => Got::Reset,
                 Err(_) => Got::Cut,
             }
         } else if !chan.ready() {
-            Got::Linger
+            if chan.idle { Got::Silent } else { Got::Linger }
         } else {
             let r = chan_recv(c, body_buf, 0, &mut info);
             match r {
@@ -361,6 +389,11 @@ pub fn fetch(u: &Url<'_>, o: &Options<'_>, sink: &mut dyn http::Sink) -> (i32, O
     let outcome = p.finish(if clean { http::End::Clean } else { http::End::Unclean });
     let body = p.body;
     let Some(a) = p.answer else {
+        if matches!(end, Got::Silent) {
+            close(c);
+            eprintln!("{}: no answer for {} s", o.prog, IDLE_MS / 1000);
+            return (EXIT_CONNECT, None);
+        }
         finish(u.tls, tls, &mut chan, c);
         eprintln!("{}: the server closed without an answer", o.prog);
         return (EXIT_CONNECT, None);
@@ -369,6 +402,7 @@ pub fn fetch(u: &Url<'_>, o: &Options<'_>, sink: &mut dyn http::Sink) -> (i32, O
         let how = match end {
             Got::Reset => "the connection was reset",
             Got::Cut => "the connection ended without close_notify",
+            Got::Silent => "nothing arrived for 60 s",
             _ => "the connection ended",
         };
         match a.framing {
@@ -376,7 +410,7 @@ pub fn fetch(u: &Url<'_>, o: &Options<'_>, sink: &mut dyn http::Sink) -> (i32, O
             http::Framing::Chunked => eprintln!("{}: cut short - {} bytes before the last chunk, then {}", o.prog, body, how),
             _ => eprintln!("{}: cut short - {} after {} bytes", o.prog, how, body),
         }
-        if matches!(end, Got::Reset | Got::Cut) {
+        if matches!(end, Got::Reset | Got::Cut | Got::Silent) {
             close(c);
         } else {
             finish(u.tls, tls, &mut chan, c);

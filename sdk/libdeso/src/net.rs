@@ -3,10 +3,16 @@
 #[allow(unused_imports)]
 use crate::*;
 
+/// How long `udp_open_via` waits for netd's answer (ms): netd resolves the name first (DNS
+/// 1 + 1 + 2 s) and asks ARP, so this is above netd's own longest path.
+pub(crate) const UDP_OPEN_TIMEOUT_MS: u64 = 10_000;
+
 /// A connected UDP socket through `svc` (SVC or a narrowed channel) to card `card`:
 /// Ok(channel) – every message is one datagram (`udp_send`), every received message one
 /// datagram from exactly that peer; Err(n) – netd's (or the connection's) refusal is in
-/// `reply[..n]`.
+/// `reply[..n]`.  No answer within `UDP_OPEN_TIMEOUT_MS`: Err with "no answer from the network
+/// service within 10 s" – the connection is closed, and netd frees a socket it made for it
+/// when it finds the connection closed.
 pub fn udp_open_via(svc: u64, card: &str, host: &str, port: u16, reply: &mut [u8]) -> Result<u64, usize> {
     let put = |t: &[u8], reply: &mut [u8]| {
         let n = t.len().min(reply.len());
@@ -35,17 +41,28 @@ pub fn udp_open_via(svc: u64, card: &str, host: &str, port: u16, reply: &mut [u8
         req[n..n + part.len()].copy_from_slice(part);
         n += part.len();
     }
-    let mut info = RecvInfo::default();
-    let r = if chan_send(c, &req[..n], 0) == 0 { chan_recv(c, reply, 0, &mut info) } else { -1 };
-    if r <= 0 {
+    let deadline = uptime_ms().saturating_add(UDP_OPEN_TIMEOUT_MS);
+    if crate::svc::send_until(c, &req[..n], &[], deadline) != 0 {
         close(c);
         return Err(put(b"no answer from the network service", reply));
     }
-    if reply[..r as usize].starts_with(b"udp ") && reply[..r as usize].windows(6).any(|w| w == b" from ") {
+    let r = match crate::svc::answer_on(c, reply, deadline.saturating_sub(uptime_ms()).max(1)) {
+        Ok(r) => r,
+        Err(ERROR_TIMED_OUT) => {
+            close(c);
+            return Err(put(b"no answer from the network service within 10 s", reply));
+        }
+        Err(_) => 0,
+    };
+    if r == 0 {
+        close(c);
+        return Err(put(b"no answer from the network service", reply));
+    }
+    if reply[..r].starts_with(b"udp ") && reply[..r].windows(6).any(|w| w == b" from ") {
         return Ok(c);
     }
     close(c);
-    Err(r as usize)
+    Err(r)
 }
 
 /// One datagram on a UDP socket; ERROR_MESSAGE_TOO_LARGE above UDP_MAX (nothing sent).

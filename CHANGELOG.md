@@ -2,6 +2,52 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.84.0 — 2026-11-28 (IPC and service reliability)
+
+Failures of services must not hang programs, leave old services behind or damage data. ABI 1.0, the kernel's IPC
+and the frozen `sdk/compat/abi-1.0` are unchanged.
+
+- **Client limits in libdeso**: `svc_list`, `svc_kill`, `svc_narrow` (and `_via`) give `ERROR_TIMED_OUT` after
+  5 s when init does not answer – before, they waited until Ctrl+C; every request to init (also
+  `svc_connect`) waits for room in init's queue at most 5 s; `udp_open_via` waits for netd at most
+  10 s (above netd's own DNS + ARP path). The reply end is closed, a late answer dropped; the
+  service is neither told nor killed. A closed service is still `ERROR_CLOSED` at once.
+- **netget / desopkg (`fetch`)**: netd's answer to the connection request within 30 s (`CONNECT_WAIT_MS`), and at
+  most 60 s without any message before the answer is whole (`IDLE_MS`) – a netd or server that went silent ends the
+  transfer (exit 2 before an answer, 3 after part of it) instead of holding it forever.
+- SERVICES TEST: `/bin/prototest` against a silent fake manager (narrow and kill after 5 s, `udp_open_via` after
+  10 s, a full queue: connect after 5 s), a closed one (at once), and the real netd (a closed client's UDP socket is
+  freed).
+- **USB DISK TEST 2/3: usbd killed during writes to /disk** (DeSoFS on the writable QEMU stick): a writer puts each
+  version of a file to `tmp` and renames it to its own name; usbd is killed mid-way. The writer must stop with an
+  error (not hang), /disk must go (LKG: no volume) and come back read-write after init restarts usbd (`desofs check`
+  first), every version whose rename returned is there, and every file is exactly one version.
+- **init ends → a clean user space** (`user::reset_userspace`): before the kernel starts the next init it syncs every
+  file system (each result logged), ends the programs, unmounts the USB volumes while usbd still serves them, ends
+  the services and then usbd, and checks that no user process is left and that devices, MSI vectors, USB disks and
+  channels are back to what they were before the first init – anything left starts the kernel shell instead of a
+  second set of services. Before, the old services stayed as orphans next to the new ones. A process's role is set
+  at spawn from the handles init gave it. init (self-test image only) panics on `/tmp/init-panic`.
+- USB DISK TEST 3/3: init ends by a panic, then killed, with usb0, net0, echo and /disk running – nothing left after
+  the reset, the next init gets usbd, netd and echod once each and /disk read-write with a file written just before
+  (no sync), the LKG read again; a resource left on purpose stops the restart. USB DISK TEST is now 1/3–3/3.
+- **`tests/reliability-mutants.sh`** (new): each rule switched off (`DESO_RELIAB_MUTANT` → `--cfg reliab_mutant` for the
+  kernel and libdeso, self-test builds only) must fail its suite in a full run – `nolimit` SERVICES TEST,
+  `noservices`, `nocheck` USB DISK TEST 3/3. A fourth mutant (usbd ended before the stick's volumes are unmounted)
+  showed that the order cannot be observed: usbd and netd end on their own as soon as init's channels close, before
+  the reset starts, so /disk goes the way of a pulled stick – harmless with DeSoFS (every operation committed before
+  it returns; 2/3 kills usbd during writes). The mutant was dropped. For the same reason `noservices` was first not
+  caught (every service of the test ended by itself): 3/3 now gives the test program the clock handle, so it counts
+  as a service that stays (it waits for the test's signal) and only step 4 ends it; the reset logs how many volumes it unmounted
+  while usbd still served them (`ResetReport`, ublk `served()`). An explicit stop for services is needed only once a
+  file system buffers writes.
+- The usbd-killed-during-writes path (2/3) needed no code change: it passed as written (KVM: the writer stopped with
+  an error 7–12 ms after the kill, the committed versions all there).
+- `tests/test.sh`: the default QEMU timeout 600 → 720 s; the desopkg format host test runs after the build (it takes
+  the reserved names from `build/user`, which an interrupted earlier build leaves empty – a false FAIL). (the new waits; TCG was at about 510 s).
+- The two limits are the library's own (not ABI constants: `abi.toml` describes the kernel's ABI, and the ABI host
+  test refuses a public constant written by hand in libdeso).
+
 ## v0.83.0 — 2026-11-28 (stabilization)
 
 No new subsystem: small fixes, things seen on the test laptop, and the leftovers of the v0.82.1 review.

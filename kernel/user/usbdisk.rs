@@ -133,6 +133,35 @@ pub fn unmounted_by_user(path: &str) {
     changed();
 }
 
+/// Before a new init (`user::reset_userspace`, step 3): every volume of every USB disk unmounted
+/// while usbd still serves it, and the records dropped (the rw registration withdrawn, the LKG
+/// told the system volume is gone).  The disks come back with the new usbd (a new generation)
+/// and are decided anew.  One line per volume for the log, and how many were unmounted while
+/// usbd still served their disk.
+pub fn release_all() -> (Vec<String>, usize) {
+    let mut out = Vec::new();
+    let mut unmounted = 0;
+    for sh in ublk::list() {
+        if sh.gone() {
+            continue;
+        }
+        for path in crate::fs::mounts_of_disk(sh.index.load(Ordering::SeqCst)) {
+            let served = sh.served();
+            match crate::fs::unmount(&path) {
+                Ok(()) if served => {
+                    unmounted += 1;
+                    out.push(alloc::format!("{} unmounted ({})", path, sh.name))
+                }
+                Ok(()) => out.push(alloc::format!("{} unmounted ({}) - its usbd had already ended", path, sh.name)),
+                Err(e) => out.push(alloc::format!("{} not unmounted ({}): {} - it goes with usbd", path, sh.name, e)),
+            }
+        }
+    }
+    reconcile();
+    changed();
+    (out, unmounted)
+}
+
 /// The decision, after the USB disks settled (called by the usb-disks task).
 pub fn evaluate() {
     let change = LAST_CHANGE.load(Ordering::SeqCst);
