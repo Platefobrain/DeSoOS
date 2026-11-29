@@ -12,6 +12,7 @@ mod console;
 #[path = "../common/elf.rs"]
 mod elf;
 mod initrd;
+mod iommu;
 #[macro_use]
 mod drivers;
 mod fs;
@@ -200,6 +201,8 @@ pub extern "sysv64" fn kernel_main(
     // PCI -> virtio-blk -> block layer, plus NVMe (a real SSD,
     // read-only) and GPT partitions.
     drivers::pci::init();
+    // IOMMU: IVRS, unit registers, how each PCI device is seen (detection only).
+    iommu::init();
     drivers::virtio_blk::init();
     #[cfg(selftest)]
     if !selftest::skip_boot() {
@@ -221,6 +224,10 @@ pub extern "sysv64" fn kernel_main(
     #[cfg(selftest)]
     if !selftest::skip_boot() {
         drivers::nvme::self_test();
+    }
+    #[cfg(selftest)]
+    if !selftest::skip_boot() {
+        iommu::self_test();
     }
 
     // Syscalls (they need the VFS – file test); ELF programs from /bin.
@@ -253,6 +260,15 @@ pub extern "sysv64" fn kernel_main(
     #[cfg(selftest)]
     if let Some(name) = selftest::sdk() {
         user::sdk_test(name);
+        let ok = selftest::finish();
+        selftest::exit_if_autotest(ok);
+    }
+    // tests/iommu-modes.sh and tests/iommu-mutants.sh: IOMMU TEST alone, or one mode case.
+    #[cfg(selftest)]
+    if let Some(case) = selftest::iommu() {
+        if !case.is_empty() {
+            iommu::phase(case);
+        }
         let ok = selftest::finish();
         selftest::exit_if_autotest(ok);
     }

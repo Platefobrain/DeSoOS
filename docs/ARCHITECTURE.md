@@ -186,11 +186,13 @@ kernel ── starts ──> /bin/init ──> /bin/sh ──> programs (ls, pri
   (each result logged; a failure does not stop it – DeSoFS commits each operation and a rw mount always runs
   `desofs check`); programs ended (≤ 2 s); the USB volumes still mounted unmounted and the stick's write registration
   withdrawn; services ended (≤ 5 s), then the disk services – usbd – last; then
-  checked: no user process, and the devices claimed by services, free MSI vectors, USB disks and live channels as
-  they were before the first init. Anything left → the kernel emergency shell, never a second set of services. A
+  checked: no user process, and no more devices claimed by services, USB disks or live channels – and no fewer free
+  MSI vectors – than before the first init (fewer is fine: something alive at the snapshot, e.g. a channel of the
+  test before, may have closed since). Anything left → the kernel emergency shell, never a second set of services. A
   process's role (program / service / disk service) is fixed at spawn from the handles init gave it (device,
   interrupt, clock → service; BLK → disk service). Not checked, because it is not tied to a process: DMA a device
-  was told to do before its service ended (the IOMMU, planned). Linux panics when PID 1 ends, Windows stops
+  was told to do before its service ended (with the IOMMU active the device's domain is blocked and confirmed at its
+  end – "IOMMU (AMD-Vi)"). Linux panics when PID 1 ends, Windows stops
   (wininit / csrss); this is closer to systemd's soft reboot. In practice usbd and netd have already ended by the
   time the reset starts – a service ends when init's channels close (that is how init stops them) – so /disk on a
   stick goes the way of a pulled stick: harmless with DeSoFS, which commits every operation before it returns
@@ -552,7 +554,9 @@ a violation – the interrupted code does not wait for the handler); recursion i
 | 55 `PAGING` | page tables, task stack pages |
 | 100 `OUTPUT` | process output (captured stdout, shell line) |
 | 225 `EXIT_LOG` | process exit log (leaf, no allocation) |
+| 226 `IOMMU` | IOMMU units and state (`iommu/`; leaf – MMIO and memory, allocation allowed above it; never in an interrupt; the two never held together) |
 | 227 `RANDOM` | the random number generator (`random.rs`; leaf, no allocation, never in an interrupt – interrupts write per-CPU counters) |
+| 228 `IOMMU_IDS` | IOMMU DomainID allocator (taken under the units' lock; leaf) |
 | 230 / 240 `HEAP` / `FRAMES` | heap / frame allocator (allocation allowed from anywhere, including interrupts) |
 | 250 / 255 `TLB` / `CONSOLE` | TLB shootdown / console (logging is always allowed) |
 
@@ -738,20 +742,97 @@ list lock. Code: `kernel/user/waitset.rs` (`Observers`, `IrqSpinLock` at level `
   process.
 - **Without an IOMMU** a bus-mastering device can write all memory – a user-space driver is therefore isolated from
   bugs in its code (pointers, panics), not from malicious programming of the device. Hence only init has
-  `HW_ROOT`, and disks are excluded from `dev_claim`. IOMMU (Intel VT-d / AMD-Vi) – Future.
+  `HW_ROOT`, and disks are excluded from `dev_claim`. With the AMD-Vi IOMMU active (next section) each claimed device
+  gets its own domain that maps only its DMA buffers.
 - Code: `DevClaim::dma_alloc` (buffer list in the claim, 16 MiB limit), `ShmObj::new_dma`,
   `frame::alloc_frames_below`.
+
+### IOMMU (AMD-Vi) (`kernel/iommu/`)
+
+The goal (v0.85): a device a service drives reaches by DMA only the buffers `dma_alloc` gave that service – DMA
+isolation of service devices, not full hardware isolation (no interrupt remapping: a device can still send any MSI by
+writing to 0xFEE…). The kernel detects the IOMMU, switches it on with every device passed through (kernel devices –
+NVMe, virtio-blk – stay so), and gives **each device a service claims its own domain** that maps only that service's
+DMA buffers. Not full hardware isolation: no interrupt remapping (a device can still send any MSI by writing to
+0xFEE…; MSIs are not translated by the page tables).
+
+- **IVRS** (`ivrs.rs`, pure parsing, also compiled for the host): units (register address, segment, the IOMMU's own
+  requester ID, the EFR copy of IVHD 0x11 / 0x40); a unit described in several IVHD types counts once, with the
+  highest type (like Linux). Device entries: all, select, range, alias select / range (a PCIe-to-PCI bridge: the
+  unit sees every device behind it under the bridge's ID), extended, special (I/O APIC, HPET), ACPI devices. A bad
+  checksum, a length that does not fit, a range not closed, an entry type of unknown length – the whole table is
+  refused with the reason (`failed: …`).
+- **Lookup** of a requester ID: explicit entries before "all"; two different answers (two units, two aliases) =
+  `Ambiguous`; none = `Uncovered`. **Group** = the devices present that the same unit sees under the same ID – they
+  cannot be told apart, so a service will get a group whole or not at all, and an ambiguous device will be refused.
+- **Startup** (after the PCI scan): each unit's registers are mapped (16 KiB, uncached) and the Extended Feature
+  Register, control and status are read; a unit that answers all ones = `failed`. Then one line per device a service
+  may claim: unit, ID, group, PCI Express, Function Level Reset (bit 28 of Device Capabilities) – the facts the stop
+  of a device will depend on: without a way to confirm that a device stopped its DMA, its buffers will go to
+  quarantine instead of back to the pool.
+- **Modes** (`DESO_IOMMU`, build.sh): `auto` (default), `require`, `off` (not touched at all). States: `Off`, `Absent`
+  (no IVRS), `Failed(reason)`, `Detected`. `iommu` (shell, `sysinfo`) shows all of it.
+- **On** (`amdvi.rs`), per unit: a device table of 65536 entries (2 MiB) – every entry valid, translation valid,
+  paging mode 0 (no translation), read and write allowed: pass through; a command buffer and an event log of 256
+  entries each. The control register keeps what the firmware set except the bits the kernel owns (translation,
+  command buffer, event log, their interrupts, PPR, guest translation); the unit's IVHD flags (HT tunnel, PassPW,
+  ResPassPW, Isoc, Coherent) and a 1 s invalidation time-out are added. Six steps – memory, device table, command
+  buffer, event log, translation on, the first invalidation (INVALIDATE_IOMMU_ALL + COMPLETION_WAIT) – each bounded;
+  a failure on any unit switches every unit off in reverse order and frees the memory (`failed`, never half on).
+- **Commands** are written and awaited under one lock (`iommu units`, level 226 – a leaf; MMIO and memory, allocation
+  allowed above it, never in an interrupt). COMPLETION_WAIT stores a sequence number into memory once every older
+  command has finished; the wait is bounded (1 s, HPET, with an iteration bound). What the hardware guarantees (AMD
+  48882 §2.4.11.2): an invalidation is complete only when no DMA it affects is in flight – answers to the affected
+  reads received, already translated writes pushed to the host bridge – before a later COMPLETION_WAIT finishes;
+  INVALIDATE_DEVTAB_ENTRY does not drop cached translations, so a device leaving a domain also needs
+  INVALIDATE_IOMMU_PAGES for that domain (§2.4.2). PCI Express "Transactions Pending" tracks only non-posted requests
+  (reads), never writes – it cannot prove that a device's DMA has stopped; with the IOMMU on, the IOMMU is the proof.
+- **A blocked device**: paging mode 1, no rights, and a level-1 table whose 512 entries are not present but name a
+  next level – every access faults with an IO_PAGE_FAULT in the event log. (QEMU 8.2's IOMMU ignores the rights in
+  paging mode 0 and denies an all-zero entry silently, without an event; this shape faults with an event there and on
+  real hardware.) Domain 1 = passed through, 2 = blocked.
+- **Event log**: a kernel task (`iommu-events`) reads it every 100 ms: `[IOMMU] IO_PAGE_FAULT device … address …
+  (write|read)` – the first 16, then every 1000th; other events the first 16; an overflowing log is restarted. The
+  `iommu` command shows the counts and the last fault.
+- **Domains for services** (`dev_claim` → `iommu::attach_device`): the device's requester ID as the unit sees it
+  (after aliases) gets a DomainID (3 and up) and a 4-level I/O page table (paging mode 4) that starts empty – the
+  device reaches nothing. `dma_alloc` maps the buffer at the device address equal to its physical address (ABI 1.0
+  unchanged: `dma_phys` is what the device is told), read and write, then INVALIDATE_IOMMU_PAGES for the domain +
+  COMPLETION_WAIT. A device with no clear unit is refused (`ERROR_ACCESS_DENIED`); a device whose group – the same
+  seen ID – is already claimed is refused (`ERROR_BUSY`); an entry switch the unit does not confirm refuses the claim.
+  An xHCI controller (class 0C0330) is first taken from the firmware while still passed through – USB Legacy
+  Support: OS Owned, up to 1 s for BIOS Owned to clear, else by force, USB SMIs off (Linux does it at boot in
+  `quirk_usb_handoff_xhci`). Without it, legacy USB in SMM keeps doing DMA that the new empty domain blocks: the
+  firmware never hands over and the CPU stalls in SMM (seen on the Legion: IO_PAGE_FAULTs, 10 s handoff time-outs,
+  the watchdog's "clock stuck").
+- **Who gets DMA** – decided in one place, `DevClaim::dma_alloc`: a domain → isolated; no domain and no working
+  IOMMU in mode `auto` / `off` → unprotected, as before; mode `require` → `ERROR_ACCESS_DENIED` ("DMA denied"),
+  never the old path.
+- **End of a claim**: see "Cleanup after a service" – the entry blocked and confirmed before any buffer frame goes
+  back; unconfirmed → quarantine (buffers and tables kept, `iommu` and `dma` count them, the device `failed` in the
+  PCI owner table, refused by every later claim, also after init restarts).
+- QEMU: `-device amd-iommu,intremap=off` in `tests/test.sh` (first, with fixed slots for the other devices) and a
+  second edu at 00:08.0 – every suite runs with the IOMMU on and the services' devices in domains; the other QEMU
+  scripts run without it and see `absent`. The modes `test.sh` never builds run in `tests/iommu-modes.sh` (require
+  without an IOMMU, require after a failed enabling, off with one present), the rules switched off in
+  `tests/iommu-mutants.sh` – short starts with fw_cfg `opt/deso/phase` = `iommu CASE`. Self-test builds keep a log of
+  the last commands sent to a unit, so a test checks what the unit was told at a stop (the entry's and the domain's
+  invalidations, then COMPLETION_WAIT) instead of relying on QEMU showing stale translations.
 
 ### Cleanup after a service (kill at any moment)
 
 When the last `DEVICE` handle disappears (process exit, close), the kernel, in this order:
 
 1. disables bus mastering and MSI in the device and reads a register back (PCI writes are posted – the read
-   guarantees they arrived),
+   guarantees they arrived); PCI Express "Transactions Pending" is logged if still set (reads only – it proves
+   nothing),
 2. unmaps the BARs from the process (already done by process exit or `munmap`),
 3. frees the MSI vector and the IRQ object (wakes observers – `wait_many` returns an error),
-4. only then frees the DMA frames,
-5. releases the claim – a new service instance can take the device.
+4. with the IOMMU active: blocks the device's entry and waits for the unit to confirm (INVALIDATE_DEVTAB_ENTRY,
+   INVALIDATE_IOMMU_PAGES of its domain, COMPLETION_WAIT) – not confirmed: the buffers and page tables go to
+   quarantine for good and the device is marked failed (never handed out again until a restart); steps 5–6 skipped,
+5. only then frees the DMA frames (and the domain's page tables),
+6. releases the claim – a new service instance can take the device.
 
 ### Service manager in init
 
@@ -820,7 +901,9 @@ When the last `DEVICE` handle disappears (process exit, close), the kernel, in t
 ### `sysinfo` and `sysctl`
 
 - **`sysinfo(topic, buffer)`** (46) – read-only text: `ver`, `uptime`, `date`, `mem`, `counters`, `irq`, `cpus`,
-  `lspci` (`-v`), `acpi`, `disk` (list only), `mount`, `df`. Any program may ask. The shell runs these by name
+  `lspci` (`-v`), `acpi`, `iommu`, `disk` (list only), `mount`, `df`, and `dma` (not a shell command – the
+  `services` program prints it: how the DMA of the services' devices is protected, one line per claimed or failed
+  device). Any program may ask. The shell runs these by name
   (`mem`, `lspci -v > file`). `counters` is for programs (the soak test): one `name value` per line – `frames_free`
   (after the task stack cache is emptied), `heap_used`, `heap_mapped`, `heap_console` (the screen scrollback inside
   the heap: a cache of at most 1000 lines that fills up and stays – not a leak), `tasks`, `tasks_dead`, `processes`,
@@ -900,7 +983,8 @@ usbd can make the controller write anywhere in RAM, including the kernel.
   built into the image (initrd), not loaded from disk.
 - Remaining constraints: buffers only from `dma_alloc` (contiguous, 16 MiB per device), living at least as long as
   the claim; after usbd dies, bus mastering is disabled before frames are freed.
-- Full DMA isolation: IOMMU – Future.
+- DMA isolation: with the AMD-Vi IOMMU active, usbd's controller reaches only usbd's DMA buffers ("IOMMU (AMD-Vi)"
+  above); without one, as before.
 
 ### Syscalls and handles
 

@@ -331,6 +331,7 @@ static COMMANDS: &[Command] = &[
     Command { name: "history", usage: "history", help: "command history", run: cmd_history },
     Command { name: "lspci", usage: "lspci [-v]", help: "list PCI devices (-v: BARs, capabilities)", run: cmd_lspci },
     Command { name: "acpi", usage: "acpi", help: "ACPI tables (MCFG = PCIe ECAM)", run: cmd_acpi },
+    Command { name: "iommu", usage: "iommu", help: "IOMMU (AMD-Vi): units, mode, how each PCI device is seen", run: cmd_iommu },
     Command { name: "disk", usage: "disk [read|write]", help: "disks: list | read <n> <lba> | write <n> <lba> <text>", run: cmd_disk },
     Command { name: "ls", usage: "ls [path]", help: "list a directory", run: cmd_ls },
     Command { name: "cd", usage: "cd [path]", help: "change directory (no argument: /)", run: cmd_cd },
@@ -1142,6 +1143,9 @@ fn cmd_lspci(args: &str, out: &mut dyn Write, _: &mut Context) {
             pci::OWNER_USER => {
                 let _ = write!(out, " [user-space service]");
             }
+            pci::OWNER_FAILED => {
+                let _ = write!(out, " [failed - DMA stop not confirmed, unusable until restart]");
+            }
             _ => {}
         }
         let _ = writeln!(out);
@@ -1161,6 +1165,10 @@ fn cmd_lspci(args: &str, out: &mut dyn Write, _: &mut Context) {
             }
         }
     }
+}
+
+fn cmd_iommu(_: &str, out: &mut dyn Write, _: &mut Context) {
+    let _ = write!(out, "{}", crate::iommu::describe());
 }
 
 fn cmd_acpi(_: &str, out: &mut dyn Write, _: &mut Context) {
@@ -1957,7 +1965,7 @@ pub fn execute(line: &str, out: &mut dyn Write, ctx: &mut Context) -> bool {
 /// shown by `ver`; tests/make-usb-test.sh tells two builds apart with it.
 pub const BUILD_TAG: Option<&str> = option_env!("DESO_BUILD_TAG");
 
-pub const SYSINFO_TOPICS: &[&str] = &["ver", "uptime", "date", "mem", "counters", "irq", "cpus", "lspci", "acpi", "disk", "mount", "df", "columns"];
+pub const SYSINFO_TOPICS: &[&str] = &["ver", "uptime", "date", "mem", "counters", "irq", "cpus", "lspci", "acpi", "iommu", "disk", "mount", "df", "columns", "dma"];
 
 pub fn sysinfo(line: &str) -> Option<String> {
     let line = line.trim();
@@ -1973,6 +1981,9 @@ pub fn sysinfo(line: &str) -> Option<String> {
     };
     if !args_ok {
         return None;
+    }
+    if name == "dma" {
+        return Some(crate::iommu::dma_report());
     }
     if name == "columns" {
         return Some(alloc::format!("{}\n", console::columns()));

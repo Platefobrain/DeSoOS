@@ -600,6 +600,11 @@ impl Resources {
             channels: channel::LIVE_CHANNELS.load(Ordering::SeqCst),
         }
     }
+
+    /// More claimed devices, USB disks or channels, or fewer free MSI vectors, than `before`.
+    pub fn holds_more_than(&self, before: &Resources) -> bool {
+        self.devices > before.devices || self.msi_free < before.msi_free || self.usb_disks > before.usb_disks || self.channels > before.channels
+    }
 }
 
 /// Ends every process of `role` (or every process when `role` is None) and waits up to `ms` for
@@ -631,8 +636,9 @@ fn end_processes(role: Option<u8>, ms: u64) -> Vec<alloc::string::String> {
 ///      operation is committed before it returns, so nothing waits in memory); this step is
 ///      for a service that stays, and the order matters once a file system buffers writes;
 ///   4. services ended (netd, the time service…), then the disk services (usbd) – up to 5 s each;
-///   5. checked: no user process left, and devices, MSI vectors, USB disks and channels back to
-///      what they were before the first init.  Anything left – Err (the caller starts the kernel
+///   5. checked: no user process left, and no more devices, MSI vectors, USB disks or channels
+///      held than before the first init (fewer is fine – something alive at the snapshot may have
+///      ended since).  Anything left – Err (the caller starts the kernel
 ///      shell: two copies of the services would fight over the same devices).
 /// What the reset did (logged).
 #[derive(Clone, Copy, Debug)]
@@ -675,21 +681,23 @@ pub fn reset_userspace(before: &Resources) -> Result<ResetReport, alloc::string:
     let mut now = Resources::now();
     let end = crate::time::uptime_ms() + 3000;
     // usbd's disks go and channels close a moment after the processes.
-    while now != *before && crate::time::uptime_ms() < end {
+    // Only MORE than before is a leftover: something that was alive at the snapshot (a channel
+    // of the suite before, still closing) may be gone by now.
+    while now.holds_more_than(before) && crate::time::uptime_ms() < end {
         crate::time::sleep_ms(20);
         sched::reap();
         now = Resources::now();
     }
-    if now.devices != before.devices {
+    if now.devices > before.devices {
         problems.push(alloc::format!("{} devices still claimed (were {})", now.devices, before.devices));
     }
-    if now.msi_free != before.msi_free {
+    if now.msi_free < before.msi_free {
         problems.push(alloc::format!("{} MSI vectors free (were {})", now.msi_free, before.msi_free));
     }
-    if now.usb_disks != before.usb_disks {
+    if now.usb_disks > before.usb_disks {
         problems.push(alloc::format!("{} USB disks registered (were {})", now.usb_disks, before.usb_disks));
     }
-    if now.channels != before.channels {
+    if now.channels > before.channels {
         problems.push(alloc::format!("{} channels alive (were {})", now.channels, before.channels));
     }
     #[cfg(selftest)]

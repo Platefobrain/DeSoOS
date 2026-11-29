@@ -79,6 +79,9 @@ struct Acpi {
     madt: Option<Madt>,
     /// HPET address (HPET table; interval timer – clock.rs).
     hpet: Option<u64>,
+    /// Every table the XSDT/RSDT points to – (signature, address, length) – also those with a
+    /// bad checksum, so that a user of one table (IVRS – iommu) can say why it is unusable.
+    raw: Vec<([u8; 4], u64, u32)>,
 }
 
 fn parse_madt(t: &[u8]) -> Madt {
@@ -226,12 +229,19 @@ pub fn init(rsdp_phys: u64) {
     let mut mcfg = Vec::new();
     let mut madt = None;
     let mut hpet = None;
+    let mut raw = Vec::new();
     let (root_table, root_bytes) = root;
     tables.push(root_table);
     let mut o = 36;
     while o + entry_size <= root_bytes.len() {
         let phys = if entry_size == 8 { u64_at(root_bytes, o) } else { u32_at(root_bytes, o) as u64 };
         o += entry_size;
+        if let Some(head) = (phys != 0).then(|| bytes(phys, 36)).flatten() {
+            let length = u32_at(head, 4);
+            if (36..=16 * 1024 * 1024).contains(&length) {
+                raw.push((head[0..4].try_into().unwrap(), phys, length));
+            }
+        }
         if let Some((t, b)) = read_table(phys) {
             if &t.signature == b"MCFG" {
                 mcfg = parse_mcfg(b);
@@ -279,7 +289,7 @@ pub fn init(rsdp_phys: u64) {
         );
     }
     unsafe {
-        *core::ptr::addr_of_mut!(ACPI) = Some(Acpi { revision, oem_id, tables, mcfg, madt, hpet });
+        *core::ptr::addr_of_mut!(ACPI) = Some(Acpi { revision, oem_id, tables, mcfg, madt, hpet, raw });
     }
 }
 
@@ -307,6 +317,13 @@ pub fn madt() -> Option<&'static Madt> {
 /// Physical HPET address (None – no table).
 pub fn hpet_base() -> Option<u64> {
     acpi()?.hpet
+}
+
+/// The bytes of the first table with this signature, checksum NOT checked (the caller's
+/// parser checks it and reports a bad one) – None when the firmware has no such table.
+pub fn raw_table(signature: &[u8; 4]) -> Option<&'static [u8]> {
+    let &(_, phys, length) = acpi()?.raw.iter().find(|r| &r.0 == signature)?;
+    bytes(phys, length as usize)
 }
 
 /// Description for the `acpi` command.

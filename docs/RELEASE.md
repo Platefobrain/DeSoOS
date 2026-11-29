@@ -58,8 +58,9 @@ timings move by ±15% from run to run on the same build).
   kernel's reset can unmount the stick, so /disk goes as if the stick were pulled – harmless with DeSoFS (every
   operation committed before it returns), needed once a file system buffers writes
 - the reset before a new init checks only what the kernel ties to a process (devices claimed by services, MSI vectors,
-  USB disks, channels); DMA a device was told to do before its service ended is not stopped – that needs the IOMMU
-  (planned next)
+  USB disks, channels); DMA a device was told to do before its service ended is blocked only with a working IOMMU –
+  without one (no unit, `DESO_IOMMU=off`) the kernel switches bus mastering off and hands the memory back, as Linux
+  does
 - the reset's sync step has no time limit of its own; it is bounded by the disks' own limits (a USB disk is dropped
   after 3 timeouts in a row)
 
@@ -214,6 +215,28 @@ timings move by ±15% from run to run on the same build).
 - the CA store (Mozilla NSS_3_133_RTM, 118 anchors) changes only with a new image; it is sealed in ramfs (nothing,
   not even the kernel's shell, can change it after boot)
 
+**IOMMU (DMA isolation of service devices)**
+- not full hardware isolation: no interrupt remapping – a service's device can still send any interrupt by a DMA write
+  to 0xFEE00000–0xFEEFFFFF (MSI addresses); only DMA to memory is limited
+- AMD-Vi only: no Intel VT-d – on an Intel machine the IOMMU is `absent` and DMA of services is not isolated
+  (mode `auto`) or denied (mode `require`)
+- kernel devices (NVMe, virtio-blk) are passed through (like Linux's `iommu=pt`) – their DMA is the kernel's
+  responsibility
+- buffers are always read-write for the device (no read-only / write-only buffers – that needs a new ABI);
+  identity mapping: the device sees the physical address of its buffer
+- no FLR (function-level reset): a service's device is stopped by bus mastering off and the IOMMU's block; no
+  service device on the test laptop has FLR; "Transactions Pending" is only logged
+- a stop the IOMMU does not confirm in time leaves the device `failed` and its buffers and page tables quarantined
+  until the next start
+- the guarantee that blocked DMA is no longer in flight is the AMD-Vi specification's (48882 §2.4.11.2 – the same
+  that Linux relies on); QEMU 8.2 blocks but does not log IO_PAGE_FAULT, so the tests check that memory is untouched
+  and which commands the unit was told; the fault log was seen on the test laptop only
+- the IVRS table is trusted as the firmware gives it (checked for shape and checksum); an IVMD block (memory a device
+  must always reach) is only checked, not mapped – a service device that needs one would stop working when isolated
+  (none on the test laptop)
+- a USB controller still used by the firmware (legacy USB in SMM) is taken over by the kernel before its domain is
+  set (like Linux's `quirk_usb_handoff_xhci`); other device classes get no such step
+
 **Hardware**
 - INTx interrupts on real hardware: a device's IRQ line requires ACPI AML (_PRT) – drivers use MSI/MSI-X
 - block layer: one operation across all disks at a time (global lock) – NVMe queues the commands of one request, different tasks wait in turn
@@ -244,7 +267,8 @@ timings move by ±15% from run to run on the same build).
 - no IPv6, no UDP sockets for programs (UDP only inside netd: DHCP, DNS); TLS – see "TLS (DeSoTLS)"
 - 8 TCP connections per netd (1 MiB receive ring each), 8 KiB send ring (uploads slow)
 - cards: Intel 8254x / 82574 (QEMU) and Realtek 8168g/8168h; no USB Ethernet, no Wi-Fi
-- DMA without an IOMMU: netd and usbd are trusted system code
+- netd and usbd are isolated by the IOMMU only on AMD machines with a working unit (see "IOMMU"); elsewhere their DMA
+  is unprotected and they are trusted system code
 
 **Files**
 - FAT32: no GPT, FAT12/16, sectors ≠ 512 B; files max 4 GiB; `mv` of directories not implemented; times in UTC
@@ -264,6 +288,80 @@ timings move by ±15% from run to run on the same build).
 - soak leak checks compare kernel counters and handle counts at checkpoints (with tolerances: free frames 1 MiB,
   kernel heap 512 KiB, the console scrollback counted apart) – no per-allocation tracking like kmemleak; a slow leak
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
+
+---
+
+## v0.85.0 — 2026-11-29
+
+**Status: DMA isolation of service devices with the AMD-Vi IOMMU – a device a user-space service drives (USB,
+network, edu) reaches by DMA only the buffers the kernel gave that service, also after the service ends. ABI 1.0 and
+the frozen `sdk/compat/abi-1.0` are unchanged. Not full hardware isolation – no interrupt remapping yet.**
+
+### What is new (details: `CHANGELOG.md`)
+
+- The kernel reads the ACPI IVRS table, switches every AMD-Vi unit on (device table, command buffer, event log,
+  COMPLETION_WAIT, the invalidations; 6 steps, each rolled back on failure) and logs the unit's faults
+  (`[IOMMU] IO_PAGE_FAULT …`).
+- Each device a service claims gets its own domain; `dma_alloc` maps exactly its buffer – the one place deciding
+  isolated / unprotected / denied. Kernel devices (NVMe, virtio-blk) are passed through.
+- The end of a service: MSI and bus mastering off, the device blocked, the entry's and the domain's invalidations and
+  COMPLETION_WAIT – only the IOMMU's confirmation lets the memory go back; without it the device is `failed` and its
+  memory quarantined until the next start.
+- `DESO_IOMMU=auto|require|off` (build switch, default `auto`): `require` gives no DMA buffers without a working IOMMU;
+  `off` leaves the unit untouched (diagnostics). `iommu` (the command), `services` and `sysinfo dma` show the state.
+- An xHCI controller still used by the firmware (legacy USB in SMM) is taken over before its domain is set – on the
+  test laptop the firmware's blocked DMA had caused 6 IO_PAGE_FAULTs, two 10 s handoff time-outs and a stalled CPU.
+- Tests: IVRS HOST TEST (9 parts, 40000 damaged tables) before QEMU; IOMMU TEST (11 checks) in every `test.sh` run
+  with `-device amd-iommu`; `tests/iommu-modes.sh` (3 modes); `tests/iommu-mutants.sh` (6 rules switched off).
+- Fixed on the way: a rare (~1 in 256) failed self-test build – a package test vector without its DER leading zero.
+
+### Tests (build machine, 2026-11-29)
+
+The numbers below were taken on the last build before the version number moved to 0.85.0 (`ver=0.84.0` in the
+`[RESULT-…]` lines); the code is the same. With `ver=0.85.0`: TCG **PASS** 533 s, KVM **PASS** 440 s, 46/46 suites,
+365 tests, soak leaks 0.
+
+- `tests/test.sh` (TCG, 4 CPUs): **PASS**, 524 s (restart 24 s, USB restart 6 s, one stick 9 s, soak 131 s), 46/46
+  suites, ABI host 5/5, IVRS host 9/9, pkg host 6/6, 365 tests, soak leaks 0, errors 0.
+- `ACCEL=kvm tests/test.sh`: **PASS**, 437 s (restart 13 s, USB restart 5 s, one stick 8 s, soak 125 s), the same
+  counts, soak leaks 0, errors 0.
+- IOMMU TEST 11/11 (QEMU 8.2.2, `-device amd-iommu,intremap=off`): edu's DMA reaches its buffer, a write and a read
+  outside it do not reach memory, a claim ended during a transfer is blocked and confirmed (the late write does not
+  land), two domains do not see each other, wrong table answers refused, all 6 enabling steps rolled back, a stop not
+  confirmed quarantines, nothing left live.
+- `ACCEL=kvm tests/iommu-modes.sh`: **PASS 3/3** – require without an IOMMU and after a failed enabling (DMA denied,
+  `/bin/dmatest` refused at its first buffer), off (unit untouched, DMA works unprotected).
+- `ACCEL=kvm tests/iommu-mutants.sh`: **6/6 caught** – `noattach` (IOMMU TEST 5), `noinval` and `nodomaininval`
+  (IOMMU TEST 6, from the command log), `freefirst` (5), `noquarantine` (10), `requirefallback` (IOMMU MODES TEST).
+- `ACCEL=kvm tests/sdk-test.sh`: 13/13. `ACCEL=kvm tests/pkg-test.sh`: **PASS** (196 + 279 checks, 4 power losses,
+  a 30 MiB package in 4616 ms).
+- `tests/reliability-mutants.sh` (KVM): **3/3 caught** – `nolimit` (SERVICES TEST: 60 s instead of 5), `noservices`
+  (USB DISK TEST 3/3: 2 channels left), `nocheck` (3/3: a resource left did not stop the restart).
+
+### Real hardware (test laptop, Ryzen 7 4800H, the "Wilk" stick)
+
+- IOMMU at 0xfdf00000 (IVHD 0x40, EFR 0x206d73ef22254ade): `AMD-Vi active`, 4 service domains (usb0 01:00.2,
+  usb1 05:00.3, usb2 05:00.4, net0 03:00.0), 22 page-table frames, 425 pages mapped, quarantine 0, 0 IO page faults,
+  0 other events after start; `services`: every service device `DMA isolated`.
+- Firmware handoff: 01:00.2 not owned by the firmware, 05:00.3 and 05:00.4 handed over before isolation; usbd then
+  reports "BIOS: not owned, 0 ms"; no watchdog warning.
+- /disk on Wilk read-write, DHCP at 15.7 s, the time from 3 NTS operators, USB keyboards and mouse working; earlier
+  run: `kill usb1` – the stick and /disk back, quarantine 0.
+- Seen once: a low-speed keyboard behind a hub failed its first enumeration ("USB transaction error, retry 1/3") and
+  worked at the second – no IOMMU fault at that time; to be watched.
+
+### Performance against v0.84.0
+
+| | TCG v0.84.0 | TCG v0.85.0 | KVM v0.84.0 | KVM v0.85.0 |
+|---|---|---|---|---|
+| TLS hello (ms) | 100 | 104 | 49 | 47 |
+| DeSoFS write 8 MiB (KiB/s) | 7787 | 8233 | 17925 | 16384 |
+| DeSoFS read 8 MiB (KiB/s) | 12487 | 12720 | 53194 | 52851 |
+| 1000 files – create (ms) | 12560 | 13114 | 8473 | 7651 |
+| 1000 files – read (ms) | 3670 | 3539 | 858 | 813 |
+
+Verdict: no regression – the differences are within the run-to-run noise; the whole run takes about as long as
+v0.84.0 with every device of the services translated by the IOMMU.
 
 ---
 

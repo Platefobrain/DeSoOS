@@ -22,8 +22,9 @@ use crate::sched::spin::{level, SpinLock};
 pub struct DevClaim {
     index: usize,
     /// The device's DMA buffers (and their total size) – they live as long as the
-    /// claim: the device could write to a buffer the service has already closed.
-    dma: SpinLock<(Vec<Arc<super::shm::ShmObj>>, u64)>,
+    /// claim: the device could write to a buffer the service has already closed – and its
+    /// IOMMU domain (None: no working IOMMU; the buffers are then not isolated).
+    dma: SpinLock<(Vec<Arc<super::shm::ShmObj>>, u64, Option<crate::iommu::amdvi::Domain>)>,
     /// Bound interrupt (one per device).
     irq: AtomicBool,
     /// The device was granted bus mastering (MSI, later DMA) – on
@@ -33,9 +34,19 @@ pub struct DevClaim {
 
 impl DevClaim {
     pub fn claim(addr: pci::Address) -> Result<DevClaim, pci::ClaimError> {
-        pci::claim_user(addr).map(|index| DevClaim {
+        let index = pci::claim_user(addr)?;
+        // With a working IOMMU: the device's own domain (it reaches nothing until dma_alloc),
+        // or a refusal (no clear unit, its group taken, the unit did not confirm).
+        let domain = match crate::iommu::attach_device(addr) {
+            Ok(d) => d,
+            Err(e) => {
+                pci::release_user(index);
+                return Err(e);
+            }
+        };
+        Ok(DevClaim {
             index,
-            dma: SpinLock::new("dma-buffers", level::PROCESS, (Vec::new(), 0)),
+            dma: SpinLock::new("dma-buffers", level::PROCESS, (Vec::new(), 0, domain)),
             irq: AtomicBool::new(false),
             bus_master: AtomicBool::new(false),
         })
@@ -77,38 +88,92 @@ pub const DMA_DEV_MAX: u64 = 16 * 1024 * 1024;
 impl DevClaim {
     /// dma_alloc: a buffer of contiguous frames below `2^bits` (24..=64), enables
     /// bus mastering for the device.  ERROR_INVALID_ARGUMENT: size 0 / > 2 MiB, bad `bits`;
-    /// ERROR_OUT_OF_MEMORY: the 16 MiB per-device limit or no contiguous memory.
+    /// ERROR_OUT_OF_MEMORY: the 16 MiB per-device limit or no contiguous memory;
+    /// ERROR_ACCESS_DENIED: DESO_IOMMU=require and no working IOMMU ("DMA denied").
+    /// With an IOMMU the buffer is mapped in the device's domain at its physical address –
+    /// the only memory the device reaches.
     pub fn dma_alloc(&self, size: u64, bits: u64) -> Result<Arc<super::shm::ShmObj>, i64> {
-        use super::syscalls::{ERROR_INVALID_ARGUMENT, ERROR_OUT_OF_MEMORY};
+        use super::syscalls::{ERROR_ACCESS_DENIED, ERROR_INVALID_ARGUMENT, ERROR_OUT_OF_MEMORY};
         if size == 0 || size > DMA_BUF_MAX || !(24..=64).contains(&bits) {
             return Err(ERROR_INVALID_ARGUMENT);
         }
         let len = size.div_ceil(4096) * 4096;
         let limit = if bits >= 64 { u64::MAX } else { 1u64 << bits };
         let mut dma = self.dma.lock();
+        // The one place that decides whether this device gets DMA: isolated (a domain),
+        // unprotected (no IOMMU, mode auto / off), or denied (mode require) – no other path.
+        if dma.2.is_none() && !crate::iommu::unprotected_dma_allowed() {
+            return Err(ERROR_ACCESS_DENIED);
+        }
         if dma.1 + len > DMA_DEV_MAX {
             return Err(ERROR_OUT_OF_MEMORY);
         }
         let buf = super::shm::ShmObj::new_dma(len, limit)?;
+        // Kept even if mapping fails: freed only after the claim (and its domain) is gone.
         dma.0.push(buf.clone());
         dma.1 += len;
+        if let Some(domain) = dma.2.as_mut() {
+            if let Err(e) = crate::iommu::amdvi::map(domain, buf.dma_phys().unwrap_or(0), len) {
+                crate::serial_println!("[IOMMU] {}: mapping a DMA buffer failed: {}", self.dev().address, e);
+                return Err(ERROR_OUT_OF_MEMORY);
+            }
+        }
         drop(dma);
         if !self.bus_master.swap(true, Ordering::SeqCst) {
             self.dev().set_bus_master(true);
         }
         Ok(buf)
     }
+
+    /// Whether the device has an IOMMU domain.
+    #[cfg_attr(not(selftest), allow(dead_code))]
+    pub fn isolated(&self) -> bool {
+        self.dma.lock().2.is_some()
+    }
+
+    /// The DomainID of the device's IOMMU domain (self-test).
+    #[cfg(selftest)]
+    pub fn domain_id(&self) -> Option<u16> {
+        self.dma.lock().2.as_ref().map(|d| d.id)
+    }
 }
 
 impl Drop for DevClaim {
     fn drop(&mut self) {
-        // The device goes quiet (no DMA and MSI), only then is it returned.
+        // 1. The device goes quiet: no MSI, no bus mastering (the read-back makes sure the
+        // posted writes arrived).
         if self.bus_master.load(Ordering::SeqCst) {
             self.dev().disable_msi();
             self.dev().set_bus_master(false);
+            let _ = self.dev().command();
         }
-        // Only now the DMA buffers (the `dma` field is freed after this Drop – the frames
-        // come back once the last mapping in processes is gone too).
+        crate::iommu::log_pending(self.dev());
+        // 2. With an IOMMU: the domain blocked and the stop confirmed by the unit – only then
+        // the buffers may go back.  Not confirmed: buffers and tables kept for good, the device
+        // never handed out again (quarantine).
+        let (buffers, _, domain) = core::mem::take(&mut *self.dma.lock());
+        // Mutant (tests/iommu-mutants.sh): the buffers go back before the domain is blocked.
+        #[cfg(iommu_mutant = "freefirst")]
+        let buffers = {
+            drop(buffers);
+            Vec::new()
+        };
+        if let Some(d) = domain {
+            if let Err(d) = crate::iommu::release_device(self.dev().address, d) {
+                // Mutant (tests/iommu-mutants.sh): no quarantine – everything freed as if confirmed.
+                #[cfg(iommu_mutant = "noquarantine")]
+                let _ = (d, crate::iommu::quarantine, pci::fail_user);
+                #[cfg(not(iommu_mutant = "noquarantine"))]
+                {
+                    crate::iommu::quarantine(self.dev().address, d, buffers);
+                    pci::fail_user(self.index);
+                    return;
+                }
+            }
+        }
+        // 3. Only now the DMA buffers (the frames come back once the last mapping in
+        // processes is gone too) and the device itself.
+        drop(buffers);
         pci::release_user(self.index);
     }
 }

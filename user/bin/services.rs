@@ -1,6 +1,9 @@
 // services – state of the services started by init (service manager).
 // Asks init over the channel in slot 3 ("list") and prints the reply:
 //   name  state  pid  restarts  program
+// then how the kernel protects the DMA of the services' devices (sysinfo "dma"):
+//   DMA of services: isolated by the IOMMU (mode auto)
+//     03:00.0 Ethernet controller: DMA isolated
 #![no_std]
 #![no_main]
 
@@ -38,6 +41,10 @@ fn main(_args: Args) -> i32 {
         let Some((name, state)) = head.split_once(' ') else { continue };
         let pid = if pid == "0" { "-" } else { pid };
         println!("{:<8} {:<11} {:>5} {:>8}  {}", name, state, pid, restarts, prog);
+    }
+    let mut dma = [0u8; 2048];
+    if let Ok(n) = sysinfo("dma", &mut dma) {
+        print!("{}", core::str::from_utf8(&dma[..n]).unwrap_or(""));
     }
     0
 }

@@ -1,4 +1,4 @@
-# DeSo OS <img src="https://img.shields.io/badge/version-0.84.0-1f6feb?style=for-the-badge" alt="Version 0.84.0">
+# DeSo OS <img src="https://img.shields.io/badge/version-0.85.0-1f6feb?style=for-the-badge" alt="Version 0.85.0">
 <p>
   Written from scratch in Rust: its own boot loader, kernel, file system, TCP/IP, TLS 1.3 and authenticated time
 </p>
@@ -62,6 +62,10 @@ More documentation:
   supervised by `init`, each with exactly what its manifest (`/etc/services/*.svc`) grants – the
   drivers have no file access at all.
 - ACPI (MADT etc.), PCI enumeration.
+- DMA isolation of service devices (AMD-Vi IOMMU): a device a user-space service drives (USB, network) reaches by DMA
+  only the buffers the kernel gave that service – each in its own domain; the end of a service is confirmed by the
+  IOMMU before the memory goes back (otherwise quarantined); `DESO_IOMMU=auto|require|off`; `iommu` and `services`
+  show it. Not full hardware isolation (no interrupt remapping yet); kernel devices (NVMe) passed through.
 - Storage: virtio-blk, NVMe (read-only on real hardware), GPT partitions, block layer with
   read-only enforcement.
 - USB: xHCI driver in a user-space service (`usbd`) with keyboard, mouse, mass storage (read-only; writing only
@@ -115,7 +119,7 @@ More documentation:
 - User-space shell (`sh`) with history, Tab completion, redirection and job control, lines up to 4096 characters
   (a line wider than the screen scrolls sideways and is shown whole after Enter); a kernel
   emergency shell as a fallback.
-- Built-in self-tests (45 suites, a restart phase, a USB restart phase, two starts from a `make-usb.sh --with-disk` image and a short soak, plus the ABI and package host tests before the build – 354 tests; desopkg against a test repository with crashes, power losses and mutants in `tests/pkg-test.sh`; the service-reliability rules switched off one at a time in `tests/reliability-mutants.sh`), stress tests and a long soak test
+- Built-in self-tests (46 suites, a restart phase, a USB restart phase, two starts from a `make-usb.sh --with-disk` image and a short soak, plus the ABI, IVRS and package host tests before the build – 365 tests; desopkg against a test repository with crashes, power losses and mutants in `tests/pkg-test.sh`; the service-reliability rules switched off one at a time in `tests/reliability-mutants.sh`; the IOMMU modes in `tests/iommu-modes.sh` and its rules switched off in `tests/iommu-mutants.sh`), stress tests and a long soak test
   (`tests/soak.sh` – everything at once for hours with leak and file system checkpoints), runnable automatically in
   QEMU or on real hardware.
 
@@ -151,6 +155,7 @@ Build-time environment variables:
 | `DESO_AUTOSOAK=S` | `0` (off) | Same as `--autosoak=S`: the soak test for S seconds (at least 60) on a RAM disk before init. Not together with `DESO_AUTOSTRESS`. |
 | `DESO_TRUST_CPU=0/1` | `1` | Whether RDSEED counts entropy in the kernel's random number generator (0: still mixed in, counts nothing). |
 | `DESO_TRUST_BOOTLOADER=0/1` | `1` | Whether the firmware's RNG (RAW algorithm) counts entropy (0: still mixed in, counts nothing). |
+| `DESO_IOMMU=auto/require/off` | `auto` | The AMD-Vi IOMMU – DMA isolation of service devices (each in its own domain; `iommu` and `services` show it): `off` – the kernel does not touch it (diagnostics); `require` – no DMA buffers for services without a working IOMMU. |
 | `DESO_STRESS_POOL=P` | `0` | Stress with P processes per CPU (full load). `0` = comparison mode (3 per CPU, at most 48). |
 | `DESO_IDLE_POLL_US=N` | `200` | Upper bound (us) for spinning an idle CPU before `hlt`; `0` = `hlt` immediately. |
 | `DESO_IDLE_POLL_ADAPT=0/1` | `1` | `1` = the polling window adapts per CPU; `0` = fixed N. |
@@ -352,7 +357,7 @@ vendor logo) and choose the USB stick (`EFI USB Device`). You will see boot logs
 - `ls /esp` - the disk's EFI partition (read-only), e.g. `ls /esp/EFI`
 - `ls /usb0` - the boot USB stick (read-only)
 - `cpus` - CPUs online (a 16-thread CPU should show 16)
-- `lspci`, `acpi`, `mem`, `ps`, `usblist`, `services`
+- `lspci`, `acpi`, `iommu`, `mem`, `ps`, `usblist`, `services`
 - Shift+PgUp - scroll back through the boot log
 
 Most laptops have no serial port, so everything is visible only on screen (take a photo if
@@ -400,7 +405,7 @@ The user-space shell (`user/bin/sh.rs`, ring 3):
   `halt`, `stress`.
 - `kill <pid>` ends a program started from this shell (the kernel lets a process end only its own
   descendants); `kill <service>` (e.g. `kill net0`) asks init to end a service, which init then restarts.
-- Kernel information (read-only): `mem`, `cpus`, `irq`, `lspci`, `acpi`, `disk`, `mount`, `df`,
+- Kernel information (read-only): `mem`, `cpus`, `irq`, `lspci`, `acpi`, `iommu`, `disk`, `mount`, `df`,
   `date`, `ver`, `uptime`.
 - `services` - state of services started by `init`, including USB controllers (`usb0`,
   `usb1`, ...).
@@ -533,7 +538,7 @@ programs; `run <program> <n>` starts n copies (1..16), e.g. `run xmm 16 &`.
   SDK of ABI 1.0 frozen, built and run by `tests/sdk-test.sh` on every later system.
 - `common/` - code shared by different parts of DeSo OS: ELF parsing (boot loader, kernel), DeSoCrypto
   (`common/desocrypto/`, kernel and programs) and DeSoTLS (`common/desotls/`, programs; the kernel only in its tests).
-- `tests/` - `test.sh`, `sdk-test.sh` (the SDK outside the repository), `repo-build-test.sh` (the package repository build), `reliability-mutants.sh` (the service-reliability rules switched off must be caught), `soak.sh`, `stress-qemu.sh`, `mkfat32.py`, `mkdesofs.py` (DeSoFS reference image), `qemu-hotplug.py`.
+- `tests/` - `test.sh`, `sdk-test.sh` (the SDK outside the repository), `repo-build-test.sh` (the package repository build), `reliability-mutants.sh` (the service-reliability rules switched off must be caught), `iommu-modes.sh` and `iommu-mutants.sh` (the IOMMU modes; its rules switched off), `soak.sh`, `stress-qemu.sh`, `mkfat32.py`, `mkdesofs.py` (DeSoFS reference image), `qemu-hotplug.py`.
 - `docs/` - documentation of the whole system: architecture, release reports, DeSoFS (`docs/desofs/FORMAT.md` – the
   on-disk format).
 - `abi/` - the ABI description `abi.toml` (system calls, handles and rights, constants, the loader's limits) and the

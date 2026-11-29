@@ -565,6 +565,9 @@ pub fn init() {
 pub const OWNER_FREE: u8 = 0;
 pub const OWNER_KERNEL: u8 = 1;
 pub const OWNER_USER: u8 = 2;
+/// A service's device whose DMA stop the IOMMU did not confirm: never given out again
+/// until a restart (iommu/mod.rs, quarantine).
+pub const OWNER_FAILED: u8 = 3;
 /// Devices further down the list cannot be claimed by a service.
 const MAX_OWNED: usize = 256;
 static OWNERS: [AtomicU8; MAX_OWNED] = [const { AtomicU8::new(OWNER_FREE) }; MAX_OWNED];
@@ -614,6 +617,13 @@ pub fn claim_user(a: Address) -> Result<usize, ClaimError> {
         Ok(_) => Ok(i),
         Err(OWNER_USER) => Err(ClaimError::Busy),
         Err(_) => Err(ClaimError::Forbidden),
+    }
+}
+
+/// A service's device that must never be handed out again (the IOMMU did not confirm its stop).
+pub fn fail_user(index: usize) {
+    if index < MAX_OWNED {
+        OWNERS[index].store(OWNER_FAILED, Ordering::SeqCst);
     }
 }
 

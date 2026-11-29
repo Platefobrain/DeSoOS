@@ -25,6 +25,9 @@
 //   part 2 on the same volume (crash points, the lock, the shell against gc, damaged files);
 //   "pkg p1" … "pkg p5" – power losses (p1–p4 end with "POWER OFF" and QEMU is killed, the next
 //   start checks the disk); "pkg m" – the short sequence the mutant builds must fail.
+// * IOMMU phase (tests/iommu-modes.sh, tests/iommu-mutants.sh): `opt/deso/phase` = "iommu CASE" –
+//   only IOMMU TEST ("only") or one case of IOMMU MODES TEST ("off", "require-absent",
+//   "require-failed" – the last makes the IOMMU's enabling fail at startup).
 // * Soak phase (tests/soak.sh): `opt/deso/phase` = "soak <seconds> <seed> [ram]"; the boot
 //   tests are skipped and `init test /bin/soak <seconds>:<seed>[:ram]` runs instead – all workers
 //   at once for hours, checkpoints for leaks and DeSoFS (user/bin/soak.rs).
@@ -57,6 +60,11 @@ static PKG_PHASE: AtomicU32 = AtomicU32::new(0);
 static SOAK_SECS: AtomicU64 = AtomicU64::new(0);
 static SOAK_SEED: AtomicU64 = AtomicU64::new(0);
 static SOAK_RAM: AtomicBool = AtomicBool::new(false);
+/// IOMMU phase: an index into IOMMU_CASES + 1 (0 = not an IOMMU start, u32::MAX = bad).
+static IOMMU_PHASE: AtomicU32 = AtomicU32::new(0);
+
+/// The cases an IOMMU start can run.
+pub const IOMMU_CASES: &[&str] = &["only", "off", "require-absent", "require-failed"];
 
 pub fn begin() {
     STARTED.fetch_add(1, Ordering::SeqCst);
@@ -318,6 +326,22 @@ fn detect_phase() {
         }
         return;
     }
+    if first == Some("iommu") {
+        let case = w.next().and_then(|c| IOMMU_CASES.iter().position(|x| *x == c));
+        if let (Some(i), None) = (case, w.next()) {
+            serial_println!("[TEST] IOMMU phase {}: only {}", IOMMU_CASES[i], if i == 0 { "IOMMU TEST" } else { "IOMMU MODES TEST" });
+            IOMMU_PHASE.store(i as u32 + 1, Ordering::SeqCst);
+            if IOMMU_CASES[i] == "require-failed" {
+                // The unit's first invalidation never confirmed: enabling rolls back at startup.
+                crate::iommu::amdvi::FAIL_STEP.store(crate::iommu::amdvi::STEPS.len(), Ordering::SeqCst);
+            }
+        } else {
+            serial_println!("[TEST] bad IOMMU phase {:?} - expected \"iommu\" and one of {:?}", text, IOMMU_CASES);
+            IOMMU_PHASE.store(u32::MAX, Ordering::SeqCst);
+            STARTED.fetch_add(1, Ordering::SeqCst);
+        }
+        return;
+    }
     if first == Some("sdk") {
         let name = w.next().unwrap_or("");
         let ok = !name.is_empty() && name.len() <= 32 && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-') && w.next().is_none();
@@ -426,9 +450,18 @@ pub fn pkg() -> Option<&'static str> {
     }
 }
 
-/// Restart, SDK, PKG or soak start: the boot self-tests are skipped.
+/// The IOMMU start (tests/iommu-modes.sh, tests/iommu-mutants.sh): Some(case); Some("") – a bad
+/// phase (fails at once).
+pub fn iommu() -> Option<&'static str> {
+    match IOMMU_PHASE.load(Ordering::SeqCst) {
+        0 => None,
+        n => Some(IOMMU_CASES.get(n as usize - 1).copied().unwrap_or("")),
+    }
+}
+
+/// Restart, SDK, PKG, IOMMU or soak start: the boot self-tests are skipped.
 pub fn skip_boot() -> bool {
-    restart() || usb_restart() || one_stick().is_some() || soak().is_some() || sdk().is_some() || pkg().is_some()
+    restart() || usb_restart() || one_stick().is_some() || soak().is_some() || sdk().is_some() || pkg().is_some() || iommu().is_some()
 }
 
 pub fn autotest() -> bool {

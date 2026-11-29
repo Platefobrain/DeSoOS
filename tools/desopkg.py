@@ -1805,7 +1805,9 @@ def build_vectors(bin_dir=None, fuzz=400):
         return b"\x30" + bytes([len(body)]) + body
 
     rb = der_encode(r, s_)[4 : 4 + der_encode(r, s_)[3]]
-    sb = s_.to_bytes((s_.bit_length() + 7) // 8, "big")
+    # Minimal DER INTEGER: a leading zero only when the top bit is set (a random s shorter than
+    # 32 bytes may start with a byte >= 0x80).
+    sb = s_.to_bytes(s_.bit_length() // 8 + 1, "big")
     S("ok", "the same signature through der_raw (check of the helper)", s=sig_file(TEST_KEYID, der_raw(rb, sb)))
     S("sig_encoding", "an unneeded leading zero in s", s=sig_file(TEST_KEYID, der_raw(rb, b"\0" + sb)))
     S("sig_encoding", "a negative s", s=sig_file(TEST_KEYID, der_raw(rb, b"\x81")))

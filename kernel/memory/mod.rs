@@ -87,6 +87,8 @@ pub use paging::retarget_page_local;
 #[cfg(selftest)]
 pub use frame::self_test;
 #[cfg(selftest)]
+pub use frame::frame_issued;
+#[cfg(selftest)]
 pub use paging::self_test as paging_self_test;
 #[cfg(selftest)]
 pub use heap::self_test as heap_self_test;

@@ -2,6 +2,93 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.85.0 — 2026-11-29 (DMA isolation of service devices: AMD-Vi IOMMU)
+
+Goal: a device a service drives reaches by DMA only the buffers the kernel gave that service. Plan:
+detection (A) → the IOMMU on, every device passed through (B) → isolation (C). ABI 1.0 is unchanged. Not full hardware
+isolation: no interrupt remapping yet.
+
+- **Detection (no change in behaviour)**: the kernel reads the ACPI IVRS table (`kernel/iommu/ivrs.rs` – units, IVHD
+  0x10 / 0x11 / 0x40 with the highest type per unit, select / range / alias / special / ACPI device entries, checksum and
+  every length checked), maps each unit's registers and reads the Extended Feature Register, and works out for each
+  PCI device which unit translates it, under which requester ID, and which devices share that ID (a group – a service
+  will get a group whole or not at all; an unclear table answer will refuse the device). One startup line says what
+  was found – `detected … not enabled yet`, `absent`, `failed: <reason>` or `disabled by build` – always with "DMA of
+  services is NOT isolated" until isolation exists; then one line per device a service may claim: unit, ID, group,
+  PCI Express and Function Level Reset (needed later to confirm that a device stopped its DMA).
+- **`iommu`** (shell and `sysinfo`): the mode, the units and their registers, special devices, every PCI device.
+- **`DESO_IOMMU=auto|require|off`** (build.sh, default `auto`): `off` – the kernel does not touch the IOMMU
+  (diagnostics); `require` will refuse DMA buffers without a working IOMMU once isolation exists.
+- `acpi::raw_table` – a table's bytes even with a bad checksum, so the parser can say why IVRS is unusable.
+- QEMU in `tests/test.sh`: `-device amd-iommu,intremap=off` first (a PCI device realized before it would not be behind
+  it); it takes the first free slot, so e1000e (00:03), xhci (00:07), virtio-blk (00:04), NVMe (00:05) and edu (00:06)
+  have fixed slots now.
+- **The IOMMU on, every device passed through** (`kernel/iommu/amdvi.rs`): per unit a 2 MiB device table (every entry
+  valid, no translation, read and write allowed), a command buffer and an event log; the control register as the
+  firmware left it, minus everything the kernel switches itself, plus the unit's IVHD flags and a 1 s invalidation
+  time-out. Commands: COMPLETION_WAIT (bounded wait for the unit's store), INVALIDATE_DEVTAB_ENTRY,
+  INVALIDATE_IOMMU_PAGES, INVALIDATE_IOMMU_ALL (or one by one without it). Six steps (memory, device table, command
+  buffer, event log, translation on, the first invalidation), each bounded in time; any failure switches every unit
+  off again and frees the memory – state `failed`, never half on. A blocked device: paging mode 1, no rights, a level-1
+  table of entries that are not present – every access an IO_PAGE_FAULT (an all-zero table is denied silently by
+  QEMU 8.2). A kernel task reads the event logs every 100 ms (the first 16 faults
+  logged, then every 1000th; an overflowing log restarted). Kernel devices (NVMe, virtio-blk) stay passed through; services' devices get domains (below). New lock levels `IOMMU` (226, a leaf) and `IOMMU_IDS` (228, the DomainID allocator, taken under 226).
+- **IOMMU TEST** (6 checks): IVRS, active, the `iommu` command; registers found off and now on (translation, command
+  buffer, event log); every PCI device mapped to one unit, edu alone under its own ID; PCI Express read (edu plain
+  PCI, e1000e PCIe); **edu blocked**: its DMA write does not reach memory (an IO_PAGE_FAULT, when logged, must name
+  edu, a write and its frame – QEMU 8.2's emulated IOMMU blocks without logging one), passed through before and after; **each of the six enabling steps made to fail** is rolled back (units off, memory
+  back), then enabled again. Every other suite now runs with the IOMMU on.
+- **Isolation of service devices**: `dev_claim` gives the device (its requester ID as the unit sees it) its own
+  domain – a DomainID and a 4-level I/O page table that starts empty; `dma_alloc` maps the buffer at its physical
+  address (ABI 1.0 unchanged), read and write, confirmed by the unit. The device reaches nothing else. A device without
+  a clear unit is refused, a device of a group already claimed is `ERROR_BUSY`. `dma_alloc` decides in one place:
+  isolated, unprotected (no working IOMMU, mode auto / off) or denied (mode require – `ERROR_ACCESS_DENIED`).
+- **End of a claim**: bus mastering and MSI off, "Transactions Pending" logged (it tracks reads only), the entry
+  blocked, INVALIDATE_DEVTAB_ENTRY + INVALIDATE_IOMMU_PAGES of the domain + COMPLETION_WAIT – only a confirmed stop
+  frees the buffers and tables (AMD 48882 §2.4.11.2: no affected DMA in flight before a later COMPLETION_WAIT ends).
+  Not confirmed: buffers and tables quarantined for good, the device `failed` (`OWNER_FAILED`, `lspci` says so),
+  refused by every later claim until a restart. Without an IOMMU: as before (like Linux) – the state is "DMA
+  unprotected" anyway.
+- **IOMMU TEST is 11 checks**: 8 wrong table answers (a self-test hook replaces what IVRS says: an ambiguous mapping
+  is refused, two devices seen under one ID – a group – go to one claim only and the group is free again after it);
+  the stop (6) now also checks what the unit was told – INVALIDATE_DEVTAB_ENTRY of the entry, INVALIDATE_IOMMU_PAGES of
+  the domain, COMPLETION_WAIT after both (a command log in self-test builds) – and isolation (5) that a buffer only the
+  claim holds is still allocated when the domain is detached.
+- **`tests/iommu-modes.sh`** (IOMMU MODES TEST, 3 short QEMU starts): `DESO_IOMMU=require` without an IOMMU and after
+  an enabling made to fail at startup – `dma_alloc` `ERROR_ACCESS_DENIED`, "DMA denied", `/bin/dmatest` refused at its
+  first buffer, the rest working; `DESO_IOMMU=off` with an IOMMU present – never touched, edu's DMA works unprotected,
+  `/bin/dmatest` passes. New fw_cfg phase `iommu CASE` (only IOMMU TEST, or one mode case).
+- **`tests/iommu-mutants.sh`** (`DESO_IOMMU_MUTANT`, build.sh): six rules switched off one at a time – no entry switch
+  at `dev_claim`, no invalidation at the stop, buffers freed before the block, no quarantine, no INVALIDATE_IOMMU_PAGES
+  of the domain, require falling back to unprotected DMA – each must fail with its own line, after a control start
+  that must pass.
+- **Package test vectors: a rare failed build fixed** – the vector "the same signature through der_raw" encoded s
+  without its DER leading zero when a random s was shorter than 32 bytes and started with a byte >= 0x80 (about one
+  build in 256): the generator's own check stopped `build.sh --selftest` ("intended ok, the Python check says
+  sig_encoding"). s now gets the leading zero exactly when its top bit is set.
+- **xHCI firmware handoff before isolation**: on the Legion the firmware (legacy USB in SMM) still drove two xHCI
+  controllers with DMA of its own when usbd claimed them; the empty domain blocked it (6 IO_PAGE_FAULTs), the BIOS
+  never let go (usbd's handoff timed out, ~10 s each) and CPU 0 sat in SMM long enough for the watchdog to report the
+  clock stuck. Now `attach_device` first does the USB Legacy Support handoff itself while the controller is still
+  passed through (OS Owned, up to 1 s for BIOS Owned to clear, else taken by force, SMIs off – like Linux's
+  `quirk_usb_handoff_xhci`), one `[IOMMU] … xHCI firmware handoff before isolation: …` line; usbd then finds it
+  handed over.
+- **`services`** prints how the DMA of the services' devices is protected (new `sysinfo` topic `dma`: "isolated by
+  the IOMMU", "NOT isolated", "denied", one line per claimed or failed device); `iommu` shows live domains, page-table
+  frames, mapped pages and quarantined frames.
+- IOMMU TEST is now 10 checks (a second edu at 00:08.0 in QEMU): 5 isolation (own buffer works; a write and a read
+  outside do not reach memory), 6 claim ended during a transfer (entry blocked and confirmed, the late write lost,
+  everything back, claimable again), 7 two domains (edu A cannot write into edu B's buffer), 8 the six enabling steps
+  rolled back, 9 stop not confirmed (test hook) → frames quarantined, 00:08.0 failed and refused, 10 no domain, table
+  or mapping left. SVC TEST (edud, dmatest), USB and NET now run with their devices in domains.
+- The check after init ends (`reset_userspace`) counts only leftovers: more claimed devices, USB disks or channels, or
+  fewer free MSI vectors, than before the first init. Fewer is fine – a channel of the suite before, still closing at
+  the snapshot, made USB DISK TEST 3/3 fail once ("0 channels alive (were 1)").
+- **IVRS HOST TEST** (`tests/iommu/ivrs-host.sh`, before QEMU, `logs/test-iommu.log`, 9 parts): the parser compiled
+  for the host – the QEMU shape, select / range / alias groups, one unit in 0x10 and 0x11, two units (explicit beats
+  "all", a device in both or with two aliases is ambiguous), 7 header and 6 length refusals, 5 broken ranges, 40000
+  randomly damaged tables without a panic, every reason readable.
+
 ## v0.84.0 — 2026-11-28 (IPC and service reliability)
 
 Failures of services must not hang programs, leave old services behind or damage data. ABI 1.0, the kernel's IPC

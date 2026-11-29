@@ -67,6 +67,15 @@ Limits: a request at most 128 bytes (longer: dropped, its handles closed); init 
 limit of a few seconds (`svc_version`: 2 s) is plenty. When init's end of the channel is gone, `chan_send` gives
 `ERROR_CLOSED`.
 
+### DMA of the services' devices
+
+`services` (the shell's program, over `list`) prints after the table how the services' devices may use DMA – the
+kernel's text `sysinfo("dma")`, not part of svc 1.0: `isolated by the IOMMU` (each claimed device reaches only its own
+buffers), `NOT isolated` (no IOMMU, or `DESO_IOMMU=off` – as before v0.85) or `denied` (`DESO_IOMMU=require` without a
+working IOMMU: `dma_alloc` gives `ERROR_ACCESS_DENIED`), then one line per claimed device (`DMA isolated`,
+`DMA unprotected`, `DMA denied`, `failed`). The ABI does not change: `dma_alloc` could always refuse, and the address
+`dma_phys` gives is still the physical one – with an IOMMU the device can use it only for that buffer.
+
 ## net 1.0 – the network (netd)
 
 The channel end from `connect net0` is one connection. Every request is one message of text (spaces separate the

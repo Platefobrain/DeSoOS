@@ -703,6 +703,13 @@ fn is_issued(frame: u64) -> bool {
     issued_bit(frame).is_some_and(|(w, m)| w.load(core::sync::atomic::Ordering::Acquire) & m != 0)
 }
 
+/// Whether `frame` is allocated now (self-test: a DMA buffer must still be allocated while
+/// an IOMMU mapping points at it).
+#[cfg(selftest)]
+pub fn frame_issued(frame: u64) -> bool {
+    is_issued(frame)
+}
+
 /// Clears the "issued" bit; false – the frame was not issued (free refused).
 fn take_issued(frame: u64) -> bool {
     issued_bit(frame).is_some_and(|(w, m)| w.fetch_and(!m, core::sync::atomic::Ordering::AcqRel) & m != 0)

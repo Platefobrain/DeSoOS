@@ -37,7 +37,7 @@ pub const BUILTINS: &[(&str, &str)] = &[
 pub const SYSCTL_BUILTINS: &[&str] = &["sync", "reboot", "halt", "stress", "desofs"];
 
 /// Information from the kernel (sysinfo syscall, read-only).
-pub const INFO_COMMANDS: &[&str] = &["ver", "uptime", "date", "mem", "counters", "irq", "cpus", "lspci", "acpi", "disk", "mount", "df", "dcp"];
+pub const INFO_COMMANDS: &[&str] = &["ver", "uptime", "date", "mem", "counters", "irq", "cpus", "lspci", "acpi", "iommu", "disk", "mount", "df", "dcp"];
 
 /// Commands that remain only in the kernel's emergency shell.
 pub const KERNEL_ONLY: &[&str] = &["run", "hexdump", "write", "spawn", "colors", "keys", "k"];

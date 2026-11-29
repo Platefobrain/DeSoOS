@@ -96,6 +96,16 @@ if [ -n "$OLD_NAME" ]; then
 fi
 ABI_HOST=$(grep -ac "^\[ABI HOST TEST\] [0-9]/5 .* PASS" "$LOG_ABI" || true)
 
+# The IVRS parser (kernel/iommu/ivrs.rs) on the host: good, broken and randomly damaged
+# tables (tests/iommu/ivrs-host.sh, logs/test-iommu.log).  The QEMU half is IOMMU TEST.
+LOG_IOMMU="$ROOT/logs/test-iommu.log"
+if ! bash tests/iommu/ivrs-host.sh > "$LOG_IOMMU" 2>&1; then
+  grep -a -E "FAIL|error" "$LOG_IOMMU" | head -n 30
+  echo "FAIL - IVRS host test (logs/test-iommu.log)"
+  exit 1
+fi
+IOMMU_HOST=$(grep -ac "^\[IVRS HOST TEST\] [0-9]/9 .* PASS" "$LOG_IOMMU" || true)
+
 if [ "$BUILD" = 1 ]; then
   ./build.sh --selftest || { echo "ERROR: build failed"; exit 3; }
 fi
@@ -154,14 +164,19 @@ START=$(date +%s)
 
 # -cpu max / host: NX, SMEP, RDTSCP etc. as on a modern processor (needed by the tests).
 # -smp $SMP (default 4): several cores (SMP tests).
+# -device amd-iommu first (a PCI device realized before it would not be behind it); it takes the
+# first free PCI slot, so the other devices get fixed slots: 00:04.0 stays virtio-blk (a device
+# the kernel drives – SVC TEST), 00:06.0 edu, 00:08.0 a second edu (IOMMU TEST: two domains,
+# quarantine – it stays failed for the rest of the run).  intremap=off: no interrupt remapping yet.
 # fw_cfg opt/deso/autotest = the kernel powers QEMU off by itself after the tests
 # via isa-debug-exit (port 0xf4): PASS -> 33, FAIL -> 35.
 QEMU=(qemu-system-x86_64
   -machine q35 -m 512M -smp "$SMP"
   "${ACCEL_ARGS[@]}"
   -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE"
-  -netdev user,id=net0,hostfwd=tcp:127.0.0.1:58082-:8081 -device e1000e,netdev=net0,mac=52:54:00:12:34:56
-  -device qemu-xhci,id=xhci,p2=8,p3=8
+  -device amd-iommu,intremap=off
+  -netdev user,id=net0,hostfwd=tcp:127.0.0.1:58082-:8081 -device e1000e,netdev=net0,mac=52:54:00:12:34:56,addr=03
+  -device qemu-xhci,id=xhci,p2=8,p3=8,addr=07
   -drive if=none,id=usbboot,format=raw,file=fat:"$ROOT/build",readonly=on
   -device usb-storage,bus=xhci.0,port=1,drive=usbboot,bootindex=0
   -device usb-kbd,bus=xhci.0,port=2
@@ -175,10 +190,11 @@ QEMU=(qemu-system-x86_64
   -device usb-storage,bus=xhci.0,port=4,drive=usbw,id=usbw,share-rw=on
   -monitor unix:"$MON",server=on,wait=off
   -drive file="$TEST_DISK",format=raw,if=none,id=vd0
-  -device virtio-blk-pci,drive=vd0
+  -device virtio-blk-pci,drive=vd0,addr=04
   -drive file="$TEST_NVME",format=raw,if=none,id=nv0
-  -device nvme,serial=deso-test,drive=nv0
+  -device nvme,serial=deso-test,drive=nv0,addr=05
   -device edu,addr=06
+  -device edu,addr=08
   -device isa-debug-exit,iobase=0xf4,iosize=0x04
   -fw_cfg name=opt/deso/autotest,string=1
   -serial stdio -display none -no-reboot)
@@ -476,7 +492,7 @@ fi
 case "$CODE" in
   33)
     if [ -n "$SUMMARY2" ]; then
-      echo "PASS - ${SUMMARY}; ABI host: ${ABI_HOST}/5; pkg host: ${PKG_HOST}/6; restart: ${SUMMARY2}; USB restart: ${SUMMARY4}; one stick: ${ONE_PASS}/2 starts PASSED${SOAK_OK}"
+      echo "PASS - ${SUMMARY}; ABI host: ${ABI_HOST}/5; IVRS host: ${IOMMU_HOST}/9; pkg host: ${PKG_HOST}/6; restart: ${SUMMARY2}; USB restart: ${SUMMARY4}; one stick: ${ONE_PASS}/2 starts PASSED${SOAK_OK}"
     else
       echo "PASS - ${SUMMARY}"
     fi

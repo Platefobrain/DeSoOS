@@ -60,6 +60,18 @@ if [ -n "${DESO_RELIAB_MUTANT:-}" ]; then
   RELIAB_CFG=(--cfg "reliab_mutant=\"$DESO_RELIAB_MUTANT\"")
 fi
 RELIAB_CHECK='cfg(reliab_mutant, values("nolimit", "noservices", "nocheck"))'
+# DESO_IOMMU_MUTANT (tests/iommu-mutants.sh): one rule of the DMA isolation switched off – only
+# with --selftest, only a known name; the kernel gets it.
+IOMMU_MUTANT_CFG=()
+if [ -n "${DESO_IOMMU_MUTANT:-}" ]; then
+  case "$DESO_IOMMU_MUTANT" in
+    noattach|noinval|freefirst|noquarantine|nodomaininval|requirefallback) ;;
+    *) echo "DESO_IOMMU_MUTANT: noattach, noinval, freefirst, noquarantine, nodomaininval or requirefallback (got: $DESO_IOMMU_MUTANT)"; exit 1 ;;
+  esac
+  [ "$MODE" = "selftest" ] || { echo "DESO_IOMMU_MUTANT only with --selftest"; exit 1; }
+  IOMMU_MUTANT_CFG=(--cfg "iommu_mutant=\"$DESO_IOMMU_MUTANT\"")
+fi
+IOMMU_MUTANT_CHECK='cfg(iommu_mutant, values("noattach", "noinval", "freefirst", "noquarantine", "nodomaininval", "requirefallback"))'
 # The random number generator's trust policy (kernel/random.rs): 0 = the source is still
 # mixed into the pool, but its entropy is not counted.  DESO_TRUST_CPU – RDSEED;
 # DESO_TRUST_BOOTLOADER – the firmware's RNG (RAW algorithm).  Default 1 (counted).
@@ -71,6 +83,18 @@ case "$DESO_TRUST_CPU$DESO_TRUST_BOOTLOADER" in
 esac
 if [ "$DESO_TRUST_CPU$DESO_TRUST_BOOTLOADER" != 11 ]; then
   echo "Random numbers: RDSEED counted: $DESO_TRUST_CPU, firmware RNG counted: $DESO_TRUST_BOOTLOADER"
+fi
+# DESO_IOMMU – DMA isolation of the devices of services (kernel/iommu/):
+#   auto     (default) use the IOMMU when it works, otherwise run as before and say so
+#   require  no working IOMMU = services get no DMA buffers
+#   off      the kernel does not touch the IOMMU – diagnostics only
+export DESO_IOMMU="${DESO_IOMMU:-auto}"
+case "$DESO_IOMMU" in
+  auto|require|off) ;;
+  *) echo "DESO_IOMMU: auto, require or off (got: $DESO_IOMMU)"; exit 1 ;;
+esac
+if [ "$DESO_IOMMU" != auto ]; then
+  echo "IOMMU mode: $DESO_IOMMU"
 fi
 # DESO_BUILD_TAG=NAME – the build's own name, shown by `ver` (up to 8 letters / digits;
 # tests/make-usb-test.sh tells two builds apart with it).  Unset – no name.
@@ -298,9 +322,11 @@ rustc \
   -C link-arg=-Tkernel/linker.ld \
   --check-cfg 'cfg(selftest, desocrypto_test, desotls_test, desocrypto_no_simd)' \
   --check-cfg "$RELIAB_CHECK" \
+  --check-cfg "$IOMMU_MUTANT_CHECK" \
   --cfg desocrypto_no_simd \
   "${SELFTEST_CFG[@]}" \
   "${RELIAB_CFG[@]}" \
+  "${IOMMU_MUTANT_CFG[@]}" \
   -o build/kernel.elf \
   kernel/kernel.rs
 
