@@ -14,6 +14,8 @@ The documentation of the whole system. Change history is in `../CHANGELOG.md`; e
 | `abi/SYSCALLS.md` | Every system call and constant of the ABI – generated from `abi/abi.toml` |
 | `pkg/README.md` | desopkg (v0.82): the commands, how a change is made (generations), trust, the code and the tests |
 | `pkg/FORMAT.md` | desopkg's file formats (v0.82): the package and its manifest, the signed index, the key store, the repository configuration, an accepted index, a generation; every refusal with its reason id; the test vectors |
+| `iommu/README.md` | DMA isolation of service devices with the AMD-Vi IOMMU: what is protected and what is not, the modes `auto` / `require` / `off`, how to check it (`iommu`, `services`), `failed` and the quarantine, the firmware's USB, compared with Linux and Windows |
+| `iommu/DESIGN.md` | How it works: the IVRS table, switching a unit on, the device table entries, the commands and time limits, a claim, `dma_alloc`, the stop of a device and the specification's guarantee behind it, the event log, the tests, the limits |
 | `desofs/README.md` | DeSoFS – DeSo OS's own copy-on-write file system: what it does, the `desofs` commands, where the code and the tests are |
 | `desofs/FORMAT.md` | The DeSoFS on-disk format 1, byte by byte (closed specification) |
 | `desocrypto/README.md` | DeSoCrypto – DeSo OS's own cryptographic library: what it has, who uses it, where the code and the tests are |

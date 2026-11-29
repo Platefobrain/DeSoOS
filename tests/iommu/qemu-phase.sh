@@ -2,7 +2,7 @@
 # self-test build in build/ with fw_cfg opt/deso/phase = "iommu CASE" – the kernel runs only
 # IOMMU TEST ("only") or one case of IOMMU MODES TEST, then powers QEMU off (33 = PASS).
 # The same fixed slots as tests/test.sh: e1000e 00:03.0, edu 00:06.0, xhci 00:07.0 (the boot
-# stick), a second edu 00:08.0; amd-iommu first when wanted (it takes the first free slot).
+# stick), a second edu 00:08.0, a third 00:09.0; amd-iommu first when wanted (it takes the first free slot).
 
 ACCEL="${ACCEL:-tcg}"
 SMP="${SMP:-4}"
@@ -39,6 +39,7 @@ run_phase() {
     -device usb-storage,bus=xhci.0,port=1,drive=usbboot,bootindex=0
     -device edu,addr=06
     -device edu,addr=08
+    -device edu,addr=09
     -device isa-debug-exit,iobase=0xf4,iosize=0x04
     -fw_cfg name=opt/deso/autotest,string=1
     -fw_cfg name=opt/deso/phase,string="iommu $1"

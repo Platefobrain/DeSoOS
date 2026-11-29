@@ -9,7 +9,7 @@
 #   noattach         dev_claim does not switch the entry to the domain   -> IOMMU TEST 5
 #   noinval          the stop sends no invalidation (only COMPLETION_WAIT) -> IOMMU TEST 6
 #   freefirst        the buffers go back before the domain is blocked    -> IOMMU TEST 5
-#   noquarantine     an unconfirmed stop frees everything anyway         -> IOMMU TEST 10
+#   noquarantine     an unconfirmed stop frees everything anyway         -> IOMMU TEST 11
 #   nodomaininval    the stop skips INVALIDATE_IOMMU_PAGES of the domain -> IOMMU TEST 6
 #   requirefallback  mode require falls back to unprotected DMA          -> IOMMU MODES TEST
 #                    (DESO_IOMMU=require, enabling made to fail – case require-failed)
@@ -46,12 +46,12 @@ if ! env -u DESO_IOMMU -u DESO_IOMMU_MUTANT ./build.sh --selftest >> "$OUT" 2>&1
 fi
 run_phase only logs/iommu-mutant-none.log 1
 CODE=$?
-if [ "$CODE" != 33 ] || ! grep -aq "^\[IOMMU TEST\] 11/11 .* PASS" logs/iommu-mutant-none.log; then
+if [ "$CODE" != 33 ] || ! grep -aq "^\[IOMMU TEST\] 13/13 .* PASS" logs/iommu-mutant-none.log; then
   grep -a -E "\[IOMMU TEST\]|FAIL|panic|PANIC" logs/iommu-mutant-none.log | head -n 20
   echo "FAIL - the control start without a mutant did not pass (QEMU code $CODE, logs/iommu-mutant-none.log)"
   exit 1
 fi
-echo "control: IOMMU TEST 11/11 PASS"
+echo "control: IOMMU TEST 13/13 PASS"
 
 FAILED=0
 CAUGHT=0

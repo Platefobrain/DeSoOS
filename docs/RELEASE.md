@@ -227,7 +227,10 @@ timings move by ±15% from run to run on the same build).
 - no FLR (function-level reset): a service's device is stopped by bus mastering off and the IOMMU's block; no
   service device on the test laptop has FLR; "Transactions Pending" is only logged
 - a stop the IOMMU does not confirm in time leaves the device `failed` and its buffers and page tables quarantined
-  until the next start
+  until the next start; a domain switch it does not confirm at `dev_claim` fails the device too (its root table
+  kept) – both are unknown states, so the device is never handed out again before a restart
+- each IOMMU sequence (attach, mapping, stop) waits at most 1 s for the unit; a service ending while the unit stalls
+  waits that long in the kernel (other CPUs keep running)
 - the guarantee that blocked DMA is no longer in flight is the AMD-Vi specification's (48882 §2.4.11.2 – the same
   that Linux relies on); QEMU 8.2 blocks but does not log IO_PAGE_FAULT, so the tests check that memory is untouched
   and which commands the unit was told; the fault log was seen on the test laptop only
@@ -288,6 +291,44 @@ timings move by ±15% from run to run on the same build).
 - soak leak checks compare kernel counters and handle counts at checkpoints (with tolerances: free frames 1 MiB,
   kernel heap 512 KiB, the console scrollback counted apart) – no per-allocation tracking like kmemleak; a slow leak
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
+
+---
+
+## v0.85.1 — 2026-11-29
+
+**Status: the uncertain paths of the DMA isolation after a review – no new function. ABI 1.0 unchanged.**
+
+### What is new (details: `CHANGELOG.md`)
+
+- A domain switch the IOMMU does not confirm at `dev_claim` fails the device for good (before it went back to "free",
+  unusable only because its requester ID stayed taken); its root table is counted as quarantined.
+- One time limit of 1 s per IOMMU sequence (attach, mapping, stop) instead of 1 s per command.
+- IOMMU TEST 13 checks: a mapping failed half-way (9), a domain switch not confirmed on a third edu at 00:09.0 (12);
+  USB DISK TEST 3/3: both failed devices still refused after init ended twice.
+- Documentation: `docs/iommu/` (`README.md`, `DESIGN.md`); the IOMMU section of `docs/ARCHITECTURE.md` is a summary.
+
+### Tests (build machine, 2026-11-29)
+
+- `tests/test.sh` (TCG, 4 CPUs): **PASS**, 523 s (restart 25 s, USB restart 5 s, one stick 10 s, soak 130 s), 46/46
+  suites, ABI host 5/5, IVRS host 9/9, pkg host 6/6, 367 tests, soak leaks 0, errors 0.
+- `ACCEL=kvm tests/test.sh`: **PASS**, 437 s (restart 11 s, USB restart 5 s, one stick 8 s, soak 126 s), the same
+  counts, soak leaks 0, errors 0.
+- `ACCEL=kvm tests/iommu-mutants.sh`: control IOMMU TEST 13/13, **6/6 caught** (the same lines as in v0.85.0).
+- Not run for this release: `tests/iommu-modes.sh`, `tests/sdk-test.sh`, `tests/pkg-test.sh`,
+  `tests/reliability-mutants.sh`.
+
+### Real hardware (test laptop, Ryzen 7 4800H, the "Wilk" stick)
+
+- `iommu`: AMD-Vi active, 4 service domains, 22 page-table frames, 425 pages mapped, quarantine 0, 0 IO page faults,
+  0 other events; `services`: every service device `DMA isolated`; all three USB controllers "BIOS: not owned, 0 ms";
+  the network and `netget` working; the low-speed keyboard behind the hub enumerated at the first try.
+- `kill usb1` (the controller Wilk is on): /disk unmounted, usb1 restarted, the handoff line again ("not owned by the
+  firmware") before its new domain, the stick back as `sdb` (generation 2) and /disk read-write about 1.6 s later.
+
+### Performance
+
+The same as v0.85.0 within the noise (TLS hello TCG 101 ms / KVM 47 ms, DeSoFS read 8 MiB 12860 / 53894 KiB/s,
+1000 files read 3566 / 827 ms).
 
 ---
 

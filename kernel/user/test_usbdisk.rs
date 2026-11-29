@@ -818,7 +818,7 @@ pub fn self_test() {
             return;
         }
     }
-    match init_restart_test() {
+    match init_restart_test().and_then(|l| crate::iommu::failed_still_refused().map(|f| alloc::format!("{}; {}", l, f))) {
         Ok(l) => serial_println!("[USB DISK TEST] 3/3 init ends (a panic, then killed): {} PASS", l),
         Err(e) => {
             serial_println!("[USB DISK TEST] FAIL: 3/3: {}", e);

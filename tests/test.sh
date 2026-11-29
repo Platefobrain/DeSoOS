@@ -167,7 +167,8 @@ START=$(date +%s)
 # -device amd-iommu first (a PCI device realized before it would not be behind it); it takes the
 # first free PCI slot, so the other devices get fixed slots: 00:04.0 stays virtio-blk (a device
 # the kernel drives – SVC TEST), 00:06.0 edu, 00:08.0 a second edu (IOMMU TEST: two domains,
-# quarantine – it stays failed for the rest of the run).  intremap=off: no interrupt remapping yet.
+# quarantine – it stays failed for the rest of the run), 00:09.0 a third edu (IOMMU TEST: a domain
+# switch not confirmed – failed for the rest of the run).  intremap=off: no interrupt remapping yet.
 # fw_cfg opt/deso/autotest = the kernel powers QEMU off by itself after the tests
 # via isa-debug-exit (port 0xf4): PASS -> 33, FAIL -> 35.
 QEMU=(qemu-system-x86_64
@@ -195,6 +196,7 @@ QEMU=(qemu-system-x86_64
   -device nvme,serial=deso-test,drive=nv0,addr=05
   -device edu,addr=06
   -device edu,addr=08
+  -device edu,addr=09
   -device isa-debug-exit,iobase=0xf4,iosize=0x04
   -fw_cfg name=opt/deso/autotest,string=1
   -serial stdio -display none -no-reboot)

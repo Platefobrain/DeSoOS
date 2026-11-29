@@ -353,8 +353,12 @@ pub fn attach_device(a: pci::Address) -> Result<Option<amdvi::Domain>, pci::Clai
     match amdvi::attach(unit, seen) {
         Ok(d) => Ok(Some(d)),
         Err(e) => {
-            serial_println!("[IOMMU] {}: domain not confirmed ({}) - claim refused", a, e);
-            // The entry stays blocked; the ID stays taken (the unit may still use the old entry).
+            serial_println!("[IOMMU] {}: domain not confirmed ({}) - claim refused, the device stays unusable until restart", a, e);
+            // An unknown state, not protection: the entry set to blocked, the ID stays taken (the
+            // unit may still use the old entry) and the device is never handed out again.
+            if let Some(i) = pci::index_of(a) {
+                pci::fail_user(i);
+            }
             Err(pci::ClaimError::Forbidden)
         }
     }
@@ -492,7 +496,7 @@ pub fn dma_report() -> String {
                 let _ = writeln!(s, "  {} {}: {}", d.address, d.class_name(), each);
             }
             pci::OWNER_FAILED => {
-                let _ = writeln!(s, "  {} {}: failed - DMA stop not confirmed, frames quarantined", d.address, d.class_name());
+                let _ = writeln!(s, "  {} {}: failed - the IOMMU did not confirm, never handed out again", d.address, d.class_name());
             }
             _ => {}
         }
@@ -683,7 +687,7 @@ pub fn self_test() {
     let text = crate::shell::sysinfo("iommu").unwrap_or_default();
     check!(text.contains("mode: auto") && text.contains("AMD-Vi active") && text.contains("00:06.0 -> unit 0"), "sysinfo iommu: {:?}", text);
     serial_println!(
-        "[IOMMU TEST] 1/11 IVRS: {} unit(s) at {:#x}, IVHD type {:#x}, {} device rules, mode auto, active, 'iommu' command PASS",
+        "[IOMMU TEST] 1/13 IVRS: {} unit(s) at {:#x}, IVHD type {:#x}, {} device rules, mode auto, active, 'iommu' command PASS",
         t.units.len(),
         t.units[0].base,
         t.units[0].ivhd_type,
@@ -702,7 +706,7 @@ pub fn self_test() {
         check!(c & on == on, "unit {}: control {:#x} – translation, command buffer or event log off", i, c);
     }
     check!(amdvi::faults().commands > 0, "no command was ever sent");
-    serial_println!("[IOMMU TEST] 2/11 unit registers: EFR {:#x}, control {:#x} at startup, now {:#x} (translation, commands, event log on) PASS", regs[0].efr, regs[0].control, amdvi::control_status(regs[0].va).0);
+    serial_println!("[IOMMU TEST] 2/13 unit registers: EFR {:#x}, control {:#x} at startup, now {:#x} (translation, commands, event log on) PASS", regs[0].efr, regs[0].control, amdvi::control_status(regs[0].va).0);
 
     // 3. Every PCI device has one clear unit; edu (00:06.0) is seen under its own ID, alone.
     let edu_addr = pci::Address { bus: 0, device: 6, function: 0 };
@@ -715,7 +719,7 @@ pub fn self_test() {
     let edu = edu.unwrap();
     let edu_id = ivrs::devid(0, 6, 0);
     check!(edu.lookup == ivrs::Lookup::Unit { unit: 0, seen: edu_id } && edu.group == 1, "edu: {:?}, group {}", edu.lookup, edu.group);
-    serial_println!("[IOMMU TEST] 3/11 all {} PCI devices mapped to a unit, edu alone under its own ID PASS", devices().len());
+    serial_println!("[IOMMU TEST] 3/13 all {} PCI devices mapped to a unit, edu alone under its own ID PASS", devices().len());
 
     // 4. PCI Express / FLR read: edu is a plain PCI device, e1000e a PCI Express one.
     check!(!edu.pcie && !edu.flr, "edu reported as PCIe {} / FLR {}", edu.pcie, edu.flr);
@@ -725,7 +729,7 @@ pub fn self_test() {
     check!(nic.pcie, "e1000e at {} without a PCI Express capability", nic.address);
     let pcie = devices().iter().filter(|v| v.pcie).count();
     let flr = devices().iter().filter(|v| v.flr).count();
-    serial_println!("[IOMMU TEST] 4/11 PCI Express read: {} of {} devices PCIe, {} with FLR; edu plain PCI, e1000e PCIe (FLR {}) PASS", pcie, devices().len(), flr, if nic.flr { "yes" } else { "no" });
+    serial_println!("[IOMMU TEST] 4/13 PCI Express read: {} of {} devices PCIe, {} with FLR; edu plain PCI, e1000e PCIe (FLR {}) PASS", pcie, devices().len(), flr, if nic.flr { "yes" } else { "no" });
 
     // 5. Isolation: edu claimed gets its own domain; DMA to its buffer works, a write or a read
     // anywhere else does not reach memory.
@@ -735,27 +739,33 @@ pub fn self_test() {
     let q0 = quarantined_frames();
     let r = isolation_check(edu_addr, edu_id);
     check!(r.is_ok(), "{}", r.err().unwrap_or_default());
-    serial_println!("[IOMMU TEST] 5/11 edu isolated: own domain (paging mode 4), DMA to its buffer works, a write outside left memory untouched{}, a read outside brought nothing in PASS", r.unwrap());
+    serial_println!("[IOMMU TEST] 5/13 edu isolated: own domain (paging mode 4), DMA to its buffer works, a write outside left memory untouched{}, a read outside brought nothing in PASS", r.unwrap());
 
     // 6. Stop: the claim ends while edu is about to write – blocked and confirmed before the
     // buffer could go back; the group free again, the entry blocked, nothing left.
     let r = stop_check(edu_addr, edu_id);
     check!(r.is_ok(), "{}", r.err().unwrap_or_default());
     check!(amdvi::domain_stats() == stats0, "domains / tables / pages {:?} after the stop, were {:?}", amdvi::domain_stats(), stats0);
-    serial_println!("[IOMMU TEST] 6/11 claim ended during a transfer: entry blocked and confirmed, the late write did not land, domain and tables back, edu claimable again PASS");
+    serial_println!("[IOMMU TEST] 6/13 claim ended during a transfer: entry blocked and confirmed, the late write did not land, domain and tables back, edu claimable again PASS");
 
     // 7. Two domains: edu A cannot write into edu B's buffer; B reaches its own.
     let r = two_domains_check(edu_addr, edu2_addr);
     check!(r.is_ok(), "{}", r.err().unwrap_or_default());
-    serial_println!("[IOMMU TEST] 7/11 two domains: edu 00:06.0 cannot write into the buffer of edu 00:08.0, which reaches it itself PASS");
+    serial_println!("[IOMMU TEST] 7/13 two domains: edu 00:06.0 cannot write into the buffer of edu 00:08.0, which reaches it itself PASS");
 
     // 8. Wrong table answers: a device the table maps ambiguously is refused; two devices the
     // unit sees under one ID (a group) go to one claim only, and the group is free again after it.
     let r = alias_check(edu_addr, edu2_addr, edu_id);
     check!(r.is_ok(), "{}", r.err().unwrap_or_default());
-    serial_println!("[IOMMU TEST] 8/11 table hook: ambiguous mapping refused; a group of two (00:08.0 seen as 00:06.0) - the second claim busy, free again after the first PASS");
+    serial_println!("[IOMMU TEST] 8/13 table hook: ambiguous mapping refused; a group of two (00:08.0 seen as 00:06.0) - the second claim busy, free again after the first PASS");
 
-    // 9. Every enabling step rolled back: off, then each step made to fail – nothing left on,
+    // 9. A mapping that fails half-way (test hook): the buffer refused, the pages mapped so far
+    // counted and inside the claim's own buffer, the claim still works, all of it freed at the end.
+    let r = partial_map_check(edu_addr);
+    check!(r.is_ok(), "{}", r.err().unwrap_or_default());
+    serial_println!("[IOMMU TEST] 9/13 mapping failed half-way (test hook): {} PASS", r.unwrap_or_default());
+
+    // 10. Every enabling step rolled back: off, then each step made to fail – nothing left on,
     // the memory back – then on again and every entry passes through.  (No claim is live.)
     disable();
     for (i, r) in regs.iter().enumerate() {
@@ -778,20 +788,30 @@ pub fn self_test() {
     let r = enable();
     check!(r.is_ok() && state() == State::Active, "enabling again: {:?}", r);
     check!(amdvi::dte(0, edu_id).map(|q| q & 0x7 == 3 && q >> 61 & 3 == 3) == Some(true), "edu's entry is not 'pass through' after enabling again: {:?}", amdvi::dte(0, edu_id));
-    serial_println!("[IOMMU TEST] 9/11 {} enabling steps made to fail: each rolled back (units off, memory back, state failed); enabled again: active PASS", amdvi::STEPS.len());
+    serial_println!("[IOMMU TEST] 10/13 {} enabling steps made to fail: each rolled back (units off, memory back, state failed); enabled again: active PASS", amdvi::STEPS.len());
 
-    // 10. Quarantine: the unit does not confirm the stop of edu 00:08.0 – its buffer and tables
+    // 11. Quarantine: the unit does not confirm the stop of edu 00:08.0 – its buffer and tables
     // are kept, the device is failed and refused from now on (for the rest of this run).
     let r = quarantine_check(edu2_addr);
     check!(r.is_ok(), "{}", r.err().unwrap_or_default());
     let q = quarantined_frames() - q0;
-    serial_println!("[IOMMU TEST] 10/11 stop not confirmed (test hook): {} frames quarantined, 00:08.0 failed and refused, 'dma' says so PASS", q);
+    serial_println!("[IOMMU TEST] 11/13 stop not confirmed (test hook): {} frames quarantined, 00:08.0 failed and refused, 'dma' says so PASS", q);
 
-    // 11. Counters: no domain, table or mapping left live (the quarantined one is counted apart).
+    // 12. The switch to a domain not confirmed (test hook) at dev_claim of a third edu: refused,
+    // the device failed for good (an unknown state is not protection), its entry blocked.
+    let edu3_addr = pci::Address { bus: 0, device: 9, function: 0 };
+    check!(device(edu3_addr).is_some(), "no third edu at 00:09.0 (QEMU needs -device edu,addr=09, see tests/test.sh)");
+    let q1 = quarantined_frames();
+    let r = attach_fail_check(edu3_addr);
+    check!(r.is_ok(), "{}", r.err().unwrap_or_default());
+    FAILED_BY_TEST.store(true, core::sync::atomic::Ordering::SeqCst);
+    serial_println!("[IOMMU TEST] 12/13 domain switch not confirmed (test hook): 00:09.0 refused and failed, entry blocked, {} frame kept, a second claim refused, 'dma' says so PASS", quarantined_frames() - q1);
+
+    // 13. Counters: no domain, table or mapping left live (the quarantined ones are counted apart).
     check!(amdvi::domain_stats() == stats0, "domains / tables / pages {:?} at the end, were {:?}", amdvi::domain_stats(), stats0);
     let seen = SEEN_IN_USE.lock().clone();
-    check!(seen.len() == 1, "requester IDs in use: {:?} (only the failed 00:08.0 expected)", seen);
-    serial_println!("[IOMMU TEST] 11/11 counters: no live domain, page table or mapping left; quarantine {} frames PASS", quarantined_frames());
+    check!(seen.len() == 2, "requester IDs in use: {:?} (only the failed 00:08.0 and 00:09.0 expected)", seen);
+    serial_println!("[IOMMU TEST] 13/13 counters: no live domain, page table or mapping left; quarantine {} frames PASS", quarantined_frames());
 
     crate::selftest::pass();
 }
@@ -979,6 +999,110 @@ fn alias_check(a: pci::Address, b: pci::Address, id: u16) -> Result<(), String> 
 }
 
 #[cfg(selftest)]
+fn partial_map_check(a: pci::Address) -> Result<String, String> {
+    use core::sync::atomic::Ordering::SeqCst;
+    let before = amdvi::domain_stats();
+    amdvi::FREED_WHILE_MAPPED.store(false, SeqCst);
+    let claim = crate::user::device::DevClaim::claim(a).map_err(|e| alloc::format!("cannot claim {}: {:?}", a, e))?;
+    let r = (|| -> Result<String, String> {
+        if !claim.isolated() {
+            return Err(alloc::format!("{} claimed without a domain", a));
+        }
+        amdvi::MAP_FAIL_AT.store(3, SeqCst);
+        let bad = claim.dma_alloc(4 * 4096, 28);
+        amdvi::MAP_FAIL_AT.store(0, SeqCst);
+        if bad.as_ref().err() != Some(&crate::user::syscalls::ERROR_OUT_OF_MEMORY) {
+            return Err(alloc::format!("a buffer whose mapping failed must be ERROR_OUT_OF_MEMORY, got {:?}", bad.as_ref().map(|b| b.dma_phys())));
+        }
+        let mid = amdvi::domain_stats();
+        if mid.0 != before.0 + 1 || mid.2 != before.2 + 2 {
+            return Err(alloc::format!("after the failed mapping: domains / tables / pages {:?}, were {:?} (expected one domain and the 2 pages mapped before the failure)", mid, before));
+        }
+        // The claim keeps working: a new buffer, edu's DMA through it.
+        let e = edu_regs(&claim)?;
+        let buf = claim.dma_alloc(4096, 28).map_err(|e| alloc::format!("dma_alloc after the failed mapping: {}", e))?;
+        let b = buf.dma_phys().unwrap_or(0);
+        fill(b, 0x3C);
+        let there = e.dma(b, false);
+        fill(b, 0);
+        if !(there && e.dma(b, true) && all_bytes(b, 0x3C)) {
+            return Err(String::from("edu's DMA through a new buffer did not work after the failed mapping"));
+        }
+        drop(buf);
+        Ok(alloc::format!("ERROR_OUT_OF_MEMORY, 2 of 4 pages counted, the claim's next buffer works"))
+    })();
+    drop(claim);
+    let r = r?;
+    if amdvi::domain_stats() != before {
+        return Err(alloc::format!("after the claim: domains / tables / pages {:?}, were {:?}", amdvi::domain_stats(), before));
+    }
+    if amdvi::FREED_WHILE_MAPPED.load(SeqCst) {
+        return Err(String::from("the half-mapped buffer was freed while its domain still mapped it"));
+    }
+    Ok(alloc::format!("{}, everything freed at the stop", r))
+}
+
+#[cfg(selftest)]
+fn attach_fail_check(a: pci::Address) -> Result<(), String> {
+    use core::sync::atomic::Ordering::SeqCst;
+    let i = pci::index_of(a).ok_or("no index")?;
+    let q = quarantined_frames();
+    NO_COMPLETION.store(true, SeqCst);
+    let r = crate::user::device::DevClaim::claim(a);
+    NO_COMPLETION.store(false, SeqCst);
+    match r {
+        Err(pci::ClaimError::Forbidden) => {}
+        Err(e) => return Err(alloc::format!("an unconfirmed domain switch must refuse the claim as forbidden, got {:?}", e)),
+        Ok(_) => return Err(String::from("a device whose domain switch was not confirmed was handed out")),
+    }
+    if pci::owner(i) != pci::OWNER_FAILED {
+        return Err(alloc::format!("{} not failed after the unconfirmed switch (owner {})", a, pci::owner(i)));
+    }
+    if quarantined_frames() != q + 1 {
+        return Err(alloc::format!("{} frames kept for the unconfirmed domain (expected its root table)", quarantined_frames() - q));
+    }
+    let id = match device(a).map(|v| v.lookup) {
+        Some(ivrs::Lookup::Unit { seen, .. }) => seen,
+        _ => return Err(String::from("no requester ID")),
+    };
+    let dte = amdvi::dte(0, id).unwrap_or(0);
+    if dte & 1 == 0 || dte >> 9 & 7 != 1 || dte >> 61 & 3 != 0 {
+        return Err(alloc::format!("{}'s entry is not blocked after the unconfirmed switch: {:#x}", a, dte));
+    }
+    if !matches!(crate::user::device::DevClaim::claim(a), Err(pci::ClaimError::Forbidden)) {
+        return Err(alloc::format!("{} handed out again after it failed", a));
+    }
+    if !dma_report().contains(&alloc::format!("{}", a)) || !dma_report().contains("failed - the IOMMU did not confirm") {
+        return Err(alloc::format!("'dma' does not show {} failed: {:?}", a, dma_report()));
+    }
+    Ok(())
+}
+
+/// IOMMU TEST left 00:08.0 and 00:09.0 failed (checked again by USB DISK TEST 3/3).
+#[cfg(selftest)]
+static FAILED_BY_TEST: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// USB DISK TEST 3/3 after init ended twice: the devices IOMMU TEST failed (00:08.0, 00:09.0)
+/// are still failed and refused – no reset of user space gives them back.
+#[cfg(selftest)]
+pub fn failed_still_refused() -> Result<String, String> {
+    if state() != State::Active || !FAILED_BY_TEST.load(core::sync::atomic::Ordering::SeqCst) {
+        return Ok(String::from("no devices failed by IOMMU TEST here"));
+    }
+    for dev in [8u8, 9] {
+        let a = pci::Address { bus: 0, device: dev, function: 0 };
+        let Some(i) = pci::index_of(a) else { continue };
+        if pci::owner(i) != pci::OWNER_FAILED {
+            return Err(alloc::format!("{} no longer failed after init ended (owner {})", a, pci::owner(i)));
+        }
+        if !matches!(crate::user::device::DevClaim::claim(a), Err(pci::ClaimError::Forbidden)) {
+            return Err(alloc::format!("{} handed out after init ended", a));
+        }
+    }
+    Ok(String::from("00:08.0 and 00:09.0 still failed and refused"))
+}
+
+#[cfg(selftest)]
 fn quarantine_check(a: pci::Address) -> Result<(), String> {
     let q0 = quarantined_frames();
     let (claim, _e, buf, _b) = claim_edu(a)?;
@@ -999,7 +1123,7 @@ fn quarantine_check(a: pci::Address) -> Result<(), String> {
         Err(e) => return Err(alloc::format!("a failed device must be refused as forbidden, got {:?}", e)),
         Ok(_) => return Err(String::from("a failed device was handed out again")),
     }
-    if !dma_report().contains("failed - DMA stop not confirmed") {
+    if !dma_report().contains("failed - the IOMMU did not confirm") {
         return Err(alloc::format!("'dma' does not show the failed device: {:?}", dma_report()));
     }
     Ok(())

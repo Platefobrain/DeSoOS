@@ -88,6 +88,9 @@ pub const DOMAIN_BLOCK: u16 = 2;
 
 /// How long one command may take before the unit counts as not answering.
 const COMMAND_TIMEOUT_US: u64 = 1_000_000;
+/// The whole of one attach / map / stop (several commands and the COMPLETION_WAIT) – a unit
+/// that stalls costs the caller at most this long, not one limit per command.
+const SEQUENCE_TIMEOUT_US: u64 = 1_000_000;
 
 /// The enabling steps, in order (a self-test can make any of them fail).
 pub const STEPS: [&str; 6] = ["memory", "device table", "command buffer", "event log", "translation on", "first invalidation"];
@@ -146,6 +149,8 @@ struct Hw {
     seq: u64,
     /// Control register as found (restored on rollback, minus everything in CTL_OFF).
     control_found: u64,
+    /// Start of the attach / map / stop running now (see SEQUENCE_TIMEOUT_US).
+    sequence: Option<u64>,
 }
 
 static UNITS: SpinLock<Vec<Hw>> = SpinLock::new("iommu units", level::IOMMU, Vec::new());
@@ -206,20 +211,40 @@ struct Deadline {
     start: u64,
     us: u64,
     spins: u64,
+    /// Start of the sequence this wait belongs to (SEQUENCE_TIMEOUT_US for all of it).
+    sequence: Option<u64>,
 }
 
 impl Deadline {
     fn new(us: u64) -> Self {
-        Deadline { start: crate::arch::x86_64::clock::stamp(), us, spins: 0 }
+        Deadline { start: crate::arch::x86_64::clock::stamp(), us, spins: 0, sequence: None }
     }
     fn passed(&mut self) -> bool {
+        use crate::arch::x86_64::clock::elapsed_us;
         self.spins += 1;
         core::hint::spin_loop();
-        self.spins > 200_000_000 || (self.spins % 64 == 0 && crate::arch::x86_64::clock::elapsed_us(self.start) > self.us)
+        self.spins > 200_000_000
+            || (self.spins % 64 == 0 && (elapsed_us(self.start) > self.us || self.sequence.is_some_and(|s| elapsed_us(s) > SEQUENCE_TIMEOUT_US)))
     }
 }
 
+/// Self-test hook: `map` fails before its N-th page (0 = off).
+#[cfg(selftest)]
+pub static MAP_FAIL_AT: AtomicU64 = AtomicU64::new(0);
+
 impl Hw {
+    fn deadline(&self) -> Deadline {
+        Deadline { sequence: self.sequence, ..Deadline::new(COMMAND_TIMEOUT_US) }
+    }
+
+    /// Runs one attach / map / stop under one time limit for all its commands.
+    fn sequence<T>(&mut self, f: impl FnOnce(&mut Hw) -> Result<T, &'static str>) -> Result<T, &'static str> {
+        self.sequence = Some(crate::arch::x86_64::clock::stamp());
+        let r = f(self);
+        self.sequence = None;
+        r
+    }
+
     fn dte(&self, devid: u16) -> *mut u64 {
         (phys_to_virt(self.devtab) + devid as u64 * 32) as *mut u64
     }
@@ -248,7 +273,7 @@ impl Hw {
     /// Queues one command (waits for room, bounded).
     fn command(&mut self, q0: u64, q1: u64) -> Result<(), &'static str> {
         let next = (self.cmd_tail + 16) % RING_BYTES;
-        let mut d = Deadline::new(COMMAND_TIMEOUT_US);
+        let mut d = self.deadline();
         while rd(self.va, REG_CMD_HEAD) as u32 & (RING_BYTES - 1) == next {
             if d.passed() {
                 return Err("command buffer full");
@@ -287,7 +312,7 @@ impl Hw {
             return Err("COMPLETION_WAIT did not finish (test hook)");
         }
         self.command((self.sem & 0x000F_FFFF_FFFF_FFF8) | 1 | 1 << 60, seq)?;
-        let mut d = Deadline::new(COMMAND_TIMEOUT_US);
+        let mut d = self.deadline();
         // SAFETY: as above.
         while unsafe { core::ptr::read_volatile(sem) } != seq {
             if d.passed() {
@@ -454,6 +479,7 @@ pub fn enable_all(units: &[UnitDesc], devids: &[u16]) -> Result<(), String> {
             cmd_tail: 0,
             seq: 0,
             control_found: 0,
+            sequence: None,
         });
     }
     let mut result = Ok(());
@@ -682,10 +708,14 @@ pub fn attach(unit: usize, seen: u16) -> Result<Domain, &'static str> {
     #[cfg(iommu_mutant = "noattach")]
     let _ = q0;
     fence();
-    let r = hw.inv_devtab(seen).and_then(|_| hw.inv_domain(DOMAIN_PASS)).and_then(|_| hw.inv_domain(DOMAIN_BLOCK)).and_then(|_| hw.completion_wait());
+    let r = hw.sequence(|hw| hw.inv_devtab(seen).and_then(|_| hw.inv_domain(DOMAIN_PASS)).and_then(|_| hw.inv_domain(DOMAIN_BLOCK)).and_then(|_| hw.completion_wait()));
     if let Err(e) = r {
-        // Not confirmed: leave the entry blocked; the table is kept (it may be cached).
+        // Not confirmed: an unknown state, not protection – the entry is set to blocked (also
+        // unconfirmed), the root table and the DomainID are never reused (the unit may still
+        // hold them); the caller marks the device failed.
         hw.set_dte(seen, hw.block_dte(), DOMAIN_BLOCK);
+        TABLE_FRAMES_LIVE.fetch_sub(1, Ordering::SeqCst);
+        super::QUARANTINED_FRAMES.fetch_add(1, Ordering::SeqCst);
         return Err(e);
     }
     DOMAINS_LIVE.fetch_add(1, Ordering::SeqCst);
@@ -707,7 +737,18 @@ pub fn map(d: &mut Domain, phys: u64, len: u64) -> Result<(), &'static str> {
     let hw = list.get_mut(d.unit).ok_or("IOMMU not enabled")?;
     let mut a = phys & ADDR_MASK;
     let end = phys + len;
+    #[cfg(selftest)]
+    let mut nth = 0u64;
+    // A failure half-way leaves the pages mapped so far: they point only into this claim's own
+    // buffer, which stays with the claim until its stop – the counters count exactly them.
     while a < end {
+        #[cfg(selftest)]
+        {
+            nth += 1;
+            if MAP_FAIL_AT.load(Ordering::SeqCst) == nth {
+                return Err("test hook");
+            }
+        }
         let mut table = d.root;
         for level in (2..=4u32).rev() {
             let idx = (a >> (12 + 9 * (level - 1))) & 0x1FF;
@@ -736,8 +777,8 @@ pub fn map(d: &mut Domain, phys: u64, len: u64) -> Result<(), &'static str> {
     }
     fence();
     // Some units cache not-present entries – drop the domain's cached translations.
-    hw.inv_domain(d.id)?;
-    hw.completion_wait()
+    let id = d.id;
+    hw.sequence(|hw| hw.inv_domain(id).and_then(|_| hw.completion_wait()))
 }
 
 /// Blocks the domain's entry and waits for the unit to confirm that no DMA through the old
@@ -754,12 +795,19 @@ pub fn detach(d: Domain) -> Result<(), (Domain, &'static str)> {
     fence();
     // Mutants (tests/iommu-mutants.sh): no invalidation at all / no INVALIDATE_IOMMU_PAGES
     // of the domain (AMD 48882 §2.4.2: the entry's invalidation leaves its translations cached).
+    let (seen, id) = (d.seen, d.id);
     #[cfg(not(any(iommu_mutant = "noinval", iommu_mutant = "nodomaininval")))]
-    let r = hw.inv_devtab(d.seen).and_then(|_| hw.inv_domain(d.id)).and_then(|_| hw.inv_domain(DOMAIN_BLOCK)).and_then(|_| hw.completion_wait());
+    let r = hw.sequence(|hw| hw.inv_devtab(seen).and_then(|_| hw.inv_domain(id)).and_then(|_| hw.inv_domain(DOMAIN_BLOCK)).and_then(|_| hw.completion_wait()));
     #[cfg(iommu_mutant = "noinval")]
-    let r = hw.completion_wait();
+    let r = hw.sequence(|hw| {
+        let _ = (seen, id);
+        hw.completion_wait()
+    });
     #[cfg(iommu_mutant = "nodomaininval")]
-    let r = hw.inv_devtab(d.seen).and_then(|_| hw.inv_domain(DOMAIN_BLOCK)).and_then(|_| hw.completion_wait());
+    let r = hw.sequence(|hw| {
+        let _ = id;
+        hw.inv_devtab(seen).and_then(|_| hw.inv_domain(DOMAIN_BLOCK)).and_then(|_| hw.completion_wait())
+    });
     drop(list);
     if let Err(e) = r {
         return Err((d, e));

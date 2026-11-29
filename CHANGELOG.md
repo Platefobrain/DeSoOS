@@ -2,6 +2,29 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.85.1 — 2026-11-29 (IOMMU: the uncertain paths after a review)
+
+No new function; ABI 1.0 unchanged.
+
+- **A domain switch the unit does not confirm fails the device** – `dev_claim` was already refused and the entry set to
+  blocked, but the device went back to "free" (unusable only because its requester ID stayed taken). Now it is
+  `failed` like a device whose stop was not confirmed: refused by every later claim, shown by `lspci` and `services`;
+  its root table is counted as quarantined (it was left counted as a live table).
+- **One time limit per IOMMU sequence** – an attach, a mapping or a stop (several commands and the COMPLETION_WAIT)
+  takes at most 1 s together; before, each command had its own 1 s, so a stalled unit could hold a dying service
+  for several seconds.
+- **IOMMU TEST is 13 checks**: 9 a mapping that fails half-way (test hook: `dma_alloc` gives ERROR_OUT_OF_MEMORY, the
+  2 pages mapped before the failure counted, the claim's next buffer works, everything freed at the stop); 12 a
+  domain switch not confirmed (test hook, a third edu at 00:09.0: refused, failed, entry blocked, one frame kept, a
+  second claim refused). USB DISK TEST 3/3 checks that 00:08.0 and 00:09.0 are still failed and refused after init
+  ended twice. QEMU (`tests/test.sh`, `tests/iommu/qemu-phase.sh`): `-device edu,addr=09`.
+- `dma` / `services`: a failed device reads "failed - the IOMMU did not confirm, never handed out again".
+- **Documentation: `docs/iommu/`** – `README.md` (what is protected and what is not, the three modes in plain words,
+  how to check it, `failed` and the quarantine, the firmware's USB, Linux / Windows) and `DESIGN.md` (the IVRS table,
+  switching a unit on, the device table entries, commands and time limits, a claim, `dma_alloc`, the stop of a device
+  and the specification's guarantee, the event log, the tests, the limits); the IOMMU section of
+  `docs/ARCHITECTURE.md` is now a summary pointing there; `docs/README.md` and `README.md` list it.
+
 ## v0.85.0 — 2026-11-29 (DMA isolation of service devices: AMD-Vi IOMMU)
 
 Goal: a device a service drives reaches by DMA only the buffers the kernel gave that service. Plan:

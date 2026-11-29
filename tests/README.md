@@ -30,13 +30,16 @@ tests/soak.sh              the soak test: everything at once, 1 hour with KVM (D
 ```
 
 QEMU runs with `-device amd-iommu,intremap=off` (first on the command line; the other PCI devices have fixed slots:
-e1000e 00:03, virtio-blk 00:04, NVMe 00:05, edu 00:06, xhci 00:07, a second edu 00:08) – the IOMMU is on for every
-suite and the services' devices (e1000e, xhci, edu) live in their own domains. IOMMU TEST (11 checks): detection,
+e1000e 00:03, virtio-blk 00:04, NVMe 00:05, edu 00:06, xhci 00:07, a second edu 00:08, a third 00:09) – the IOMMU is on for every
+suite and the services' devices (e1000e, xhci, edu) live in their own domains. IOMMU TEST (13 checks): detection,
 isolation of edu (its buffer reachable, a write and a read outside not – QEMU 8.2 logs no fault for them; the buffer
 still allocated when the domain goes), a claim ended during a transfer (the entry's and the domain's invalidations and
 COMPLETION_WAIT, read from a command log), two domains, wrong table answers (test hook: an ambiguous mapping refused, a
-group of two handed out once), the six enabling steps rolled back, a stop the unit does not confirm (test hook:
-00:08.0 quarantined and failed for the rest of the run), nothing left live. The modes test.sh never builds are in
+group of two handed out once), a mapping failed half-way (test hook: the buffer refused, the pages mapped so far
+counted, the claim's next buffer works, all freed at the stop), the six enabling steps rolled back, a stop the unit
+does not confirm (test hook: 00:08.0 quarantined and failed for the rest of the run), a domain switch the unit does
+not confirm (test hook: 00:09.0 refused and failed, its entry blocked), nothing left live; USB DISK TEST 3/3 checks
+that both are still failed after init ended twice. The modes test.sh never builds are in
 `tests/iommu-modes.sh`, the rules switched off in `tests/iommu-mutants.sh` (both: short QEMU starts with fw_cfg
 `opt/deso/phase` = `iommu CASE`, `tests/iommu/qemu-phase.sh`). Before QEMU,
 IVRS HOST TEST (`tests/iommu/ivrs-host.sh`, `logs/test-iommu.log`) runs `kernel/iommu/ivrs.rs` compiled for the host on
