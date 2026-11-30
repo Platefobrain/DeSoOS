@@ -722,7 +722,7 @@ fn init_restart_test() -> Result<String, String> {
     // counts it a service – one that does NOT end when init's channels close (it waits for
     // /tmp/usbw-done).  usbd, netd and echod end on their own when init dies; this one must be
     // ended by the reset's step 4.
-    let opts = SpawnOptions { stdin: Some(Vec::new()), capture: true, hw_root: true, sysctl: true, input: true, blk: true, settime: true, ..SpawnOptions::default() };
+    let opts = SpawnOptions { stdin: Some(Vec::new()), capture: true, hw_root: true, sysctl: true, input: true, blk: true, settime: true, screen: true, ..SpawnOptions::default() };
     let start = || exec("/bin/init", &["init", "test", "/bin/usbtest", "hold"], "/", &opts).map_err(|_| String::from("cannot start init"));
     // Up: /disk from the stick read-write, usbd and netd running.
     let up = |what: &str| -> Result<(), String> {

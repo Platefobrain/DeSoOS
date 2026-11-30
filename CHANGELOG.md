@@ -2,6 +2,32 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.86.0 — in progress (the first GUI; stage A: the kernel's screen and input, ABI 1.1)
+
+- **ABI 1.1 – the first minor** (`abi/abi-1.1.lock`; 1.0's entries unchanged, `sdk/compat/abi-1.0` untouched): the
+  handle kind `KIND_SCREEN`, `SYS_SCREEN_INFO` (62), `SYS_SCREEN_PRESENT` (63), `SYS_SCREEN_EVENT` (64), `wait_many`
+  on SCREEN, the `SCREEN_*` and `GUI_*` constants, the slots `SCREEN` (8) and `GUI_SCREEN` (9), `input_inject` kind 3
+  (mouse movement). Programs built with `libdeso` now carry the note 1.1 (a 1.0 system refuses them); `desopkg`
+  takes packages up to ABI 1.1, `desopkg.py pack` writes the programs' ABI into the manifest – packages built from
+  now on carry `abi=1.1` and do not install on v0.85.
+- **The screen for the GUI** (`kernel/screen.rs`): nobody maps the framebuffer – the window service draws into its own
+  buffer and the kernel copies a rectangle (`screen_present`) only while the GUI is shown; init holds the SCREEN root
+  (it never draws), a service with `grant screen` gets a copy (slot 9) that cannot be copied or sent; the first copy
+  that draws, reads or waits owns the screen, its end brings the console back. Ctrl+Alt+F1 console, Ctrl+Alt+F2 GUI –
+  recorded by the key path, done by the kernel task `screen-switch` under a sleeping lock (never in an interrupt); the
+  copy runs with interrupts on; a panic stops the other processors and takes the console back. While the GUI is shown
+  the console keeps its text but writes no pixel. `screen` (shell) / `sysinfo screen`.
+- **The GUI input** (`kernel/guiinput.rs`): while the GUI is shown keys, buttons, the wheel and movement go to the
+  owner's queue (256 events, 64 only for keys and buttons; movement and the wheel merged; a dropped key never gives a
+  lone release; resync with SYNC first) instead of the console. PS/2 mouse movement is used now; usbd sends USB mouse
+  buttons on change and movement (kind 3).
+- **SCREEN TEST** (6 parts, `/bin/screentest` through the real init): the handles, drawing pixel for pixel, refusals
+  without a pixel, 200 switches while the owner presents the whole screen in a loop, 20 Ctrl+Alt+F1 from the QEMU
+  monitor, the owner killed, the queue's rules, the input through the handle (QEMU `mouse_move`). ABI TEST 3/3: this
+  system's minor and the next one instead of a fixed 1.0 / 1.1; ABI HOST TEST: 30 mutations (a 1.1 lock line edited,
+  a 1.1 entry renumbered, the next minor without its lock). RIGHTS TEST: SCREEN among the objects.
+- `docs/ARCHITECTURE.md` "Screen (SCREEN)", `docs/abi/README.md` (ABI 1.1), `STARTUP.md` (slots 8 / 9), `SDK.md`.
+
 ## v0.85.1 — 2026-11-29 (IOMMU: the uncertain paths after a review)
 
 No new function; ABI 1.0 unchanged.

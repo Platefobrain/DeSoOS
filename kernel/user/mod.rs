@@ -101,6 +101,9 @@ mod test_time;
 // The time service: /bin/timekeeper (tests/nts-server), SYS_TIME_SET, SYS_TIME_BOUND.
 #[cfg(selftest)]
 mod test_nts;
+// The screen for the GUI: SCREEN, screen_info, screen_present, Ctrl+Alt+F1 / F2.
+#[cfg(selftest)]
+mod test_screen;
 // User-space services (wait_many, devices, service manager).
 #[cfg(selftest)]
 mod test_svc;
@@ -233,6 +236,8 @@ pub struct SpawnOptions {
     pub blk: bool,
     /// SETTIME handle after BLK (slot 7 in init) – only /bin/init and kernel tests.
     pub settime: bool,
+    /// The SCREEN root (init's slot 8, after SETTIME).
+    pub screen: bool,
     /// Kernel tests: channel ends put into the given slots (after everything above) – e.g. a
     /// shell given an administration channel in slot 3 and a program channel in slot 5, as
     /// init gives them.
@@ -241,7 +246,7 @@ pub struct SpawnOptions {
 
 impl Default for SpawnOptions {
     fn default() -> Self {
-        SpawnOptions { data: 0, stdin: None, capture: false, code_at: USER_CODE, entry_offset: 0, foreground: false, hw_root: false, sysctl: false, input: false, blk: false, settime: false, chans: Vec::new() }
+        SpawnOptions { data: 0, stdin: None, capture: false, code_at: USER_CODE, entry_offset: 0, foreground: false, hw_root: false, sysctl: false, input: false, blk: false, settime: false, screen: false, chans: Vec::new() }
     }
 }
 
@@ -320,6 +325,10 @@ pub fn spawn_elf<S: elf_loader::Source + ?Sized>(
     if opts.settime {
         // The only place where SETTIME is created (slot 7 in init).
         process.fds.push(Some(process::Handle::new(process::Fd::SetTime)));
+    }
+    if opts.screen {
+        // The only place where SCREEN is created (slot 8 in init) – the root: it never presents.
+        process.fds.push(Some(process::Handle::new(process::Fd::Screen(alloc::boxed::Box::new(crate::screen::ScreenEnd::root())))));
     }
     for (slot, end) in &opts.chans {
         let _ = process.fds.set(*slot, Some(process::Handle::new(process::Fd::Channel(end.clone()))));
@@ -500,7 +509,7 @@ pub fn spawn_child(
     parent.has_children.store(true, Ordering::SeqCst);
     child.role = fds.iter().flatten().fold(process::ROLE_PROGRAM, |r, h| match h.obj {
         process::Fd::Blk => process::ROLE_DISKS,
-        process::Fd::Device(_) | process::Fd::Irq(_) | process::Fd::SetTime if r == process::ROLE_PROGRAM => process::ROLE_SERVICE,
+        process::Fd::Device(_) | process::Fd::Irq(_) | process::Fd::SetTime | process::Fd::Screen(_) if r == process::ROLE_PROGRAM => process::ROLE_SERVICE,
         _ => r,
     });
     child.fds = process::FdTable::from_vec(fds);
@@ -533,7 +542,7 @@ pub fn run_init() -> ! {
     let mut failures: Vec<u64> = Vec::new();
     let before = Resources::now();
     loop {
-        let pid = match exec(INIT_PATH, &["init"], "/", &SpawnOptions { hw_root: true, sysctl: true, input: true, blk: true, settime: true, ..SpawnOptions::default() }) {
+        let pid = match exec(INIT_PATH, &["init"], "/", &SpawnOptions { hw_root: true, sysctl: true, input: true, blk: true, settime: true, screen: true, ..SpawnOptions::default() }) {
             Ok(pid) => pid,
             Err(e) => {
                 serial_println!("[INIT] cannot start {}: {} - starting the kernel shell", INIT_PATH, e);
@@ -1087,6 +1096,8 @@ pub use test_ntp::self_test as ntp_self_test;
 pub use test_time::self_test as time_self_test;
 #[cfg(selftest)]
 pub use test_nts::self_test as nts_self_test;
+#[cfg(selftest)]
+pub use test_screen::self_test as screen_self_test;
 #[cfg(selftest)]
 pub use test_soak::run as soak_run;
 #[cfg(selftest)]

@@ -142,7 +142,7 @@ fn main() {
         "fonts 1.1.0",
         "edytor 1.0.0 witaj>=1.1.0",
         "oldwitaj 1.0.0 !witaj",
-        "lib 2.0.0 abi=1.1",
+        "lib 2.0.0 abi=1.2", // newer than the system (ABI 1.1)
         "lib 1.0.0",
         "deep0 1.0.0 deep1",
         "deep1 1.0.0 deep2",

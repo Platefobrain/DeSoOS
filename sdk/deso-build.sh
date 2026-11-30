@@ -7,7 +7,7 @@
 #                                             FILE.rs -> DIR/NAME (default: build/ next to FILE.rs;
 #                                             NAME: the file's name, or its directory's for main.rs)
 #
-# The result is a static ELF (no interpreter) for DeSo OS ABI 1.0 with the ABI note (copy it to /disk/bin on DeSo OS);
+# The result is a static ELF (no interpreter) for DeSo OS ABI 1.1 with the ABI note (copy it to /disk/bin on DeSo OS);
 # NAME.full next to it keeps the symbols.  Needs rustc (edition 2024 – 1.85 or newer) with the
 # x86_64-unknown-none target, and objcopy / readelf (binutils).  No cargo, no network, nothing
 # outside this directory and the program's own: the library is compiled from libdeso/ with the

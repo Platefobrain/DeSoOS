@@ -7,7 +7,7 @@
 //       missing, of a wrong kind and short of each right it needs, the other handles valid
 //   2/3 /bin/abiprobe: the constants generated for programs, through real syscalls, and the
 //       argument order of every call abi.toml gives to abiprobe
-//   3/3 the ELF ABI note: every /bin program carries the 1.0 note; the loader's note rules on
+//   3/3 the ELF ABI note: every /bin program carries the note of this system's ABI; the loader's note rules on
 //       hand-built ELF files (versions, flags, every length, twice, outside the file, overflow,
 //       overlap, alignment, foreign notes, order in the file) and through exec
 
@@ -296,14 +296,17 @@ fn has_note(b: &[u8]) -> bool {
 
 fn notes() -> Result<(), String> {
     use alloc::format;
-    // Every program in /bin is built with libdeso: the 1.0 note.
+    // Every program in /bin is built with libdeso: the note of this system's ABI.
+    let (maj, min) = (super::elf_loader::ABI_MAJOR, super::elf_loader::ABI_MINOR);
     let bin = crate::fs::read_dir("/bin").unwrap_or_default();
     for e in &bin {
         let b = crate::fs::read_file(&format!("/bin/{}", e.name)).unwrap_or_default();
-        if !has_note(&b) || abi_of(&b) != Ok((1, 0)) {
-            return Err(format!("/bin/{}: no ABI 1.0 note ({:?})", e.name, abi_of(&b)));
+        if !has_note(&b) || abi_of(&b) != Ok((maj, min)) {
+            return Err(format!("/bin/{}: no ABI {}.{} note ({:?})", e.name, maj, min, abi_of(&b)));
         }
     }
+    let now = deso(maj, min, 0);
+    let newer = deso(maj, min + 1, 0);
     let n10 = deso(1, 0, 0);
     let two = [deso(1, 0, 0), deso(1, 0, 0)].concat();
     let both = [gnu(), deso(1, 0, 0), gnu()].concat();
@@ -330,7 +333,8 @@ fn notes() -> Result<(), String> {
     let ok = Ok((1, 0));
     let cases: alloc::vec::Vec<(&str, alloc::vec::Vec<u8>, Result<(u16, u16), AbiError>)> = alloc::vec![
         ("1.0", one(0x2000, &n10), ok),
-        ("1.1 (a newer minor)", one(0x2000, &deso(1, 1, 0)), Err(AbiError::Newer(1, 1))),
+        ("this system's minor", one(0x2000, &now), Ok((maj, min))),
+        ("the next minor (newer than this system)", one(0x2000, &newer), Err(AbiError::Newer(maj, min + 1))),
         ("2.0 (another major)", one(0x2000, &deso(2, 0, 0)), Err(AbiError::OtherMajor(2, 0))),
         ("0.9 (another major)", one(0x2000, &deso(0, 9, 0)), Err(AbiError::OtherMajor(0, 9))),
         ("no note (a program from before ABI 1.0)", elf(&[], &[]), ok),
@@ -374,27 +378,39 @@ fn notes() -> Result<(), String> {
     if got != Some(LoadError::Overlap) {
         return Err(format!("overlapping segments: {:?}", got));
     }
-    // Through exec: 1.0 and a program without a note run; 1.1 is refused with ERROR_ABI and the reason.
-    for (name, b) in [("abinote10", one(0x2000, &n10)), ("abinone", elf(&[], &[]))] {
+    // Through exec: 1.0, this system's minor and a program without a note run; the next minor
+    // is refused with ERROR_ABI and the reason.
+    for (name, b) in [("abinote10", one(0x2000, &n10)), ("abinotenow", one(0x2000, &now)), ("abinone", elf(&[], &[]))] {
         let r = run_file(name, &b);
         if !matches!(r, Ok(ExitKind::Exit(0))) {
             return Err(format!("{}: {:?}", name, r.map_err(|e| format!("{}", e))));
         }
     }
-    match run_file("abinote11", &one(0x2000, &deso(1, 1, 0))) {
+    match run_file("abinotenext", &one(0x2000, &newer)) {
         Err(e) => {
             let text = format!("{}", e);
             let code = super::syscalls::exec_error(e);
-            if code != super::syscalls::ERROR_ABI || text != "needs DeSo OS ABI 1.1, this system 1.0" {
-                return Err(format!("1.1 through exec: {} ({})", text, code));
+            let want = format!("needs DeSo OS ABI {}.{}, this system {}.{}", maj, min + 1, maj, min);
+            if code != super::syscalls::ERROR_ABI || text != want {
+                return Err(format!("{}.{} through exec: {} ({})", maj, min + 1, text, code));
             }
         }
-        Ok(k) => return Err(format!("1.1 ran: {:?}", k)),
+        Ok(k) => return Err(format!("{}.{} ran: {:?}", maj, min + 1, k)),
     }
     serial_println!(
-        "[ABI TEST] 3/3 ELF ABI note: {} /bin programs carry ABI 1.0; {} note cases (1.0, 1.1, 2.0, none, flags, every length, twice, outside, overflow, overlap, alignment, foreign notes, order, a damaged DeSo owner name), overlapping segments refused; exec: 1.0 and no note run, 1.1 refused with ERROR_ABI PASS",
+        "[ABI TEST] 3/3 ELF ABI note: {} /bin programs carry ABI {}.{}; {} note cases (1.0, {}.{}, {}.{}, 2.0, none, flags, every length, twice, outside, overflow, overlap, alignment, foreign notes, order, a damaged DeSo owner name), overlapping segments refused; exec: 1.0, {}.{} and no note run, {}.{} refused with ERROR_ABI PASS",
         bin.len(),
-        cases.len()
+        maj,
+        min,
+        cases.len(),
+        maj,
+        min,
+        maj,
+        min + 1,
+        maj,
+        min,
+        maj,
+        min + 1
     );
     Ok(())
 }

@@ -170,7 +170,7 @@ fn recover_lkg() -> T {
     lkg::reset_for_test();
     lkg::load();
     ensure!(matches!(lkg::file_state(), FileState::Unreadable(_)) && rtc::time_status().1 == Err(Implausible::LkgUnreadable), "not reason 8: {:?} {:?}", lkg::file_state(), rtc::time_status().1);
-    let opts = crate::user::SpawnOptions { stdin: Some(Vec::new()), capture: true, hw_root: true, sysctl: true, input: true, blk: true, settime: true, ..crate::user::SpawnOptions::default() };
+    let opts = crate::user::SpawnOptions { stdin: Some(Vec::new()), capture: true, hw_root: true, sysctl: true, input: true, blk: true, settime: true, screen: true, ..crate::user::SpawnOptions::default() };
     let id = crate::user::exec("/bin/init", &["init", "test", "/bin/timekeeper", "test:three"], "/", &opts).map_err(|x| format!("init test timekeeper: {:?}", x))?;
     let end = crate::time::ticks() + 120_000;
     while crate::sched::task_info(id).is_some() && crate::time::ticks() < end {

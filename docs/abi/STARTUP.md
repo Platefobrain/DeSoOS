@@ -55,8 +55,10 @@ wherever it is in the load range.
 | 3 (`SVC`) | the service channel ([SERVICES.md](SERVICES.md)) **or nothing**: the shell gives its programs a channel to the service manager, a sandboxed program (`nofiles`) gets none; check with `handle_info(SVC)` |
 | 4 and up | only what the starter handed over by name (`spawn_ex`'s map) – a program assumes nothing there |
 
-The system programs' own slots (`HW_ROOT`, `SYSCTL`, `INPUT`, `BLK`, `SETTIME`, the shell's program channel) are
-given by init to init's children only; they are listed in [SYSCALLS.md](SYSCALLS.md).
+The system programs' own slots (`HW_ROOT`, `SYSCTL`, `INPUT`, `BLK`, `SETTIME`, `SCREEN`, the shell's program channel)
+are given by init to init's children only; they are listed in [SYSCALLS.md](SYSCALLS.md). ABI 1.1: the kernel gives
+init the SCREEN root in slot 8 (`SCREEN` – it never draws with it); a service whose manifest says `grant screen` (the
+window service) gets its own copy in slot 9 (`GUI_SCREEN`).
 
 ## The end
 

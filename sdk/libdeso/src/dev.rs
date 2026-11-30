@@ -23,13 +23,21 @@ pub fn dev_find(root: u64, class: u64, nr: u64) -> i64 {
 }
 
 /// Event for input_inject (8 B): kind 1 = key (pressed,
-/// HID usage), 2 = mouse (wheel, buttons).
+/// HID usage), 2 = mouse (wheel, buttons), 3 = mouse movement (ABI 1.1: buttons, dx, dy –
+/// right / down positive).
 pub fn key_event(usage: u8, pressed: bool) -> [u8; 8] {
     [1, pressed as u8, usage, 0, 0, 0, 0, 0]
 }
 
 pub fn mouse_event(buttons: u8, wheel: i8) -> [u8; 8] {
     [2, wheel as u8, buttons, 0, 0, 0, 0, 0]
+}
+
+/// Mouse movement for input_inject (ABI 1.1; a 1.0 system refuses kind 3 –
+/// ERROR_INVALID_ARGUMENT).
+pub fn motion_event(buttons: u8, dx: i16, dy: i16) -> [u8; 8] {
+    let (x, y) = (dx.to_le_bytes(), dy.to_le_bytes());
+    [3, buttons, 0, 0, x[0], x[1], y[0], y[1]]
 }
 
 /// Events for the kernel input subsystem (≤ 64) – LED state (bit 0

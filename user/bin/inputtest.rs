@@ -3,6 +3,7 @@
 // test the kernel reads the input queue and checks characters, autorepeat and modifiers.
 //   1. errors: non-INPUT (ERROR_INVALID_HANDLE), no WRITE (ERROR_ACCESS_DENIED), n = 0 / 65, bad kind
 //      (ERROR_INVALID_ARGUMENT – no event gets through), releasing a key that is not pressed,
+//      mouse movement (kind 3) taken, kind 4 refused,
 //   2. "hi" + Shift+a -> kernel: "hiA",
 //   3. 'b' held for 700 ms -> kernel autorepeat (500 ms, then ~30/s),
 //   4. Caps Lock -> LED state (bit 1), a second time -> off,
@@ -67,6 +68,9 @@ fn main(args: Args) -> i32 {
     check!(n, input_inject(h, &many) == ERROR_INVALID_ARGUMENT, "n = 65 -> ERROR_INVALID_ARGUMENT");
     check!(n, input_inject(h, &[key_event(0x07, true), [9, 0, 0, 0, 0, 0, 0, 0]]) == ERROR_INVALID_ARGUMENT, "bad kind -> ERROR_INVALID_ARGUMENT, nothing applied");
     check!(n, input_inject(h, &[key_event(0x08, false)]) >= 0, "release of a key never pressed is ignored");
+    // Mouse movement (kind 3, ABI 1.1) – taken; the console shown, it moves nothing.
+    check!(n, input_inject(h, &[motion_event(0, 5, -3), motion_event(0, i16::MIN, i16::MAX)]) >= 0, "mouse movement (kind 3) taken");
+    check!(n, input_inject(h, &[motion_event(0, 1, 1), [4, 0, 0, 0, 0, 0, 0, 0]]) == ERROR_INVALID_ARGUMENT, "kind 4 -> ERROR_INVALID_ARGUMENT");
 
     // 2. "hi" + Shift+a.
     check!(n, tap(h, 0x0B) >= 0 && tap(h, 0x0C) >= 0, "h, i");

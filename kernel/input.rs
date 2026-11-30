@@ -234,7 +234,15 @@ pub fn translate(key: KeyCode, mods: Modifiers) -> Option<char> {
 /// update the LEDs.  Call with interrupts disabled (IRQ handler)
 /// or from anywhere – it manages IF itself.
 pub fn handle_key(key: KeyCode, pressed: bool) -> bool {
-    with_state(|s| {
+    // Ctrl+Alt+F1 / F2 switch between the console and the GUI (crate::screen) and reach
+    // nobody.  F1 / F2 are not modifiers, so the state before this key is the state with it.
+    if pressed && matches!(key, KeyCode::F1 | KeyCode::F2) && crate::screen::shortcut(key, modifiers()) {
+        return false;
+    }
+    // While the GUI is shown the key goes to the window service (guiinput.rs), not the console;
+    // the modifiers and locks are kept here either way.
+    let mut to_gui: Option<(Option<char>, Modifiers)> = None;
+    let changed = with_state(|s| {
         let mut locks_changed = false;
 
         let modifier = match key {
@@ -275,6 +283,10 @@ pub fn handle_key(key: KeyCode, pressed: bool) -> bool {
         }
 
         let ch = if pressed { translate(key, s.mods) } else { None };
+        if crate::screen::gui_shown() {
+            to_gui = Some((ch, s.mods));
+            return locks_changed;
+        }
         // Ctrl+C with a foreground process terminates the process and does not
         // reach the queue (the shell will not see "^C").
         // As in a terminal: previously typed, unread characters are discarded.
@@ -295,7 +307,28 @@ pub fn handle_key(key: KeyCode, pressed: bool) -> bool {
         }
 
         locks_changed
-    })
+    });
+    if let (Some((ch, mods)), Some(usage)) = (to_gui, hid_usage(key)) {
+        crate::guiinput::key(usage, pressed, ch.map_or(0, |c| c as u32), mods.bits());
+    }
+    changed
+}
+
+/// KeyCode -> HID usage (page 7) – the code the GUI input carries (hid_key reversed).
+pub fn hid_usage(key: KeyCode) -> Option<u8> {
+    (0u8..=0xE7).find(|&u| hid_key(u) == Some(key) && u != 0x32)
+}
+
+/// A mouse report (PS/2 – the interrupt, USB – input_inject): the buttons held (bit 0 left, 1
+/// right, 2 middle), movement (right / down positive), the wheel (positive = down, as the
+/// console's scrolling counts it).  The GUI shown – everything to the window service; the
+/// console shown – the wheel scrolls it.
+pub fn mouse_report(buttons: u8, dx: i32, dy: i32, wheel_down: i32) {
+    if crate::screen::gui_shown() {
+        crate::guiinput::mouse(buttons, dx, dy, -wheel_down);
+    } else if wheel_down != 0 {
+        crate::drivers::mouse::add_wheel(wheel_down);
+    }
 }
 
 /// Current modifier and lock state.
@@ -499,12 +532,16 @@ pub fn usb_key(src: u64, usage: u8, pressed: bool, now: u64) {
     crate::console::wake_input();
 }
 
-/// USB mouse: the wheel scrolls the console (as with PS/2; positive = down).
-pub fn usb_mouse(_buttons: u8, wheel: i8) {
+/// USB mouse: buttons and the wheel (positive = down, as with PS/2).
+pub fn usb_mouse(buttons: u8, wheel: i8) {
     USB_EVENTS.fetch_add(1, Ordering::Relaxed);
-    if wheel != 0 {
-        crate::drivers::mouse::add_wheel(wheel as i32);
-    }
+    mouse_report(buttons, 0, 0, wheel as i32);
+}
+
+/// USB mouse movement (input_inject kind 3): right / down positive.
+pub fn usb_motion(buttons: u8, dx: i16, dy: i16) {
+    USB_EVENTS.fetch_add(1, Ordering::Relaxed);
+    mouse_report(buttons, dx as i32, dy as i32, 0);
 }
 
 /// A source disappeared (INPUT handle Drop): its keys are released by the

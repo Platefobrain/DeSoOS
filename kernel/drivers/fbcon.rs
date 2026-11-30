@@ -72,6 +72,8 @@ pub struct FbConsole {
     history: VecDeque<Vec<Cell>>,
     /// How many lines the view is shifted back (0 = live).
     view: usize,
+    /// The GUI is shown: the text keeps changing, no pixel is written (crate::screen).
+    hidden: bool,
 }
 
 // Pointer to the framebuffer; the console is only used under `without_interrupts`.
@@ -106,6 +108,7 @@ impl FbConsole {
             utf8_need: 0,
             history: VecDeque::new(),
             view: 0,
+            hidden: false,
         };
         con.clear_screen();
         Some(con)
@@ -114,6 +117,36 @@ impl FbConsole {
     #[allow(dead_code)]
     pub fn size_pixels(&self) -> (usize, usize) {
         (self.width, self.height)
+    }
+
+    /// The framebuffer for the GUI copy (crate::screen): address, width, height, stride in
+    /// pixels, whether it is BGR.
+    pub fn geometry(&self) -> (*mut u32, usize, usize, usize, bool) {
+        (self.base, self.width, self.height, self.stride, self.bgr)
+    }
+
+    /// Stops / starts drawing pixels.  Showing the console again clears the whole screen
+    /// (the GUI used all of it, the text area may be smaller) and redraws the text.
+    pub fn set_hidden(&mut self, hidden: bool) {
+        if self.hidden == hidden {
+            return;
+        }
+        self.hidden = hidden;
+        if !hidden {
+            let bg = self.color(DEFAULT_BG);
+            for y in 0..self.height {
+                let line = unsafe { self.base.add(y * self.stride) };
+                for x in 0..self.width {
+                    unsafe { core::ptr::write_volatile(line.add(x), bg) };
+                }
+            }
+            self.redraw_view();
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn is_hidden(&self) -> bool {
+        self.hidden
     }
 
     #[allow(dead_code)]
@@ -148,6 +181,9 @@ impl FbConsole {
     }
 
     fn draw_cell_value(&mut self, col: usize, row: usize, cell: Cell, invert: bool) {
+        if self.hidden {
+            return;
+        }
         let (mut fg, mut bg) = (self.color(cell.fg), self.color(cell.bg));
         if invert {
             core::mem::swap(&mut fg, &mut bg);
@@ -206,7 +242,8 @@ impl FbConsole {
             self.cells[i] = BLANK;
         }
         let bg = self.color(DEFAULT_BG);
-        for y in 0..self.rows * font::HEIGHT {
+        let drawn_rows = if self.hidden { 0 } else { self.rows * font::HEIGHT };
+        for y in 0..drawn_rows {
             let line = unsafe { self.base.add(y * self.stride) };
             for x in 0..self.cols * font::WIDTH {
                 unsafe { core::ptr::write_volatile(line.add(x), bg) };

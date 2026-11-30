@@ -83,6 +83,9 @@ pub mod level {
     pub const RANDOM: u8 = 227;
     /// IOMMU DomainID allocator – taken under the IOMMU units' lock (226); a leaf.
     pub const IOMMU_IDS: u8 = 228;
+    /// The GUI input queue (guiinput.rs) – taken in the PS/2 interrupt and in input_inject;
+    /// a leaf without allocation (wait_many's waiters are woken after it is released).
+    pub const GUI_INPUT: u8 = 229;
     /// Kernel heap.  Allocation is allowed from anywhere – including from an
     /// interrupt handler that jumped into a section under any SpinLock
     /// (IF = 1) – so the heap and the frame allocator are nearly innermost

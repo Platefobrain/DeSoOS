@@ -25,6 +25,9 @@
 //                                        a device, which is slot 3 too)
 //         grant      roots               the trusted CA store, /etc/certs/roots, opened for
 //                                        reading (slot 8) – certificates without file access
+//         grant      screen              a copy of the SCREEN handle (slot 9: drawing the GUI
+//                                        on the screen – the window service); the first copy
+//                                        that draws owns the screen until it ends
 //         tests      off                 not started by `init test` (the kernel self-tests):
 //                                        a service that talks to servers outside the machine
 //                                        on its own (the time service)
@@ -51,6 +54,10 @@
 // registration) and a SETTIME handle (slot 7: the wall clock) – init passes them only to
 // services whose manifest grants them.  In test mode the test program also gets SETTIME in
 // slot 7 when init has it (the kernel's NTS TEST starts init with it; nothing else does).
+//
+// The kernel gives init the SCREEN root (slot 8): init never draws with it; a service whose
+// manifest says `grant screen` gets a copy in slot 9 (the kernel's SCREEN TEST gives one to
+// the test program in test mode too).
 //
 // The kernel gives init a SYSCTL handle (slot 4: reboot, halt, sync, stress);
 // init passes it only to the shell.
@@ -79,6 +86,7 @@ const G_BLK: u8 = 2;
 const G_SETTIME: u8 = 4;
 const G_NETWORK: u8 = 8;
 const G_ROOTS: u8 = 16;
+const G_SCREEN: u8 = 32;
 /// The trusted CA store (`grant roots`) and its slot.
 const ROOTS_PATH: &str = "/etc/certs/roots";
 const ROOTS_SLOT: u64 = 8;
@@ -213,7 +221,8 @@ fn parse_manifest(text: &str) -> Result<Manifest, (usize, &'static str)> {
                     "settime" => G_SETTIME,
                     "net" => G_NETWORK,
                     "roots" => G_ROOTS,
-                    _ => return err("unknown grant (known: input, blk, settime, net, roots)"),
+                    "screen" => G_SCREEN,
+                    _ => return err("unknown grant (known: input, blk, settime, net, roots, screen)"),
                 };
                 if m.def.grants & g != 0 {
                     return err("grant given twice");
@@ -465,6 +474,12 @@ fn start_service(d: &Def, s: &mut Svc, narrowed: &mut Narrowed) {
     // `grant blk`: a copy of the BLK handle (slot 6) – USB flash drives as kernel disks.
     if d.grants & G_BLK != 0 && handle_info(BLK).map(|(k, _)| k) == Ok(KIND_BLK) {
         map[n] = (BLK, 6);
+        n += 1;
+    }
+    // `grant screen`: a copy of the SCREEN root (slot 9) – the GUI on the screen.  The copy is
+    // the service's own: when it ends, the console comes back (a restart gets a new copy).
+    if d.grants & G_SCREEN != 0 && handle_info(SCREEN).map(|(k, _)| k) == Ok(KIND_SCREEN) {
+        map[n] = (SCREEN, GUI_SCREEN);
         n += 1;
     }
     // `files none`: no file access at all – only the handles above.
@@ -780,7 +795,7 @@ fn start_shell(path: &str, test: bool, extra: Option<&str>, svc_client: u64, pro
     loop {
         let name = path.rsplit('/').next().unwrap_or(path);
         // The shell also gets the SYSCTL handle (slot 4) – reboot, halt, sync, stress.
-        let mut map = [(0, 0), (1, 1), (2, 2), (svc_client, 3), (prog_client, 5), (0, 0), (0, 0)];
+        let mut map = [(0, 0), (1, 1), (2, 2), (svc_client, 3), (prog_client, 5), (0, 0), (0, 0), (0, 0)];
         let mut n = 4;
         if prog_client != 0 {
             n += 1;
@@ -793,6 +808,11 @@ fn start_shell(path: &str, test: bool, extra: Option<&str>, svc_client: u64, pro
         // 3/3 give it to `init test`; the shell never gets it).
         if test && handle_info(SETTIME).map(|(k, _)| k) == Ok(KIND_SETTIME) {
             map[n] = (SETTIME, 7);
+            n += 1;
+        }
+        // Test mode: a SCREEN copy in slot 9, when init has the root (the kernel's SCREEN TEST).
+        if test && handle_info(SCREEN).map(|(k, _)| k) == Ok(KIND_SCREEN) {
+            map[n] = (SCREEN, GUI_SCREEN);
             n += 1;
         }
         // Test mode – one argument for the program (`init test /bin/x arg`).

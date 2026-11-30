@@ -95,6 +95,7 @@ fn cap_name(k: u64) -> &'static str {
         kind::INPUT => "INPUT_SEND",
         kind::BLK => "DISK_ATTACH",
         kind::SETTIME => "CLOCK_SET",
+        kind::SCREEN => "SCREEN",
         kind::DIR => "DIRECTORY",
         _ => "?",
     }
@@ -115,6 +116,7 @@ fn cap_meaning(k: u64) -> &'static str {
         kind::INPUT => "keys and mouse to the system",
         kind::BLK => "may add USB disks",
         kind::SETTIME => "may set the clock (NTS time service)",
+        kind::SCREEN => "may draw the GUI on the screen (window service)",
         kind::DIR => "files inside one directory",
         _ => "",
     }
@@ -309,7 +311,7 @@ fn overview(viewer: Option<Viewer>) -> String {
             String::from("-")
         };
         let mut sys = String::new();
-        for k in [kind::SYSCTL, kind::INPUT, kind::BLK, kind::SETTIME] {
+        for k in [kind::SYSCTL, kind::INPUT, kind::BLK, kind::SETTIME, kind::SCREEN] {
             if has(k) {
                 if !sys.is_empty() {
                     sys.push(' ');

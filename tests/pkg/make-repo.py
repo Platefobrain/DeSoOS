@@ -45,7 +45,7 @@ DAY = 86400
 
 def pkg(name, version, summary, files, depends=(), conflicts=()):
     """A package without the tool's own checks (a system name like `ls` must be possible)."""
-    m = d.make_manifest(name, version, summary, files, depends, conflicts)
+    m = d.make_manifest(name, version, summary, files, depends, conflicts, d.programs_abi(files))
     return d.make_pkg(m, b"".join(b for _, b, _ in files))
 
 

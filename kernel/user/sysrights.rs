@@ -39,6 +39,7 @@ const INPUT: u16 = k(kind::INPUT);
 const BLK: u16 = k(kind::BLK);
 const DIR: u16 = k(kind::DIR);
 const SETTIME: u16 = k(kind::SETTIME);
+const SCREEN: u16 = k(kind::SCREEN);
 /// Data streams: read / write.
 const STREAM: u16 = CONSOLE | FILE | PIPE;
 const ANY: u16 = 0xFFFE;
@@ -105,8 +106,8 @@ const fn with(name: &'static str, args: &'static [Arg]) -> Option<Rule> {
 }
 
 /// Indexed by syscall number.
-pub static TABLE: [Option<Rule>; 62] = {
-    let mut t = [const { None }; 62];
+pub static TABLE: [Option<Rule>; 65] = {
+    let mut t = [const { None }; 65];
     t[SYS_EXIT as usize] = plain("exit");
     t[SYS_WRITE as usize] = with("write", &[h(0, STREAM, WRITE)]);
     t[SYS_READ as usize] = with("read", &[h(0, STREAM, READ)]);
@@ -144,7 +145,7 @@ pub static TABLE: [Option<Rule>; 62] = {
     t[SYS_SHM_MAP as usize] = with("shm_map", &[map(0, SHM, 1)]);
     t[SYS_SPAWN_EX as usize] = Some(Rule { name: "spawn_ex", path: true, args: &[], in_call: "handles in the map: DUP" });
     t[SYS_SHM_SIZE as usize] = with("shm_size", &[h(0, SHM, 0)]);
-    t[SYS_WAIT_MANY as usize] = Some(Rule { name: "wait_many", path: false, args: &[], in_call: "list: RECV / SEND (channel), READ / WRITE (pipe), RECV (interrupt)" });
+    t[SYS_WAIT_MANY as usize] = Some(Rule { name: "wait_many", path: false, args: &[], in_call: "list: RECV / SEND (channel), READ / WRITE (pipe), RECV (interrupt), RECV (SCREEN: GUI input)" });
     t[SYS_DEV_CLAIM as usize] = with("dev_claim", &[h(0, HW_ROOT, 0)]);
     t[SYS_DEV_INFO as usize] = with("dev_info", &[h(0, DEVICE, 0)]);
     t[SYS_DEV_MAP as usize] = with("dev_map", &[map(0, DEVICE, 2)]);
@@ -170,6 +171,9 @@ pub static TABLE: [Option<Rule>; 62] = {
     t[SYS_TIME as usize] = plain("time");
     t[SYS_TIME_SET as usize] = with("time_set", &[h(0, SETTIME, WRITE)]);
     t[SYS_TIME_BOUND as usize] = plain("time_bound");
+    t[SYS_SCREEN_INFO as usize] = with("screen_info", &[h(0, SCREEN, 0)]);
+    t[SYS_SCREEN_PRESENT as usize] = with("screen_present", &[h(0, SCREEN, WRITE), h(1, SHM, MAP_READ)]);
+    t[SYS_SCREEN_EVENT as usize] = with("screen_event", &[h(0, SCREEN, RECV)]);
     t
 };
 

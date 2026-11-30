@@ -92,6 +92,9 @@ pub mod kind {
     /// Setting the wall clock and raising the last known good time (time_set) – the time
     /// service only (init's slot 7, `grant settime`).
     pub const SETTIME: u64 = 13;
+    /// The screen for the GUI (screen_info, screen_present – WRITE, screen_event and wait_many
+    /// – RECV) – init's slot 8, a copy for the window service (`grant screen`).
+    pub const SCREEN: u64 = 14;
 }
 
 /// Process handle table entry – object + rights.
@@ -133,6 +136,10 @@ impl Handle {
             // Like BLK – WRITE (time_set) + DUP (init gives a copy to the time service); no
             // TRANSFER – it cannot be sent in a message.
             Fd::SetTime => return Handle { obj, rights: WRITE | DUP },
+            // WRITE (screen_present) + RECV (screen_event, wait_many) + DUP (init gives a
+            // copy to the window service); a copy loses DUP (handle_for_copy, handle_dup),
+            // there is no TRANSFER.
+            Fd::Screen(_) => return Handle { obj, rights: WRITE | RECV | DUP },
             // dir_open gives the rights it was asked for; this default is both.
             Fd::Dir(_) => READ | WRITE,
         };
@@ -153,6 +160,7 @@ impl Handle {
             Fd::Input(_) => kind::INPUT,
             Fd::Blk => kind::BLK,
             Fd::SetTime => kind::SETTIME,
+            Fd::Screen(_) => kind::SCREEN,
             Fd::Dir(_) => kind::DIR,
         }
     }
@@ -187,6 +195,10 @@ pub enum Fd {
     /// Right to set the wall clock (time_set) – created only by the kernel for init
     /// (slot 7), init gives a copy to the time service (`grant settime`).
     SetTime,
+    /// The screen for the GUI – created only by the kernel for init (slot 8, the root, which
+    /// never presents); every copy is a separate handle, the first one that presents owns the
+    /// screen (crate::screen).
+    Screen(alloc::boxed::Box<crate::screen::ScreenEnd>),
     /// A directory (dir_open) – rights given at creation (READ / WRITE + DUP, TRANSFER).
     Dir(Arc<DirObj>),
 }

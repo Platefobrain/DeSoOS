@@ -7,10 +7,10 @@
 //   byte 3: IntelliMouse only (ID 3/4): wheel dz, 4 signed bits
 //           (negative = wheel away from the user = up)
 //
-// For now the mouse is used to scroll the console with the wheel (scrollback).  The IRQ
-// handler only accumulates wheel movement; `console` does the scrolling (outside the interrupt),
-// because redrawing the screen takes too long for a handler.  Movement and buttons are
-// counted – they will be useful for a GUI.
+// The console shown: the wheel scrolls it (scrollback) – the IRQ handler only accumulates
+// wheel movement; `console` does the scrolling (outside the interrupt), because redrawing the
+// screen takes too long for a handler.  The GUI shown: buttons, movement and the wheel go to
+// the window service's queue (input::mouse_report -> guiinput.rs).
 
 use core::sync::atomic::{AtomicI32, AtomicU64, AtomicU8, Ordering};
 
@@ -53,15 +53,20 @@ pub fn handle_byte(byte: u8) {
     }
     d.len = 0;
     PACKETS.fetch_add(1, Ordering::Relaxed);
-    BUTTONS.store(d.bytes[0] & 0x07, Ordering::Relaxed);
+    let b0 = d.bytes[0];
+    BUTTONS.store(b0 & 0x07, Ordering::Relaxed);
+    // 9-bit movement with the sign in byte 0; an overflowed packet moves nothing.
+    let (mut dx, mut dy) = (d.bytes[1] as i32 - if b0 & 0x10 != 0 { 256 } else { 0 }, d.bytes[2] as i32 - if b0 & 0x20 != 0 { 256 } else { 0 });
+    if b0 & 0xC0 != 0 {
+        (dx, dy) = (0, 0);
+    }
+    let mut dz = 0;
     if PACKET_LEN.load(Ordering::Relaxed) == 4 {
         // 4 signed bits (ID 4 has buttons 4/5 in the upper bits).
-        let dz = ((d.bytes[3] << 4) as i8) >> 4;
-        if dz != 0 {
-            WHEEL.fetch_add(dz as i32, Ordering::Relaxed);
-            crate::console::wake_input();
-        }
+        dz = (((d.bytes[3] << 4) as i8) >> 4) as i32;
     }
+    // PS/2: up positive – the GUI counts down positive.
+    crate::input::mouse_report(b0 & 0x07, dx, -dy, dz);
 }
 
 fn on_irq(_irq: u8) {

@@ -129,6 +129,17 @@ pub fn with_framebuffer<R>(f: impl FnOnce(&mut FbConsole) -> R) -> Option<R> {
     with_fb(f)
 }
 
+/// A panic: the other processors are stopped (smp::halt_others), so whoever was drawing
+/// will never finish – the console is taken without waiting and shown again (the GUI is
+/// dropped from the screen, the report goes on the console).
+pub fn panic_show() {
+    without_interrupts(|| {
+        FB_OWNER.store(0, Ordering::Relaxed);
+        FB_BUSY.store(false, Ordering::Release);
+    });
+    with_fb(|fb| fb.set_hidden(false));
+}
+
 struct ConsoleWriter;
 
 /// Whether the last printed character was '\n' (a background message then starts

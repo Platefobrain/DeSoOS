@@ -29,7 +29,8 @@
 //   (8 B: modifiers + 6 keys) -> diff against the previous one -> HID usage
 //   events -> input_inject syscall (INPUT handle in slot 5 from init) -> kernel
 //   (KeyCode, autorepeat, console).  LED state from the kernel -> Set Report to
-//   the keyboard.  Mouse: the wheel scrolls the console.  Disconnect -> release
+//   the keyboard.  Mouse: buttons, the wheel and movement to the kernel (the GUI when it is
+//   shown; the console uses the wheel to scroll).  Disconnect -> release
 //   that device's keys; usbd exit -> the kernel releases them.
 // Mass storage (USB stick):
 //   interface 08/06/50 (SCSI, Bulk-Only) with bulk IN and OUT endpoints:
@@ -1261,7 +1262,7 @@ impl Hc {
         wr32(db + 4 * slot as u64, ep);
         self.hid_reports += 1;
         if mouse {
-            self.mouse_report(&report[..len]);
+            self.mouse_report(d, &report[..len]);
         } else {
             self.kbd_report(d, &report[..len]);
         }
@@ -1315,15 +1316,35 @@ impl Hc {
         }
     }
 
-    /// Mouse report (boot: buttons, dx, dy[, wheel]) – the wheel scrolls the console.
-    fn mouse_report(&mut self, r: &[u8]) {
-        if r.len() < 4 || r[3] == 0 {
+    /// Mouse report (boot: buttons, dx, dy[, wheel]) -> the kernel: buttons and the wheel
+    /// (kind 2) when they change, movement (kind 3) when there is any.  The kernel gives them
+    /// to the GUI when it is shown; the console uses only the wheel (scrolling).
+    fn mouse_report(&mut self, d: usize, r: &[u8]) {
+        if r.len() < 3 {
             return;
         }
-        self.hid_events += 1;
-        if self.input {
+        let h = self.devs[d].as_mut().unwrap().hid.as_mut().unwrap();
+        let (buttons, dx, dy) = (r[0] & 0x07, r[1] as i8, r[2] as i8);
+        let wheel = if r.len() >= 4 { r[3] as i8 } else { 0 };
+        let changed = buttons != h.prev[0];
+        h.prev[0] = buttons;
+        let mut ev = [[0u8; 8]; 2];
+        let mut n = 0;
+        if changed || wheel != 0 {
             // USB: positive = away from the user (up); kernel (like PS/2): positive = down.
-            let _ = input_inject(INPUT, &[mouse_event(r[0], (r[3] as i8).saturating_neg())]);
+            ev[n] = mouse_event(buttons, wheel.saturating_neg());
+            n += 1;
+        }
+        if dx != 0 || dy != 0 {
+            ev[n] = motion_event(buttons, dx as i16, dy as i16);
+            n += 1;
+        }
+        if n == 0 {
+            return;
+        }
+        self.hid_events += n as u64;
+        if self.input {
+            let _ = input_inject(INPUT, &ev[..n]);
         }
     }
 

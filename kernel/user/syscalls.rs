@@ -235,7 +235,7 @@ fn sys_input_inject(p: &mut Process, h: u64, ptr: u64, n: u64) -> SysResult {
         return Err(ERROR_INVALID_ARGUMENT);
     }
     let data = copy_from_user(p, ptr, n * 8)?;
-    if data.chunks(8).any(|e| !matches!(e[0], 1 | 2)) {
+    if data.chunks(8).any(|e| !matches!(e[0], 1 | 2 | 3)) {
         return Err(ERROR_INVALID_ARGUMENT);
     }
     // Latency "controller interrupt -> character in the kernel" – measured from
@@ -262,6 +262,8 @@ fn sys_input_inject(p: &mut Process, h: u64, ptr: u64, n: u64) -> SysResult {
                     crate::input::hid_latency_record(us);
                 }
             }
+            // Movement: [3, buttons, 0, 0, dx (i16), dy (i16)] – right / down positive.
+            3 => crate::input::usb_motion(e[1], i16::from_le_bytes([e[4], e[5]]), i16::from_le_bytes([e[6], e[7]])),
             _ => crate::input::usb_mouse(e[2], e[1] as i8),
         }
     }
@@ -345,6 +347,29 @@ pub const SYS_TIME_SET: u64 = 60;
 /// No right needed (reading).  Writes exactly 40 bytes and returns 40;
 /// ERROR_INVALID_ARGUMENT (len < 40 – nothing written), ERROR_INVALID_ADDRESS.
 pub const SYS_TIME_BOUND: u64 = 61;
+/// screen_info(screen, out, len): the screen for the GUI – 16 bytes, little-endian u32s: width,
+/// height (pixels), format (0 BGRX, 1 RGBX – what the screen is; the desktop buffer is always
+/// BGRX), flags (1 the GUI is shown, 2 this handle owns the screen, 4 some handle owns it).
+/// Any SCREEN handle (no right needed – reading).  Returns 16; ERROR_INVALID_ARGUMENT (len < 16 –
+/// nothing written), ERROR_INVALID_ADDRESS, ERROR_NO_DEVICE (no framebuffer – serial only).
+pub const SYS_SCREEN_INFO: u64 = 62;
+/// screen_present(screen, buf, x | y << 32, w | h << 32): copies the rectangle of the desktop
+/// buffer `buf` (SHM, BGRX8888, stride = screen width × 4, at least width × height × 4 bytes) to
+/// the same place on the screen – while the GUI is shown (screen.rs).  SCREEN needs WRITE, buf
+/// MAP_READ.  The first copy of SCREEN that presents owns the screen until it is closed.  Returns
+/// 0 (copied; a rectangle past the screen is clipped, an empty one copies nothing) or 1 (the console
+/// is shown – nothing copied); ERROR_NOT_PERMITTED (init's own SCREEN – the root never presents),
+/// ERROR_ACCESS_DENIED (a DMA buffer),
+/// ERROR_BUSY (another copy owns the screen), ERROR_INVALID_ARGUMENT (buf smaller than the
+/// screen, a rectangle past 2^32), ERROR_NO_DEVICE (no framebuffer).
+pub const SYS_SCREEN_PRESENT: u64 = 63;
+/// screen_event(screen, out, len): the next GUI input event – 16 bytes (guiinput.rs: kind,
+/// flags, key / button, character or dx / dy, modifiers or wheel, buttons, time); SCREEN needs
+/// RECV, and the copy becomes / must be the owner (as with screen_present).  wait_many with
+/// W_READABLE on SCREEN wakes when one is waiting.  Returns 16; ERROR_WOULD_BLOCK (nothing
+/// waiting), ERROR_INVALID_ARGUMENT (len < 16 – nothing read), ERROR_INVALID_ADDRESS,
+/// ERROR_NOT_PERMITTED (init's own SCREEN), ERROR_BUSY (another copy owns the screen).
+pub const SYS_SCREEN_EVENT: u64 = 64;
 /// readdir_part: the cursor value after the last part.
 pub const DIR_END: u64 = u64::MAX;
 /// Maximum number of entries in the spawn_ex map.
@@ -572,7 +597,7 @@ fn write_fd(p: &mut Process, fd: u64, data: &[u8]) -> SysResult {
     }
     match p.fd(fd)? {
         // A channel has no READ / WRITE (messages – chan_send / chan_recv).
-        Fd::Console | Fd::Channel(_) | Fd::Shm(_) | Fd::HwRoot | Fd::Device(_) | Fd::Irq(_) | Fd::Sysctl | Fd::Input(_) | Fd::Blk | Fd::SetTime | Fd::Dir(_) => Err(ERROR_INVALID_HANDLE),
+        Fd::Console | Fd::Channel(_) | Fd::Shm(_) | Fd::HwRoot | Fd::Device(_) | Fd::Irq(_) | Fd::Sysctl | Fd::Input(_) | Fd::Blk | Fd::SetTime | Fd::Screen(_) | Fd::Dir(_) => Err(ERROR_INVALID_HANDLE),
         Fd::Pipe(e) => {
             if !e.write {
                 return Err(ERROR_INVALID_HANDLE);
@@ -655,7 +680,7 @@ fn sys_read(p: &mut Process, fd: u64, ptr: u64, len: u64) -> SysResult {
         }
     } else {
         match p.fd(fd)? {
-            Fd::Console | Fd::Channel(_) | Fd::Shm(_) | Fd::HwRoot | Fd::Device(_) | Fd::Irq(_) | Fd::Sysctl | Fd::Input(_) | Fd::Blk | Fd::SetTime | Fd::Dir(_) => return Err(ERROR_INVALID_HANDLE),
+            Fd::Console | Fd::Channel(_) | Fd::Shm(_) | Fd::HwRoot | Fd::Device(_) | Fd::Irq(_) | Fd::Sysctl | Fd::Input(_) | Fd::Blk | Fd::SetTime | Fd::Screen(_) | Fd::Dir(_) => return Err(ERROR_INVALID_HANDLE),
             Fd::Pipe(e) => {
                 if e.write {
                     return Err(ERROR_INVALID_HANDLE);
@@ -746,7 +771,12 @@ fn handle_for_copy(p: &Process, fd: u64) -> Result<Handle, i64> {
     if h.rights & rights::DUP == 0 {
         return Err(ERROR_ACCESS_DENIED);
     }
-    Ok(h.clone())
+    let mut copy = h.clone();
+    // A copy of the screen cannot be copied further (only init hands it out).
+    if matches!(copy.obj, Fd::Screen(_)) {
+        copy.rights &= !rights::DUP;
+    }
+    Ok(copy)
 }
 
 /// handle_dup(h, mask) – a new handle (lowest free) to the same
@@ -754,6 +784,10 @@ fn handle_for_copy(p: &Process, fd: u64) -> Result<Handle, i64> {
 fn sys_handle_dup(p: &mut Process, fd: u64, mask: u64) -> SysResult {
     let mut h = p.handle(fd)?.clone();
     h.rights &= mask as u32 & rights::ALL;
+    // A copy of the screen is a separate handle (never the root) that cannot be copied again.
+    if matches!(h.obj, Fd::Screen(_)) {
+        h.rights &= !rights::DUP;
+    }
     install_handle(p, 0, h)
 }
 
@@ -769,6 +803,8 @@ enum Waitable {
     Chan(Arc<super::channel::ChanEnd>, bool),
     Pipe(Arc<super::pipe::PipeEnd>),
     Irq(Arc<super::device::IrqObj>),
+    /// The GUI input queue (the SCREEN owner).
+    Screen,
 }
 
 impl Waitable {
@@ -779,6 +815,7 @@ impl Waitable {
             }
             Waitable::Pipe(e) => e.ready(),
             Waitable::Irq(i) => i.pending(),
+            Waitable::Screen => crate::guiinput::readable(),
         }
     }
 
@@ -787,6 +824,7 @@ impl Waitable {
             Waitable::Chan(e, write) => e.observers(*write),
             Waitable::Pipe(e) => e.observers(),
             Waitable::Irq(i) => i.observers(),
+            Waitable::Screen => crate::guiinput::observers(),
         }
     }
 }
@@ -846,6 +884,17 @@ fn sys_wait_many(p: &mut Process, list: u64, n: u64, timeout: u64) -> SysResult 
                     return Err(ERROR_ACCESS_DENIED);
                 }
                 objs.push((i as u32, Waitable::Irq(q.clone())));
+            }
+            Fd::Screen(end) => {
+                // The GUI input: only READABLE, RECV, and only the owner (becomes it).
+                if sig != W_READABLE {
+                    return Err(ERROR_INVALID_ARGUMENT);
+                }
+                if hd.rights & rights::RECV == 0 {
+                    return Err(ERROR_ACCESS_DENIED);
+                }
+                crate::screen::claim(end)?;
+                objs.push((i as u32, Waitable::Screen));
             }
             _ => return Err(ERROR_INVALID_ARGUMENT),
         }
@@ -1478,6 +1527,38 @@ fn sys_time_bound(p: &mut Process, out: u64, len: u64) -> SysResult {
     copy_to_user(p, out, &snap).map(|_| snap.len() as u64)
 }
 
+fn sys_screen_info(p: &mut Process, h: u64, out: u64, len: u64) -> SysResult {
+    let Fd::Screen(end) = p.fd(h)? else { return Err(ERROR_INVALID_HANDLE) };
+    if len < crate::screen::INFO_BYTES as u64 {
+        return Err(ERROR_INVALID_ARGUMENT);
+    }
+    let rec = crate::screen::info(end).ok_or(ERROR_NO_DEVICE)?;
+    copy_to_user(p, out, &rec).map(|_| rec.len() as u64)
+}
+
+fn sys_screen_present(p: &mut Process, h: u64, buf: u64, xy: u64, wh: u64) -> SysResult {
+    let Fd::Shm(obj) = p.fd(buf)? else { return Err(ERROR_INVALID_HANDLE) };
+    let obj = obj.clone();
+    let Fd::Screen(end) = p.fd(h)? else { return Err(ERROR_INVALID_HANDLE) };
+    crate::screen::present(end, &obj, xy, wh)
+}
+
+fn sys_screen_event(p: &mut Process, h: u64, out: u64, len: u64) -> SysResult {
+    if !matches!(p.fd(h)?, Fd::Screen(_)) {
+        return Err(ERROR_INVALID_HANDLE);
+    }
+    if len < crate::guiinput::EVENT_LEN as u64 {
+        return Err(ERROR_INVALID_ARGUMENT);
+    }
+    // The address checked before an event is taken out of the queue (none is lost).
+    if !user_range_ok(p, out, crate::guiinput::EVENT_LEN as u64, true) {
+        return Err(ERROR_INVALID_ADDRESS);
+    }
+    let Fd::Screen(end) = p.fd(h)? else { return Err(ERROR_INVALID_HANDLE) };
+    let Some(ev) = crate::screen::event(end)? else { return Err(ERROR_WOULD_BLOCK) };
+    copy_to_user(p, out, &ev).map(|_| ev.len() as u64)
+}
+
 fn sys_readdir_part(p: &mut Process, f: &SyscallFrame) -> SysResult {
     use core::fmt::Write;
     let path = dir_path(p, f.rdi, f.rsi, f.rdx, true)?;
@@ -1817,6 +1898,8 @@ fn bkl_free_slot(frame: &SyscallFrame) -> Option<usize> {
         SYS_EXIT => Some(4),
         // The scheduler has its own lock – sleep and yield without the BKL.
         SYS_SLEEP | SYS_YIELD => Some(5),
+        // The screen – its own sleeping lock (screen.rs); the copy never holds the BKL.
+        SYS_SCREEN_INFO | SYS_SCREEN_PRESENT | SYS_SCREEN_EVENT => Some(4),
         _ => None,
     }
 }
@@ -1988,6 +2071,9 @@ extern "sysv64" fn syscall_dispatch(frame: &mut SyscallFrame) {
         SYS_TIME => sys_time(p, a0),
         SYS_TIME_SET => sys_time_set(p, a0, a1, a2, frame.r10),
         SYS_TIME_BOUND => sys_time_bound(p, a0, a1),
+        SYS_SCREEN_INFO => sys_screen_info(p, a0, a1, a2),
+        SYS_SCREEN_PRESENT => sys_screen_present(p, a0, a1, a2, frame.r10),
+        SYS_SCREEN_EVENT => sys_screen_event(p, a0, a1, a2),
         SYS_STATAT => dir_path(p, a0, a1, a2, true).and_then(|path| stat_path(p, &path, frame.r10)),
         SYS_MKDIRAT => dir_path(p, a0, a1, a2, false).and_then(|path| fs::mkdir(&path).map(|_| 0).map_err(fs_error)),
         SYS_UNLINKAT => dir_path(p, a0, a1, a2, false).and_then(|path| fs::remove(&path).map(|_| 0).map_err(fs_error)),

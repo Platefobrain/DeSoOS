@@ -16,7 +16,7 @@
 # uses the call with real values and fails otherwise) or "none: <why>".
 
 [abi]
-version = "1.0"
+version = "1.1"
 
 [[syscall]]
 number = 0
@@ -582,7 +582,7 @@ returns = "ready mask: bit i = entry i is ready; 0 = the time limit passed"
 errors = ["ERROR_ACCESS_DENIED", "ERROR_INTERRUPTED", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE", "ERROR_OUT_OF_MEMORY", "ERROR_TIMED_OUT"]
 path = false
 handles = []
-in_call = "list: RECV / SEND (channel), READ / WRITE (pipe), RECV (interrupt)"
+in_call = "list: RECV / SEND (channel), READ / WRITE (pipe), RECV (interrupt), RECV (SCREEN: GUI input)"
 test_class = "blocking"
 test = ["abiprobe:wait_many with a bad list", "SVC TEST: irqtest"]
 order = "abiprobe"
@@ -927,6 +927,51 @@ in_call = ""
 test_class = "normal"
 test = ["abiprobe:time_bound", "NTS TEST: timetest"]
 order = "abiprobe"
+
+[[syscall]]
+number = 62
+name = "SYS_SCREEN_INFO"
+since = "1.1"
+status = "stable"
+args = [{ name = "h", type = "handle", meaning = "SCREEN" }, { name = "out", type = "ptr_out", meaning = "screen record (SCREEN_INFO_LEN bytes: width, height, format, flags as u32)" }, { name = "len", type = "len", meaning = "room" }]
+returns = "bytes"
+errors = ["ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE", "ERROR_NO_DEVICE"]
+path = false
+handles = [{ reg = 0, kinds = ["SCREEN"], need = [] }]
+in_call = ""
+test_class = "normal"
+test = ["abiprobe:gate", "SCREEN TEST: screentest"]
+order = "SCREEN TEST: screentest"
+
+[[syscall]]
+number = 63
+name = "SYS_SCREEN_PRESENT"
+since = "1.1"
+status = "stable"
+args = [{ name = "h", type = "handle", meaning = "SCREEN" }, { name = "buf", type = "handle", meaning = "SHM with the whole desktop (BGRX8888, stride = screen width x 4)" }, { name = "xy", type = "u64", meaning = "x | y << 32" }, { name = "wh", type = "u64", meaning = "width | height << 32" }]
+returns = "0 copied, SCREEN_HIDDEN the console is shown"
+errors = ["ERROR_ACCESS_DENIED", "ERROR_BUSY", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE", "ERROR_NOT_PERMITTED", "ERROR_NO_DEVICE"]
+path = false
+handles = [{ reg = 0, kinds = ["SCREEN"], need = ["WRITE"] }, { reg = 1, kinds = ["SHM"], need = ["MAP_READ"] }]
+in_call = ""
+test_class = "stateful"
+test = ["abiprobe:gate", "SCREEN TEST: screentest"]
+order = "SCREEN TEST: screentest"
+
+[[syscall]]
+number = 64
+name = "SYS_SCREEN_EVENT"
+since = "1.1"
+status = "stable"
+args = [{ name = "h", type = "handle", meaning = "SCREEN" }, { name = "out", type = "ptr_out", meaning = "event (GUI_EVENT_LEN bytes)" }, { name = "len", type = "len", meaning = "room" }]
+returns = "bytes"
+errors = ["ERROR_BUSY", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE", "ERROR_NOT_PERMITTED", "ERROR_WOULD_BLOCK"]
+path = false
+handles = [{ reg = 0, kinds = ["SCREEN"], need = ["RECV"] }]
+in_call = ""
+test_class = "stateful"
+test = ["abiprobe:gate", "SCREEN TEST: screentest"]
+order = "SCREEN TEST: screentest"
 
 [[const]]
 group = "error"
@@ -1399,6 +1444,17 @@ kernel = "crate::user::process::kind::SETTIME"
 lib = true
 meaning = "handle_info kind"
 since = "1.0"
+status = "stable"
+
+[[const]]
+group = "kind"
+name = "KIND_SCREEN"
+type = "u64"
+value = 14
+kernel = "crate::user::process::kind::SCREEN"
+lib = true
+meaning = "handle_info kind"
+since = "1.1"
 status = "stable"
 
 [[const]]
@@ -2158,6 +2214,215 @@ kernel = ""
 lib = true
 meaning = "SETTIME (init only)"
 since = "1.0"
+status = "stable"
+
+[[const]]
+group = "slot"
+name = "SCREEN"
+type = "u64"
+value = 8
+kernel = ""
+lib = true
+meaning = "SCREEN (init)"
+since = "1.1"
+status = "stable"
+
+[[const]]
+group = "slot"
+name = "GUI_SCREEN"
+type = "u64"
+value = 9
+kernel = ""
+lib = true
+meaning = "SCREEN copy of the window service (grant screen)"
+since = "1.1"
+status = "stable"
+
+[[const]]
+group = "screen"
+name = "SCREEN_INFO_LEN"
+type = "usize"
+value = 16
+kernel = "crate::screen::INFO_BYTES"
+lib = true
+meaning = "screen_info record length"
+since = "1.1"
+status = "stable"
+
+[[const]]
+group = "screen"
+name = "SCREEN_BGRX"
+type = "u64"
+value = 0
+kernel = "crate::screen::FORMAT_BGRX"
+lib = true
+meaning = "screen format: bytes B,G,R,x"
+since = "1.1"
+status = "stable"
+
+[[const]]
+group = "screen"
+name = "SCREEN_RGBX"
+type = "u64"
+value = 1
+kernel = "crate::screen::FORMAT_RGBX"
+lib = true
+meaning = "screen format: bytes R,G,B,x (the kernel swaps when it copies)"
+since = "1.1"
+status = "stable"
+
+[[const]]
+group = "screen"
+name = "SCREEN_SHOWN"
+type = "u64"
+value = 1
+kernel = "crate::screen::FLAG_SHOWN"
+lib = true
+meaning = "screen_info flag: the GUI is shown"
+since = "1.1"
+status = "stable"
+
+[[const]]
+group = "screen"
+name = "SCREEN_OWNER"
+type = "u64"
+value = 2
+kernel = "crate::screen::FLAG_OWNER"
+lib = true
+meaning = "screen_info flag: this handle owns the screen"
+since = "1.1"
+status = "stable"
+
+[[const]]
+group = "screen"
+name = "SCREEN_TAKEN"
+type = "u64"
+value = 4
+kernel = "crate::screen::FLAG_TAKEN"
+lib = true
+meaning = "screen_info flag: some handle owns the screen"
+since = "1.1"
+status = "stable"
+
+[[const]]
+group = "screen"
+name = "SCREEN_HIDDEN"
+type = "u64"
+value = 1
+kernel = "crate::screen::PRESENT_HIDDEN"
+lib = true
+meaning = "screen_present result: the console is shown, nothing copied"
+since = "1.1"
+status = "stable"
+
+[[const]]
+group = "screen"
+name = "GUI_EVENT_LEN"
+type = "usize"
+value = 16
+kernel = "crate::guiinput::EVENT_LEN"
+lib = true
+meaning = "screen_event record length"
+since = "1.1"
+status = "stable"
+
+[[const]]
+group = "screen"
+name = "GUI_KEY"
+type = "u64"
+value = 1
+kernel = "crate::guiinput::KEY"
+lib = true
+meaning = "event kind: a key ([2..4] HID usage, [4..8] character, [8..10] modifiers)"
+since = "1.1"
+status = "stable"
+
+[[const]]
+group = "screen"
+name = "GUI_BUTTON"
+type = "u64"
+value = 2
+kernel = "crate::guiinput::BUTTON"
+lib = true
+meaning = "event kind: a mouse button ([2] 0 left, 1 right, 2 middle)"
+since = "1.1"
+status = "stable"
+
+[[const]]
+group = "screen"
+name = "GUI_MOTION"
+type = "u64"
+value = 3
+kernel = "crate::guiinput::MOTION"
+lib = true
+meaning = "event kind: mouse movement ([4..6] dx, [6..8] dy, right / down positive)"
+since = "1.1"
+status = "stable"
+
+[[const]]
+group = "screen"
+name = "GUI_WHEEL"
+type = "u64"
+value = 4
+kernel = "crate::guiinput::WHEEL"
+lib = true
+meaning = "event kind: the wheel ([8..10], away from the user positive)"
+since = "1.1"
+status = "stable"
+
+[[const]]
+group = "screen"
+name = "GUI_SYNC"
+type = "u64"
+value = 5
+kernel = "crate::guiinput::SYNC"
+lib = true
+meaning = "event kind: treat every key and button as released (keys were lost)"
+since = "1.1"
+status = "stable"
+
+[[const]]
+group = "screen"
+name = "GUI_SHOWN"
+type = "u64"
+value = 6
+kernel = "crate::guiinput::SHOWN"
+lib = true
+meaning = "event kind: the GUI is shown - draw the whole screen"
+since = "1.1"
+status = "stable"
+
+[[const]]
+group = "screen"
+name = "GUI_HIDDEN"
+type = "u64"
+value = 7
+kernel = "crate::guiinput::HIDDEN"
+lib = true
+meaning = "event kind: the console is shown - every key and button released"
+since = "1.1"
+status = "stable"
+
+[[const]]
+group = "screen"
+name = "GUI_PRESSED"
+type = "u64"
+value = 1
+kernel = "crate::guiinput::PRESSED"
+lib = true
+meaning = "event flag: pressed (else released)"
+since = "1.1"
+status = "stable"
+
+[[const]]
+group = "screen"
+name = "GUI_REPEAT"
+type = "u64"
+value = 2
+kernel = "crate::guiinput::REPEAT"
+lib = true
+meaning = "event flag: a key's autorepeat"
+since = "1.1"
 status = "stable"
 
 [[const]]

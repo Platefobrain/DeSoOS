@@ -23,6 +23,8 @@ pub mod desocrypto;
 mod memory;
 mod random;
 mod sched;
+mod screen;
+mod guiinput;
 #[cfg(selftest)]
 mod selftest;
 mod shell;
@@ -185,6 +187,8 @@ pub extern "sysv64" fn kernel_main(
         drivers::mouse::self_test();
     }
     let _ = mouse;
+    // The screen for the GUI: the console / GUI switch task (Ctrl+Alt+F1 / F2).
+    screen::init();
 
     // Serial input (typing in a terminal) + shell.  A computer without COM1 (most laptops) is
     // normal, not a fault: only a port that is there and still cannot take input is a warning.
@@ -386,6 +390,9 @@ pub extern "sysv64" fn kernel_main(
     if !selftest::looping() {
         user::services_self_test();
     }
+    // The screen for the GUI – SCREEN, screen_present, Ctrl+Alt+F1 / F2 (/bin/screentest).
+    #[cfg(selftest)]
+    selftest::suite("screen", user::screen_self_test);
     // HTTPS – DeSoTLS handshake and records, netget https:// against tests/tls-stub.py.
     #[cfg(selftest)]
     if !selftest::looping() {
@@ -479,6 +486,7 @@ fn panic(
 ) -> ! {
     // Stop the other CPUs (IPI) before we start the report.
     arch::x86_64::smp::halt_others();
+    screen::panic_takeover();
     serial_println!(
         "[DeSo OS] PANIC: {}",
         info

@@ -6,7 +6,7 @@ later systems without being rebuilt (programs live on `/disk/bin` since v0.80; p
 | File | What |
 |---|---|
 | [`abi/abi.toml`](../../abi/abi.toml) | **the one source of truth** – every system call (number, arguments in order with types, result, errors, rights, status, since, how it is tested) and every constant (errors, handle kinds and rights, flags, slots, loader limits) |
-| [`abi/abi-1.0.lock`](../../abi/abi-1.0.lock) | the frozen ABI 1.0 – one readable line per entry with its SHA-256, and a total; written once, never edited |
+| [`abi/abi-1.0.lock`](../../abi/abi-1.0.lock), [`abi/abi-1.1.lock`](../../abi/abi-1.1.lock) | the frozen ABI 1.0 and 1.1 – one readable line per entry with its SHA-256, and a total; written once, never edited (1.1's lock holds 1.0's entries unchanged plus the new ones) |
 | [`SYSCALLS.md`](SYSCALLS.md) | the system calls and constants for people – generated |
 | `sdk/libdeso/src/abi.rs` | the constants of the program library `libdeso` – generated; the library defines no other public constant |
 | `kernel/user/abi_generated.rs` | the kernel's half of ABI TEST: the rights table as text and every constant with its kernel path – generated |
@@ -17,6 +17,22 @@ later systems without being rebuilt (programs live on `/disk/bin` since v0.80; p
 | [`tools/abigen.py`](../../tools/abigen.py) | checks the description, generates the three files, guards the locks; Python 3 standard library only |
 
 Never edit a generated file – change `abi/abi.toml` and run `python3 tools/abigen.py`.
+
+## ABI 1.1 – the first minor (v0.86)
+
+ABI 1.1 = ABI 1.0 with additions only – every 1.0 entry is the same, a 1.0 program runs unchanged. New:
+
+- **the screen for the GUI**: the handle kind `KIND_SCREEN` (14) and three calls – `SYS_SCREEN_INFO` (62: the screen's
+  size, format, flags), `SYS_SCREEN_PRESENT` (63: copy a rectangle of the window service's own buffer to the screen –
+  only while the GUI is shown), `SYS_SCREEN_EVENT` (64: the next GUI input event, 16 bytes); `wait_many` takes a SCREEN
+  handle with `W_READABLE`;
+- the constants `SCREEN_*` (the screen record, its flags, the present result) and `GUI_*` (the input event: its length,
+  kinds, flags); the slots `SCREEN` (8 – init's root) and `GUI_SCREEN` (9 – the window service's copy);
+- `input_inject` takes a third kind of event, mouse movement (`[3, buttons, 0, 0, dx (i16), dy (i16)]`; a 1.0 system
+  refuses it with `ERROR_INVALID_ARGUMENT`) – `libdeso::motion_event`.
+
+Programs built with today's `libdeso` carry the note 1.1 – a 1.0 system refuses them with `ERROR_ABI` ("needs DeSo OS
+ABI 1.1, this system 1.0"); programs built for 1.0 (and the frozen SDK of 1.0) run on 1.1.
 
 ## What ABI 1.0 is
 
@@ -46,10 +62,11 @@ and the same rule – only additions within a major ([SERVICES.md](SERVICES.md))
 ## The program library and the ABI note
 
 Every program links to **`libdeso`** (`sdk/libdeso`, one crate): modules `sys` (the raw system call, start and end,
-processes, memory, keys, the heap, output), `errors`, `handles`, `fs`, `chan`, `svc`, `net`, `time`, `dev`, and
+processes, memory, keys, the heap, output), `errors`, `handles`, `fs`, `chan`, `svc`, `net`, `time`, `dev`, `screen`
+(ABI 1.1), and
 `abi` – the constants, generated from `abi/abi.toml`; everything is also at the crate root (`deso::open`,
 `deso::ERROR_NOT_FOUND`). The library defines no constant of its own (the host test refuses one). `unstable`
-(`--cfg feature="unstable"`) promises nothing and is empty in 1.0.
+(`--cfg feature="unstable"`) promises nothing and is empty in 1.0 and 1.1.
 
 The library puts **an ABI note** into every program, and `sdk/libdeso/link.ld` gives it its own `PT_NOTE` header (in
 the read-only segment; `strip` keeps it):
@@ -66,7 +83,7 @@ The kernel reads it from the program headers alone, before anything is mapped:
 |---|---|
 | no `DeSo` note of type 1 | a program from before ABI 1.0 – runs as 1.0 |
 | exactly one valid note, the same major, minor ≤ the system's | runs |
-| a newer minor / another major | refused: `ERROR_ABI`, "needs DeSo OS ABI 1.3, this system 1.0" |
+| a newer minor / another major | refused: `ERROR_ABI`, "needs DeSo OS ABI 1.3, this system 1.1" |
 | flags ≠ 0 | refused (`ERROR_ABI`) |
 | the note twice (also in two `PT_NOTE`s) | refused (`ERROR_ABI`) |
 | a damaged note – ours or another owner's: a length past its `PT_NOTE`, bytes left over, our note with `descsz` ≠ 8 | refused (`ERROR_ABI`) |
@@ -132,25 +149,27 @@ ABI 1.0 lock: FAILED (1 changes)
 | 2 description | `abi.toml` is complete: no holes in the numbers, every argument typed, handle arguments match the rights rows, errors are `ERROR_*` constants, every stable entry has a test, every call with 2 or more arguments says where its argument order is tested, no value outside its type |
 | 3 generator | two runs give the same bytes, and they are the files in the tree |
 | 4 code = description | the syscall numbers in `kernel/user/syscalls.rs`; the argument registers each dispatch arm reads = the number of arguments; `libdeso` defines no constant by hand (only the generated `abi.rs`) and re-exports `abi`; every test and order reference points at something that exists (probe label, suite, a program the suite runs that calls the function, a `p.order` case) |
-| 5 mutations | 28 changes, each must be caught: renumbered call, arguments swapped, argument type changed / added, right changed, error value changed, entry removed, added without a new minor, added as 1.1 without its lock, a hole in the numbers, an entry without a test, a test that does not exist, a suite that does not exist, a suite that does not run the program, a program that does not call the function, a 2-argument call without `order`, an order case missing in abiprobe, a lock line edited / removed, a generated file edited, a constant copied by hand into the library, a library constant not described, the library not re-exporting `abi`, the kernel renumbered, the kernel reading another argument, a file of the frozen SDK or its program edited, its lock edited |
+| 5 mutations | 30 changes, each must be caught: renumbered call, arguments swapped, argument type changed / added, right changed, error value changed, entry removed, added without a new minor, added as the next minor (1.2) without its lock, a line of the 1.1 lock edited, an entry of 1.1 renumbered, a hole in the numbers, an entry without a test, a test that does not exist, a suite that does not exist, a suite that does not run the program, a program that does not call the function, a 2-argument call without `order`, an order case missing in abiprobe, a lock line edited / removed, a generated file edited, a constant copied by hand into the library, a library constant not described, the library not re-exporting `abi`, the kernel renumbered, the kernel reading another argument, a file of the frozen SDK or its program edited, its lock edited |
 
 ABI TEST in QEMU is the kernel's half: `1/3` the kernel's rights table (`sysinfo rights`) byte for byte, the table's size,
 the reserved numbers without a row, every syscall number and constant value through its kernel path, and the kernel's
 gate itself (`sysrights::check_with`) on every handle argument of every row in turn – the others valid, this one
 missing or of a wrong kind (`ERROR_INVALID_HANDLE`), short of each right it needs or of a condition's right
-(`ERROR_ACCESS_DENIED`), all valid (passes): 32 handle arguments, 122 cases; `2/3` `/bin/abiprobe` – built on the
+(`ERROR_ACCESS_DENIED`), all valid (passes): every handle argument of every row (36 in 1.1); `2/3` `/bin/abiprobe` – built on the
 generated constants, it puts a handle that does not exist into the first handle argument of every row
 (`ERROR_INVALID_HANDLE` – the later handles of a row, e.g. `SYS_BLK_ATTACH`'s channel and buffer, are reached only with
 real handles before them, which a program cannot get, so 1/3 does them), uses a handle without rights
 (`ERROR_ACCESS_DENIED`), the reserved numbers (`ERROR_NOT_IMPLEMENTED`), bad pointers (`ERROR_INVALID_ADDRESS`), the
 ordinary calls with known results, a child that exits with 7, and the argument order of the 32 calls `abi.toml` gives
 to it – the kernel checks every one printed "abiprobe: order ok" and that abiprobe left none of its directories behind
-(it removes them before and after its cases, whatever they gave); `3/3` the ABI note – every `/bin` program carries 1.0, 32 hand-built ELF files (every row
-of the table above, the note at the end of the file and before the code, between foreign notes), overlapping
-segments, and through `exec`: a 1.0 program and one without a note run, a 1.1 program is refused with `ERROR_ABI` and
-the reason.
+(it removes them before and after its cases, whatever they gave); `3/3` the ABI note – every `/bin` program carries
+this system's ABI (1.1), 33 hand-built ELF files (every row of the table above, 1.0 and this system's minor, the note at
+the end of the file and before the code, between foreign notes), overlapping segments, and through `exec`: a 1.0
+program, one of this system's minor and one without a note run, one of the next minor (1.2) is refused with
+`ERROR_ABI` and the reason.
 
-The rest of ABI 1.0 has its own suites: STARTUP TEST – the start contract ([STARTUP.md](STARTUP.md)); SERVICES TEST –
+The screen calls of ABI 1.1 have SCREEN TEST (`/bin/screentest` through the real init – the handle, drawing, the
+console / GUI switch, the input queue). The rest of ABI 1.0 has its own suites: STARTUP TEST – the start contract ([STARTUP.md](STARTUP.md)); SERVICES TEST –
 the service protocols' versions ([SERVICES.md](SERVICES.md)); `tests/sdk-test.sh` – the SDK outside the repository
 and the frozen SDK of ABI 1.0 built and run on today's system (SDK TEST 1/2 and 2/2, [SDK.md](SDK.md)).
 

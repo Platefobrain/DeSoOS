@@ -25,7 +25,7 @@ id.
 
 DIR/desopkg.meta – the package's description, `key=value` lines in this order:
   name=…  version=A.B.C  summary=…  [depends=… (0–16)]  [conflicts=… (0–16)]
-Files: DIR/bin/<program> (programs: built for DeSo OS ABI 1.0) and DIR/share/… (data), in
+Files: DIR/bin/<program> (programs: built for the DeSo OS ABI SYSTEM_ABI or older) and DIR/share/… (data), in
 sorted path order.
 
 The private key never goes into the repository or the image – only `keys` output (the public
@@ -67,7 +67,7 @@ MAX_GEN_PROGRAMS = 256
 MAX_INDEX_DAYS = 30
 DAY = 86400
 U64_MAX = 2**64 - 1
-SYSTEM_ABI = (1, 0)
+SYSTEM_ABI = (1, 1)
 ARCH = "x86_64"
 SIG_DOMAIN = b"DESO-INDEX-SIGNATURE-V1\n"
 OPS = ("install", "update", "remove", "reinstall")
@@ -1058,13 +1058,28 @@ def make_manifest(name, version, summary, files, depends=(), conflicts=(), abi="
     return s.encode()
 
 
+def programs_abi(files):
+    """The manifest's `abi` for these files: the programs' ABI note (one for all – ValueError when they differ); a
+    data-only package, or programs the loader would refuse anyway (parse_pkg gives the reason): 1.0."""
+    abis = set()
+    for _, b, kind in files:
+        if kind == "program":
+            try:
+                abis.add(check_program(b, SYSTEM_ABI))
+            except ElfRefused:
+                pass
+    if len(abis) > 1:
+        raise ValueError("the programs are built for different ABIs: %s" % ", ".join("%d.%d" % a for a in sorted(abis)))
+    return "%d.%d" % (abis.pop() if abis else (1, 0))
+
+
 def make_pkg(manifest, data, header_d=None):
     d = len(data) if header_d is None else header_d
     return b"DESOPKG 1 %d %d\n" % (len(manifest), d) + manifest + data
 
 
-def pkg_from(name, version, summary, files, depends=(), conflicts=()):
-    m = make_manifest(name, version, summary, files, depends, conflicts)
+def pkg_from(name, version, summary, files, depends=(), conflicts=(), abi="1.0"):
+    m = make_manifest(name, version, summary, files, depends, conflicts, abi)
     return make_pkg(m, b"".join(b for _, b, _ in files)), m
 
 
@@ -1183,7 +1198,11 @@ def cmd_pack(args):
                 rel = os.path.relpath(full, d).replace(os.sep, "/")
                 files.append((rel, open(full, "rb").read(), kind))
     files.sort(key=lambda f: f[0])
-    pkg, _ = pkg_from(name, version, summary, files, deps, confs)
+    try:
+        abi = programs_abi(files)
+    except ValueError as e:
+        sys.exit("pack: %s" % e)
+    pkg, _ = pkg_from(name, version, summary, files, deps, confs, abi)
     sn = system_name_fn()
     try:
         parse_pkg(pkg, sn)
@@ -1561,7 +1580,7 @@ def build_vectors(bin_dir=None, fuzz=400):
     M("bad_version", "a space at the end of version", sub("version=1.2.0\n", "version=1.2.0 \n"))
     M("bad_version", "version with a sign", sub("version=1.2.0", "version=+1.2.0"))
     M("bad_arch", "arch=aarch64", sub("arch=x86_64", "arch=aarch64"))
-    M("bad_abi", "abi=1.1 (newer than the system)", sub("abi=1.0", "abi=1.1"))
+    M("bad_abi", "abi=1.2 (newer than the system)", sub("abi=1.0", "abi=1.2"))
     M("bad_abi", "abi=2.0", sub("abi=1.0", "abi=2.0"))
     M("bad_abi", "abi=1.00", sub("abi=1.0", "abi=1.00"))
     M("bad_abi", "abi=1", sub("abi=1.0", "abi=1"))
@@ -1664,7 +1683,7 @@ def build_vectors(bin_dir=None, fuzz=400):
         P(expect, desc, make_pkg(m, p + hello))
 
     with_prog(b"#!/bin/sh\necho hi\n", "program that is not an ELF", "bad_elf")
-    with_prog(elf_program(1, 1), "program with ABI note 1.1", "bad_elf")
+    with_prog(elf_program(1, 2), "program with ABI note 1.2", "bad_elf")
     with_prog(elf_program(2, 0), "program with ABI note 2.0", "bad_elf")
     with_prog(elf_program(1, 0, 1), "program with ABI note flags", "bad_elf")
     with_prog(elf_program(seg_flags=7), "program with a W+X segment", "bad_elf")
@@ -1686,7 +1705,7 @@ def build_vectors(bin_dir=None, fuzz=400):
         rb = open(real, "rb").read()
         if rb.startswith(b"\x7fELF") and len(rb) <= MAX_PROGRAM:
             fs = [("bin/witaj", rb, "program")]
-            P("ok", "a real /bin program (build/user/hello) as a package program", make_pkg(make_manifest("witaj", "1.2.0", "s", fs), rb))
+            P("ok", "a real /bin program (build/user/hello) as a package program", make_pkg(make_manifest("witaj", "1.2.0", "s", fs, abi=programs_abi(fs)), rb))
 
     # --- index -------------------------------------------------------------------------------
     ent = entry_for_pkg(pkg, sn)

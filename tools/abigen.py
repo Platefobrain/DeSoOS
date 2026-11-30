@@ -335,7 +335,7 @@ def validate(d):
             "cmap": cmap, "kinds": kinds, "rights": rights}
 
 
-GROUP_ORDER = ["error", "kind", "right", "open", "memory", "seek", "spawn", "wait", "channel", "wait_many", "dir", "random", "time", "sysctl", "slot", "pci", "net", "startup"]
+GROUP_ORDER = ["error", "kind", "right", "open", "memory", "seek", "spawn", "wait", "channel", "wait_many", "dir", "random", "time", "sysctl", "slot", "screen", "pci", "net", "startup"]
 
 
 def order_of(g):
@@ -1014,8 +1014,11 @@ MUTATIONS = [
      "ABI BREAK: SEEK_END removed", True),
     ("added without a new minor", TOML, '[[const]]\ngroup = "seek"', '[[const]]\ngroup = "seek"\nname = "SEEK_DATA"\ntype = "u64"\nvalue = 3\nkernel = ""\nlib = false\nmeaning = "x"\nsince = "1.0"\nstatus = "stable"\n\n[[const]]\ngroup = "seek"',
      "ABI ADD WITHOUT VERSION: SEEK_DATA", True),
-    ("added as 1.1 without its lock", TOML, 'version = "1.0"', 'version = "1.1"\n\n[[const]]\ngroup = "seek"\nname = "SEEK_DATA"\ntype = "u64"\nvalue = 3\nkernel = ""\nlib = false\nmeaning = "x"\nsince = "1.1"\nstatus = "stable"',
-     "ABI 1.1 has no lock yet", True),
+    ("added as the next minor without its lock", TOML, 'version = "1.1"', 'version = "1.2"\n\n[[const]]\ngroup = "seek"\nname = "SEEK_DATA"\ntype = "u64"\nvalue = 3\nkernel = ""\nlib = false\nmeaning = "x"\nsince = "1.2"\nstatus = "stable"',
+     "ABI 1.2 has no lock yet", True),
+    ("lock 1.1 line edited", "abi/abi-1.1.lock", "SYS_SCREEN_PRESENT number=63", "SYS_SCREEN_PRESENT number=64", "damaged", False),
+    ("an entry of the newest minor renumbered", TOML, [('number = 62\nname = "SYS_SCREEN_INFO"', 'number = 63\nname = "SYS_SCREEN_INFO"'), ('number = 63\nname = "SYS_SCREEN_PRESENT"', 'number = 62\nname = "SYS_SCREEN_PRESENT"')], None,
+     "ABI BREAK: SYS_SCREEN_INFO number: lock '62', now '63'", True),
     ("a hole in the numbers", TOML, 'number = 21\nname = "SYS_RESERVED_21"', 'number = 99\nname = "SYS_RESERVED_21"', "numbers without an entry: [21", False),
     ("an entry without a test", TOML, 'test = ["abiprobe:gate", "abiprobe:pipe write", "FILE TEST: pipetest"]', 'test = []', "no test named", False),
     ("a test that does not exist", TOML, '"abiprobe:pipe write"', '"abiprobe:pipe written"', "SYS_WRITE: 'abiprobe:pipe written' - no probe", False),

@@ -110,7 +110,7 @@ end
 | `name` | name grammar; not a system name | `bad_name`, `reserved_name` |
 | `version` | version | `bad_version` |
 | `arch` | `x86_64` | `bad_arch` |
-| `abi` | ABI; major == system's (1), minor ≤ system's (0) | `bad_abi` |
+| `abi` | ABI; major == system's (1), minor ≤ system's (1 since v0.86 – ABI 1.1; 0 before) | `bad_abi` |
 | `data` | decimal ≤ 32 MiB | `bad_data` |
 | `summary` | 1–256 bytes | `bad_summary` |
 | `depends`, `conflicts` | relations (§1) | |

@@ -1,5 +1,5 @@
 // libdeso – the DeSo OS program library: the system calls, handles, files, channels, services,
-// time and output for programs (the libc counterpart).  Version = the ABI it is built for (1.0.x);
+// time and output for programs (the libc counterpart).  Version = the ABI it is built for (1.1.x);
 // its constants come only from `abi` (generated from abi/abi.toml by tools/abigen.py), so a
 // program built with it uses exactly the numbers the system promises (docs/abi/README.md).
 //
@@ -18,7 +18,7 @@
 // AT_NULL – the SysV layout) -> main(args) -> exit(code).  A program that wants Vec / String
 // writes `extern crate alloc;` – the allocator (sys) gets memory through brk / mmap.
 //
-// Modules (stable, ABI 1.0): sys, errors, handles, fs, chan, svc, net, time, dev; everything
+// Modules (stable): sys, errors, handles, fs, chan, svc, net, time, dev (ABI 1.0), screen (ABI 1.1); everything
 // is also at the crate root (`deso::open`, `deso::ERROR_NOT_FOUND`).  `unstable` (only with
 // --cfg feature="unstable") makes no compatibility promise.
 #![no_std]
@@ -45,6 +45,8 @@ pub mod time;
 pub use time::*;
 pub mod dev;
 pub use dev::*;
+pub mod screen;
+pub use screen::*;
 
 #[cfg(feature = "unstable")]
 pub mod unstable;

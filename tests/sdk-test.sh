@@ -7,7 +7,7 @@
 #
 # 1. A temporary directory gets sdk/ and nothing else; with an empty environment (a new HOME, no
 #    CARGO_HOME, PATH only, working directory /) deso-build.sh makes a new program from the
-#    template and builds it.  The result: a static ELF, the ABI 1.0 note, no path of the
+#    template and builds it.  The result: a static ELF, the ABI 1.1 note, no path of the
 #    repository or of the temporary directory in the file or in the build log; the refusals
 #    (an existing directory, a bad name, no such file, not a .rs file).
 # 2. The refusal of a program with an interpreter (PT_INTERP, from a linker script that adds
@@ -73,10 +73,10 @@ if [ -f "$PROG" ] && readelf -h "$PROG" | grep -q EXEC && [ "$(readelf -lW "$PRO
 else
   bad "not a static ELF"
 fi
-if readelf -nW "$PROG" 2>/dev/null | grep -A1 "^ *DeSo .*0x00000008" | grep -q "description data: 01 00 00 00 00 00 00 00"; then
-  ok "the ABI 1.0 note (DeSo, type 1: 1.0, flags 0)"
+if readelf -nW "$PROG" 2>/dev/null | grep -A1 "^ *DeSo .*0x00000008" | grep -q "description data: 01 00 01 00 00 00 00 00"; then
+  ok "the ABI 1.1 note (DeSo, type 1: 1.1, flags 0)"
 else
-  bad "no ABI 1.0 note: $(readelf -nW "$PROG" 2>&1 | tail -n 3)"
+  bad "no ABI 1.1 note: $(readelf -nW "$PROG" 2>&1 | tail -n 3)"
 fi
 leak=""
 for f in "$PROG" "$PROG.full" "$W/build.log"; do

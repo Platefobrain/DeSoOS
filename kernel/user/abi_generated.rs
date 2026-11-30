@@ -4,8 +4,8 @@
 #![allow(dead_code)]
 
 pub const ABI_MAJOR: u16 = 1;
-pub const ABI_MINOR: u16 = 0;
-pub const SYSCALL_COUNT: usize = 62;
+pub const ABI_MINOR: u16 = 1;
+pub const SYSCALL_COUNT: usize = 65;
 /// kernel/user/sysrights.rs text() as the description gives it.
 pub const RIGHTS_TEXT: &str = concat!(
     "0 exit -\n",
@@ -45,7 +45,7 @@ pub const RIGHTS_TEXT: &str = concat!(
     "35 shm_map - 0:20:10+1:2:20\n",
     "36 spawn_ex path | checked in the call: handles in the map: DUP\n",
     "37 shm_size - 0:20:0\n",
-    "38 wait_many - | checked in the call: list: RECV / SEND (channel), READ / WRITE (pipe), RECV (interrupt)\n",
+    "38 wait_many - | checked in the call: list: RECV / SEND (channel), READ / WRITE (pipe), RECV (interrupt), RECV (SCREEN: GUI input)\n",
     "39 dev_claim - 0:40:0\n",
     "40 dev_info - 0:80:0\n",
     "41 dev_map - 0:80:10+2:2:20\n",
@@ -69,6 +69,9 @@ pub const RIGHTS_TEXT: &str = concat!(
     "59 time -\n",
     "60 time_set - 0:2000:2\n",
     "61 time_bound -\n",
+    "62 screen_info - 0:4000:0\n",
+    "63 screen_present - 0:4000:2 1:20:10\n",
+    "64 screen_event - 0:4000:8\n",
 );
 
 /// Every syscall number and every constant with a kernel path against the kernel's value;
@@ -144,6 +147,9 @@ pub fn check() -> Result<usize, &'static str> {
     c!(crate::user::syscalls::SYS_TIME, 59, "SYS_TIME");
     c!(crate::user::syscalls::SYS_TIME_SET, 60, "SYS_TIME_SET");
     c!(crate::user::syscalls::SYS_TIME_BOUND, 61, "SYS_TIME_BOUND");
+    c!(crate::user::syscalls::SYS_SCREEN_INFO, 62, "SYS_SCREEN_INFO");
+    c!(crate::user::syscalls::SYS_SCREEN_PRESENT, 63, "SYS_SCREEN_PRESENT");
+    c!(crate::user::syscalls::SYS_SCREEN_EVENT, 64, "SYS_SCREEN_EVENT");
     c!(crate::user::syscalls::ERROR_NOT_PERMITTED, -1, "ERROR_NOT_PERMITTED");
     c!(crate::user::syscalls::ERROR_NOT_FOUND, -2, "ERROR_NOT_FOUND");
     c!(crate::user::syscalls::ERROR_NO_PROCESS, -3, "ERROR_NO_PROCESS");
@@ -187,6 +193,7 @@ pub fn check() -> Result<usize, &'static str> {
     c!(crate::user::process::kind::BLK, 11, "KIND_BLK");
     c!(crate::user::process::kind::DIR, 12, "KIND_DIR");
     c!(crate::user::process::kind::SETTIME, 13, "KIND_SETTIME");
+    c!(crate::user::process::kind::SCREEN, 14, "KIND_SCREEN");
     c!(crate::user::process::rights::READ, 1, "R_READ");
     c!(crate::user::process::rights::WRITE, 2, "R_WRITE");
     c!(crate::user::process::rights::SEND, 4, "R_SEND");
@@ -247,6 +254,23 @@ pub fn check() -> Result<usize, &'static str> {
     c!(crate::shell::SYSCTL_SNAPSHOT_RESTORE, 15, "SYSCTL_SNAPSHOT_RESTORE");
     c!(crate::shell::SYSCTL_RAMDISK, 16, "SYSCTL_RAMDISK");
     c!(crate::shell::SYSCTL_YES, 4294967296, "SYSCTL_YES");
+    c!(crate::screen::FORMAT_BGRX, 0, "SCREEN_BGRX");
+    c!(crate::guiinput::KEY, 1, "GUI_KEY");
+    c!(crate::guiinput::PRESSED, 1, "GUI_PRESSED");
+    c!(crate::screen::PRESENT_HIDDEN, 1, "SCREEN_HIDDEN");
+    c!(crate::screen::FORMAT_RGBX, 1, "SCREEN_RGBX");
+    c!(crate::screen::FLAG_SHOWN, 1, "SCREEN_SHOWN");
+    c!(crate::guiinput::BUTTON, 2, "GUI_BUTTON");
+    c!(crate::guiinput::REPEAT, 2, "GUI_REPEAT");
+    c!(crate::screen::FLAG_OWNER, 2, "SCREEN_OWNER");
+    c!(crate::guiinput::MOTION, 3, "GUI_MOTION");
+    c!(crate::guiinput::WHEEL, 4, "GUI_WHEEL");
+    c!(crate::screen::FLAG_TAKEN, 4, "SCREEN_TAKEN");
+    c!(crate::guiinput::SYNC, 5, "GUI_SYNC");
+    c!(crate::guiinput::SHOWN, 6, "GUI_SHOWN");
+    c!(crate::guiinput::HIDDEN, 7, "GUI_HIDDEN");
+    c!(crate::guiinput::EVENT_LEN, 16, "GUI_EVENT_LEN");
+    c!(crate::screen::INFO_BYTES, 16, "SCREEN_INFO_LEN");
     c!(crate::user::elf_loader::MAX_ARGS, 32, "MAX_ARGS");
     c!(crate::user::elf_loader::MAX_ARG_BYTES, 4096, "MAX_ARG_BYTES");
     c!(crate::user::USER_STACK_SIZE, 16384, "USER_STACK_SIZE");
@@ -266,7 +290,7 @@ pub const RESERVED: [usize; 1] = [21];
 /// Every handle argument of every rights row: (syscall, register, kinds mask, rights always needed,
 /// [(1 + flags register, bit, right needed when the bit is set); 2]) – ABI TEST 1/3 drives the kernel's
 /// gate (sysrights::check_with) with each one missing, of a wrong kind and short of each right.
-pub const GATE: [(u64, usize, u16, u32, [(usize, u64, u32); 2]); 32] = [
+pub const GATE: [(u64, usize, u16, u32, [(usize, u64, u32); 2]); 36] = [
     (1, 0, 0xe, 0x2, [(0, 0x0, 0x0), (0, 0x0, 0x0)]),
     (2, 0, 0xe, 0x1, [(0, 0x0, 0x0), (0, 0x0, 0x0)]),
     (4, 0, 0xfffe, 0x0, [(0, 0x0, 0x0), (0, 0x0, 0x0)]),
@@ -299,6 +323,10 @@ pub const GATE: [(u64, usize, u16, u32, [(usize, u64, u32); 2]); 32] = [
     (56, 0, 0x1000, 0x2, [(0, 0x0, 0x0), (0, 0x0, 0x0)]),
     (57, 0, 0x1000, 0x1, [(0, 0x0, 0x0), (0, 0x0, 0x0)]),
     (60, 0, 0x2000, 0x2, [(0, 0x0, 0x0), (0, 0x0, 0x0)]),
+    (62, 0, 0x4000, 0x0, [(0, 0x0, 0x0), (0, 0x0, 0x0)]),
+    (63, 0, 0x4000, 0x2, [(0, 0x0, 0x0), (0, 0x0, 0x0)]),
+    (63, 1, 0x20, 0x10, [(0, 0x0, 0x0), (0, 0x0, 0x0)]),
+    (64, 0, 0x4000, 0x8, [(0, 0x0, 0x0), (0, 0x0, 0x0)]),
 ];
 
 /// Calls whose argument order /bin/abiprobe checks (a line "abiprobe: order ok <name>" each).
