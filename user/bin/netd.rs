@@ -3153,10 +3153,10 @@ fn main(args: Args) -> i32 {
     }
     let mut t = Text::new();
     nic.status(&mut t);
-    // The first line only (the rest is for `netconfig`).
+    // The first line only (the rest is for `netconfig`) – in one write with its newline, so
+    // another service starting at the same moment does not land in the middle of it.
     let first = t.as_bytes().split(|&b| b == b'\n').next().unwrap_or(b"");
-    write(1, first);
-    write(1, b"\n");
+    println!("{}", core::str::from_utf8(first).unwrap_or(""));
     // Ask for an address (DISCOVER now; the rest happens in the loop).
     // DHCP transaction ids: seeded from the kernel's generator (they travel in broadcast
     // frames anyway – not secret, only different between runs).

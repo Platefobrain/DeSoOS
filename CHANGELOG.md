@@ -17,10 +17,15 @@ Format: newest on top. Dates in Central European time.
   sizes itself (no overflow), its 64-event queue drops movements first and returns RELEASED for a dropped key.
 - init: `tests gui` in a manifest – started by `init test` only as `init testgui` (the test program then gets no
   SCREEN copy).
-- **GUI TEST** (11 parts, `/bin/guitest` through `init testgui`, checked on the real framebuffer): two windows, a click,
+- **`/bin/clock`** – the first GUI program: a round face with three hands, the time and the date (UTC; the uptime and
+  "time not set" without a plausible clock), the uptime; drawn every second; the cross, Escape or `q` closes it.
+  `gui.rs` draws `rect`, `circle` (outline / filled) and `text_scaled` too.
+- **GUI TEST** (12 parts, `/bin/guitest` through `init testgui`, checked on the real framebuffer): two windows, a click,
   dragging, two buttons at once, a key only to the focused window, a program killed while drawing, bad messages and the
   library's checks, `windowd` killed and restarted clean, the cursor at the edges, damage rectangles, keys dropped
-  while a program does not read; `[RESULT-GUI]`.
+  while a program does not read, `/bin/clock` drawn and closed by its cross; `[RESULT-GUI]`.
+- netd prints its first line ("net0: …, link up/down") in one write – another service starting at the same moment
+  (seen with windowd on real hardware) no longer lands in the middle of it.
 - **Documentation: `docs/gui/`** – `README.md` (who does what, input, what happens when something goes wrong, compared
   with Linux / Windows / Redox, the limits) and `PROTOCOL.md` ("gui 1.0" byte by byte); the GUI section of
   `docs/ARCHITECTURE.md` is now a summary pointing there; `docs/abi/SERVICES.md` lists `gui 1.0`.

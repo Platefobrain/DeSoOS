@@ -25,6 +25,8 @@
 //      of more than half the screen – one full redraw
 //   11. guitest does not read while 200 key events come: windowd's channel to it fills, keys
 //      are dropped – RELEASED comes as soon as there is room
+//   12. /bin/clock (the first GUI program): its window on the screen (the background, the rim,
+//      the face), a click on its cross closes it – exit 0, its window gone
 //   then the events guitest got: buttons and keys only to A
 
 use alloc::string::String;
@@ -53,6 +55,10 @@ const BACKGROUND: u32 = 0x20_40_60;
 const TITLE_FOCUSED: u32 = 0x30_70_C0;
 const TITLE: u32 = 0x60_60_60;
 const TITLE_H: i32 = 20;
+// /bin/clock's colours.
+const CLOCK_BACK: u32 = 0x28_38_48;
+const CLOCK_RIM: u32 = 0x30_30_30;
+const CLOCK_FACE: u32 = 0xF0_F0_E8;
 
 fn wait_for(ms: u64, cond: impl Fn() -> bool) -> bool {
     let end = ticks() + ms;
@@ -70,7 +76,7 @@ fn exists(p: &str) -> bool {
 }
 
 fn cleanup() {
-    for n in 1..=11 {
+    for n in 1..=12 {
         let _ = crate::fs::remove(&alloc::format!("/tmp/gui-p{}", n));
         let _ = crate::fs::remove(&alloc::format!("/tmp/gui-d{}", n));
     }
@@ -180,7 +186,7 @@ pub fn self_test() {
     check!(fb.at(bx + 5, by + 5) == GREEN, "the overlap is not B's: {:#08x}", fb.at(bx + 5, by + 5));
     check!(fb.at(bx + 60, by - TITLE_H + 1) == TITLE_FOCUSED && fb.at(ax + 60, ay - TITLE_H + 1) == TITLE, "title bars: B {:#08x} A {:#08x}", fb.at(bx + 60, by - TITLE_H + 1), fb.at(ax + 60, ay - TITLE_H + 1));
     check!(fb.at(3, 3) == BACKGROUND, "the background (top left): {:#08x}", fb.at(3, 3));
-    serial_println!("[GUI TEST] 1/11 two windows: A red under B green (focused), the overlap B's, title bars focused / not, the background PASS");
+    serial_println!("[GUI TEST] 1/12 two windows: A red under B green (focused), the overlap B's, title bars focused / not, the background PASS");
 
     // 2. A click in A's visible part.
     let mut cur = (fb.w / 2, fb.h / 2);
@@ -192,7 +198,7 @@ pub fn self_test() {
     let bt = (ax + 200 + 10).max(bx + 60);
     check!(bt < bx + 200, "B's title bar is all under A ({} {} {} {})", ax, ay, bx, by);
     check!(wait_for(3000, || fb.at(ax + 60, ay - TITLE_H + 1) == TITLE_FOCUSED && fb.at(bt, by - TITLE_H + 1) == TITLE), "focus after the click: A {:#08x} B {:#08x}", fb.at(ax + 60, ay - TITLE_H + 1), fb.at(bt, by - TITLE_H + 1));
-    serial_println!("[GUI TEST] 2/11 a click in A: A focused and on top PASS");
+    serial_println!("[GUI TEST] 2/12 a click in A: A focused and on top PASS");
 
     // 3. Dragging A by its title bar.
     move_to(&mut cur, ax + 60, ay - 10, 0);
@@ -203,7 +209,7 @@ pub fn self_test() {
     check!(wait_for(3000, || fb.at(nax + 190, nay + 140) == RED), "A not in its new place: {:#08x}", fb.at(nax + 190, nay + 140));
     check!(fb.at(ax + 5, ay + 5) == BACKGROUND, "where A was: {:#08x}", fb.at(ax + 5, ay + 5));
     check!(fb.at(bx + 5, by + 5) == GREEN, "B where A no longer covers it: {:#08x}", fb.at(bx + 5, by + 5));
-    serial_println!("[GUI TEST] 3/11 A dragged by (+100, +50): in its new place, the background where it was, B uncovered PASS");
+    serial_println!("[GUI TEST] 3/12 A dragged by (+100, +50): in its new place, the background where it was, B uncovered PASS");
 
     // 4. Two buttons: everything to the window of the first press, until all are up.
     move_to(&mut cur, nax + 190, nay + 140, 0);
@@ -214,13 +220,13 @@ pub fn self_test() {
     crate::input::mouse_report(0, 0, 0, 0);
     crate::time::sleep_ms(200);
     check!(fb.at(nax + 60, nay - TITLE_H + 1) == TITLE_FOCUSED && fb.at(bx + 60, by - TITLE_H + 1) == TITLE, "the right press over B moved the focus: A {:#08x} B {:#08x}", fb.at(nax + 60, nay - TITLE_H + 1), fb.at(bx + 60, by - TITLE_H + 1));
-    serial_println!("[GUI TEST] 4/11 two buttons: the right one pressed over B went to A (where the left one was pressed), B not focused (who got them: at the end) PASS");
+    serial_println!("[GUI TEST] 4/12 two buttons: the right one pressed over B went to A (where the left one was pressed), B not focused (who got them: at the end) PASS");
 
     // 5. A key – only to A (guitest counts; checked at the end).
     crate::input::handle_key(KeyCode::K, true);
     crate::input::handle_key(KeyCode::K, false);
     crate::time::sleep_ms(100);
-    serial_println!("[GUI TEST] 5/11 a key while A is focused (who got it: at the end) PASS");
+    serial_println!("[GUI TEST] 5/12 a key while A is focused (who got it: at the end) PASS");
 
     // 6. A program killed while drawing.
     let _ = crate::fs::write_file("/tmp/gui-p5", b"");
@@ -235,14 +241,14 @@ pub fn self_test() {
     check!(output(id).contains("guitest killed: windows 2"), "windowd's windows after the kill: {:?}", output(id));
     check!(wait_for(3000, || fb.at(cx + 60, cy + 50) == under), "where C was: {:#08x}, want {:#08x}", fb.at(cx + 60, cy + 50), under);
     check!(fb.at(nax + 190, nay + 140) == RED, "A changed by the kill");
-    serial_println!("[GUI TEST] 6/11 a program killed while drawing: its window gone, what was under it back, the others unchanged PASS");
+    serial_println!("[GUI TEST] 6/12 a program killed while drawing: its window gone, what was under it back, the others unchanged PASS");
 
     // 7. Bad messages.
     check!(part(6, 30_000), "guitest part 6: {:?}", output(id));
     let line = String::from(output(id).lines().find(|l| l.starts_with("guitest bad:")).unwrap_or(""));
     check!(line.trim() == "guitest bad: 11 refusals, closed", "bad messages: {:?}", output(id));
     check!(output(id).contains("guitest queue: ok"), "the library's event queue: {:?}", output(id));
-    serial_println!("[GUI TEST] 7/11 {}: wrong buffer size, 31 px, byte 1 not 0, absurd sizes in the library, wider than the screen, another connection's window, the 9th window, a handle with CLOSE; a damage past 2^15 harmless; 16 bad - the connection closed, windowd alive; the library's full queue keeps keys PASS", line.trim());
+    serial_println!("[GUI TEST] 7/12 {}: wrong buffer size, 31 px, byte 1 not 0, absurd sizes in the library, wider than the screen, another connection's window, the 9th window, a handle with CLOSE; a damage past 2^15 harmless; 16 bad - the connection closed, windowd alive; the library's full queue keeps keys PASS", line.trim());
 
     // 8. windowd killed.
     let wd = sched::tasks().into_iter().find(|t| t.name == "windowd" && t.user);
@@ -253,7 +259,7 @@ pub fn self_test() {
     let want = alloc::format!("guitest restart: closed, windows 0 cursor {} {} focus 0", fb.w / 2, fb.h / 2);
     check!(line.trim() == want, "after the restart: {:?}, want {:?}", line, want);
     check!(wait_for(10_000, || screen::owner() != 0), "the new windowd does not own the screen");
-    serial_println!("[GUI TEST] 8/11 windowd killed: the console back, the connection closed, a new windowd - no windows, the cursor in the middle, no focus PASS");
+    serial_println!("[GUI TEST] 8/12 windowd killed: the console back, the connection closed, a new windowd - no windows, the cursor in the middle, no focus PASS");
 
     // 9. The cursor stays on the screen.
     check!(press(true) && screen::gui_shown(), "Ctrl+Alt+F2 did not show the new windowd");
@@ -273,7 +279,7 @@ pub fn self_test() {
     let last = String::from(output(id).lines().filter(|l| l.starts_with("guitest cursor")).last().unwrap_or(""));
     let want = alloc::format!("guitest cursor {} {}", fb.w - 1, fb.h - 1);
     check!(last.trim() == want, "after +5000, +5000: {:?}, want {:?}", last, want);
-    serial_println!("[GUI TEST] 9/11 huge movements: the cursor in the corners (0, 0) and ({}, {}), never off the screen PASS", fb.w - 1, fb.h - 1);
+    serial_println!("[GUI TEST] 9/12 huge movements: the cursor in the corners (0, 0) and ({}, {}), never off the screen PASS", fb.w - 1, fb.h - 1);
 
     // 10. Damage rectangles.
     check!(part(9, 30_000), "guitest part 9: {:?}", output(id));
@@ -287,7 +293,7 @@ pub fn self_test() {
         check!(fb.at(x, y) == YELLOW, "square {} at ({}, {}): {:#08x}", i, x, y, fb.at(x, y));
     }
     check!(fb.at(dx + 600, dy + 350) == BLUE, "D's content: {:#08x}", fb.at(dx + 600, dy + 350));
-    serial_println!("[GUI TEST] 10/11 20 small damages: every square on the screen, {} rectangle(s) in the last frame (at most 16); more than half the screen - one full redraw PASS", rects);
+    serial_println!("[GUI TEST] 10/12 20 small damages: every square on the screen, {} rectangle(s) in the last frame (at most 16); more than half the screen - one full redraw PASS", rects);
 
     // 11. Keys dropped while guitest does not read (D, its newest window, has the focus).
     let _ = crate::fs::write_file("/tmp/gui-p11", b"");
@@ -303,7 +309,26 @@ pub fn self_test() {
     let line = String::from(output(id).lines().find(|l| l.starts_with("guitest lost:")).unwrap_or(""));
     let n = nums(&line);
     check!(n.len() == 3 && n[0] > 0 && n[0] < 200 && n[1] >= 1 && n[2] >= 1, "keys {:?} (want 1-199 got, RELEASED at least once): {:?}", n, line);
-    serial_println!("[GUI TEST] 11/11 {}: 200 key events while the program does not read - some dropped, RELEASED once there was room PASS", line.trim());
+    serial_println!("[GUI TEST] 11/12 {}: 200 key events while the program does not read - some dropped, RELEASED once there was room PASS", line.trim());
+
+    // 12. The clock program.
+    let _ = crate::fs::write_file("/tmp/gui-p12", b"");
+    check!(wait_for(30_000, || output(id).lines().any(|l| l.starts_with("clock: window"))), "clock: no window: {:?}", output(id));
+    let k = output(id).lines().find(|l| l.starts_with("clock: window")).map(nums).unwrap_or_default();
+    check!(k.len() == 5, "clock's line: {:?}", output(id));
+    let (kx, ky, kw) = (k[1] as i32, k[2] as i32, k[3] as i32);
+    check!(wait_for(5000, || fb.at(kx + 3, ky + 3) == CLOCK_BACK), "clock's background: {:#08x}", fb.at(kx + 3, ky + 3));
+    check!(wait_for(3000, || fb.at(kx + 19, ky + 120) == CLOCK_RIM && fb.at(kx + 145, ky + 28) == CLOCK_FACE), "clock's face: rim {:#08x} face {:#08x}", fb.at(kx + 19, ky + 120), fb.at(kx + 145, ky + 28));
+    // windowd's cursor is in the bottom right corner since part 9.
+    cur = (fb.w - 1, fb.h - 1);
+    move_to(&mut cur, kx + kw - 10, ky - 10, 0);
+    crate::input::mouse_report(1, 0, 0, 0);
+    crate::input::mouse_report(0, 0, 0, 0);
+    check!(wait_for(20_000, || exists("/tmp/gui-d12")), "guitest part 12: {:?}", output(id));
+    let line = String::from(output(id).lines().find(|l| l.starts_with("guitest clock:")).unwrap_or(""));
+    check!(line.trim() == "guitest clock: exit 0 windows 1", "clock after the click on its cross: {:?} (want exit 0, D left)", line);
+    check!(wait_for(3000, || fb.at(kx + 3, ky + 3) != CLOCK_BACK), "clock's window still on the screen");
+    serial_println!("[GUI TEST] 12/12 /bin/clock: its window drawn (background, rim, face), the cross closed it - exit 0 PASS");
 
     // The events guitest got.
     check!(part(10, 10_000), "guitest end: {:?}", output(id));

@@ -26,6 +26,8 @@
 //   11                guitest stops reading (/tmp/gui-r11) while the kernel sends 200 key events, reads
 //                     again on /tmp/gui-f11 – keys were dropped, RELEASED came:
 //                     "guitest lost: keys N released N windowd_released N"
+//   12                /bin/clock started (its stdout is ours: "clock: window …"); the kernel clicks
+//                     its cross: "guitest clock: exit <status> windows <N>"
 //   10                the end: "guitest events: A buttons N keys N motions N, B buttons N keys N"
 //
 //   guitest child     the child of part 5
@@ -350,7 +352,7 @@ fn main(args: Args) -> i32 {
     log.b = b.id;
     println!("guitest windows A {} {} {} B {} {} {}", a.id, a.x, a.y, b.id, b.x, b.y);
     touch("/tmp/gui-d1");
-    let mut done = [false; 12];
+    let mut done = [false; 13];
     let mut closed = false;
     let end = uptime_ms() + 240_000;
     loop {
@@ -363,7 +365,7 @@ fn main(args: Args) -> i32 {
             Err(e) if e == ERROR_CLOSED => closed = true,
             Err(e) => return fail("events", e),
         }
-        for p in 5..=11 {
+        for p in 5..=12 {
             // Part 8 may be asked again (the kernel removes its files in between).
             if p == 8 && done[p] && !exists(&format_path("/tmp/gui-d", p)) {
                 done[p] = false;
@@ -510,6 +512,30 @@ fn main(args: Args) -> i32 {
                     }
                     let (n, s) = status(&mut g);
                     println!("guitest lost: keys {} released {} windowd_released {}", keys, released, field(&s[..n], "released").unwrap_or(-1));
+                }
+                12 => {
+                    // The clock program: the kernel checks its window and clicks its cross.
+                    let pid = spawn_ex("/bin/clock", &["clock"], &[(1, 1), (2, 2), (3, 3)], 0);
+                    if pid <= 0 {
+                        return fail("spawn /bin/clock", pid);
+                    }
+                    let t = uptime_ms() + 30_000;
+                    let mut code = -1i64;
+                    while uptime_ms() < t {
+                        let _ = g.next(20).map(|e| e.map(|e| log.add(&e)));
+                        if let Ok((r, st)) = wait(pid as u64, WNOHANG) {
+                            if r == pid as u64 {
+                                code = st as i64;
+                                break;
+                            }
+                        }
+                    }
+                    if code < 0 {
+                        kill(pid as u64);
+                        let _ = wait(pid as u64, 0);
+                    }
+                    let (n, s) = status(&mut g);
+                    println!("guitest clock: exit {} windows {}", code, field(&s[..n], "windows").unwrap_or(-1));
                 }
                 _ => {
                     println!(

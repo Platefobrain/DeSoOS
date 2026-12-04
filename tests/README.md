@@ -63,7 +63,8 @@ windows and their overlap, a click (focus, raise), dragging by the title bar, tw
 the first press), a key only to the focused window, a program killed while drawing, bad messages (the reserved byte,
 16 close the connection) and the library's own checks (absurd sizes, its full event queue), `windowd` killed (the
 console back, a clean new `windowd`), the cursor at the edges, damage rectangles, 200 key events while the program
-does not read (RELEASED once there is room).  STARTUP TEST checks
+does not read (RELEASED once there is room), `/bin/clock` (its window on the screen, a click on its cross ends it with
+exit 0).  STARTUP TEST checks
 the start contract from the program's side (`docs/abi/STARTUP.md`: `/bin/starttest` and a program in plain machine
 code at the edges of the load range, the argument and file limits); SERVICES TEST the service protocols' versions
 through the real init (`docs/abi/SERVICES.md`: `/bin/prototest` against init, netd and fake services, and the client limits of libdeso: a silent or closed fake manager / netd).  PKG FORMAT TEST checks desopkg's formats

@@ -74,7 +74,7 @@ The second byte of every request is reserved and must be **0** – anything else
 let mut g = gui::Gui::connect()?;               // svc connect gui + version
 let mut w = g.create(320, 200, "Hello")?;       // CREATE with a read-only handle, waits for CREATED
 w.fill(0, 0, 320, 200, 0x00_20_20_20);
-w.text(8, 8, "Hello", 0x00_FF_FF_FF);           // the DeSo Console font, 8 × 16
+w.text(8, 8, "Hello", 0x00_FF_FF_FF);           // the DeSo Console font, 8 × 16 (also pixel, line, rect, circle, text_scaled)
 g.damage(&w, 0, 0, 320, 200);
 loop {
     match g.next(FOREVER)? {

@@ -4,7 +4,7 @@
 //     let mut g = Gui::connect()?;                  // svc connect gui, version checked
 //     let mut w = g.create(320, 200, "Hello")?;     // a buffer of our own, shared read-only
 //     w.fill(0, 0, 320, 200, 0x00_20_20_20);
-//     w.text(8, 8, "Hello", 0x00_FF_FF_FF);
+//     w.text(8, 8, "Hello", 0x00_FF_FF_FF);          // also pixel, line, rect, circle, text_scaled
 //     g.damage(&w, 0, 0, 320, 200);                 // "this part changed"
 //     loop { match g.next(FOREVER)? { … } }          // the window's events
 //
@@ -174,6 +174,62 @@ impl Window {
                 y0 += sy;
             }
         }
+    }
+
+    /// The outline of a rectangle, one pixel wide.
+    pub fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        self.fill(x, y, w, 1, c);
+        self.fill(x, y + h - 1, w, 1, c);
+        self.fill(x, y, 1, h, c);
+        self.fill(x + w - 1, y, 1, h, c);
+    }
+
+    /// A circle around (cx, cy) with radius r: its outline (midpoint algorithm), or filled.
+    pub fn circle(&mut self, cx: i32, cy: i32, r: i32, c: u32, filled: bool) {
+        if r < 0 {
+            return;
+        }
+        let (mut x, mut y, mut err) = (r, 0, 1 - r);
+        while x >= y {
+            if filled {
+                self.fill(cx - x, cy + y, 2 * x + 1, 1, c);
+                self.fill(cx - x, cy - y, 2 * x + 1, 1, c);
+                self.fill(cx - y, cy + x, 2 * y + 1, 1, c);
+                self.fill(cx - y, cy - x, 2 * y + 1, 1, c);
+            } else {
+                for (px, py) in [(x, y), (y, x), (-y, x), (-x, y), (-x, -y), (-y, -x), (y, -x), (x, -y)] {
+                    self.pixel(cx + px, cy + py, c);
+                }
+            }
+            y += 1;
+            if err < 0 {
+                err += 2 * y + 1;
+            } else {
+                x -= 1;
+                err += 2 * (y - x) + 1;
+            }
+        }
+    }
+
+    /// Text with every font pixel a k × k square (k = 2: 16 × 32 a character); the width drawn.
+    pub fn text_scaled(&mut self, x: i32, y: i32, s: &str, c: u32, k: i32) -> i32 {
+        let k = k.max(1);
+        let mut cx = x;
+        for ch in s.chars() {
+            let g = font::glyph(ch);
+            for (dy, bits) in g.iter().enumerate() {
+                for dx in 0..font::WIDTH as i32 {
+                    if bits & (0x80 >> dx) != 0 {
+                        self.fill(cx + dx * k, y + dy as i32 * k, k, k, c);
+                    }
+                }
+            }
+            cx += font::WIDTH as i32 * k;
+        }
+        cx - x
     }
 
     /// Text in the DeSo Console font (8 × 16); returns the width drawn.
