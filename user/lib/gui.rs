@@ -10,7 +10,10 @@
 //
 // Pixels are BGRX (u32 0x00RRGGBB).  The program draws only into its own buffer; windowd reads
 // it when it composes the desktop.  Events that arrive while waiting for an answer are kept (up
-// to 64) and returned by next() in order.
+// to 64) and returned by next() in order.  When more come, the oldest movement goes first; if
+// there is none, the oldest event goes and next() returns RELEASED for its window before the
+// rest (as windowd does when its channel to the program is full) – the program then treats
+// every key and button as up, so nothing stays "pressed" because its release was lost.
 
 #![allow(dead_code)]
 
@@ -24,9 +27,94 @@ const QUEUE: usize = 64;
 
 pub struct Gui {
     pub ch: u64,
+    events: Events,
+}
+
+/// The events kept while waiting for an answer.
+pub struct Events {
     queue: [Option<Event>; QUEUE],
     head: usize,
     len: usize,
+    /// Windows whose event was dropped: RELEASED owed (first).
+    lost: [u16; QUEUE],
+    nlost: usize,
+}
+
+fn window_of(e: &Event) -> Option<u16> {
+    match *e {
+        Event::Created { id, .. }
+        | Event::Key { id, .. }
+        | Event::Button { id, .. }
+        | Event::Motion { id, .. }
+        | Event::Wheel { id, .. }
+        | Event::Focus { id, .. }
+        | Event::CloseRequest { id }
+        | Event::Frame { id }
+        | Event::Released { id } => Some(id),
+        Event::Error { .. } => None,
+    }
+}
+
+impl Events {
+    pub const fn new() -> Events {
+        Events { queue: [None; QUEUE], head: 0, len: 0, lost: [0; QUEUE], nlost: 0 }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len + self.nlost
+    }
+
+    fn at(&self, i: usize) -> &Option<Event> {
+        &self.queue[(self.head + i) % QUEUE]
+    }
+
+    /// Removes the i-th kept event (the later ones move up).
+    fn remove(&mut self, i: usize) -> Option<Event> {
+        let e = self.queue[(self.head + i) % QUEUE].take();
+        for j in i..self.len - 1 {
+            self.queue[(self.head + j) % QUEUE] = self.queue[(self.head + j + 1) % QUEUE].take();
+        }
+        self.len -= 1;
+        e
+    }
+
+    pub fn push(&mut self, e: Event) {
+        if self.len == QUEUE {
+            let motion = (0..self.len).find(|&i| matches!(self.at(i), Some(Event::Motion { .. })));
+            match motion {
+                Some(i) => {
+                    self.remove(i);
+                }
+                None => {
+                    let old = self.remove(0);
+                    if let Some(id) = old.as_ref().and_then(window_of) {
+                        if !self.lost[..self.nlost].contains(&id) && self.nlost < QUEUE {
+                            self.lost[self.nlost] = id;
+                            self.nlost += 1;
+                        }
+                    }
+                }
+            }
+        }
+        self.queue[(self.head + self.len) % QUEUE] = Some(e);
+        self.len += 1;
+    }
+
+    pub fn pop(&mut self) -> Option<Event> {
+        if self.nlost > 0 {
+            let id = self.lost[0];
+            self.lost.copy_within(1..self.nlost, 0);
+            self.nlost -= 1;
+            return Some(Event::Released { id });
+        }
+        if self.len == 0 {
+            return None;
+        }
+        let e = self.queue[self.head].take();
+        self.head = (self.head + 1) % QUEUE;
+        self.len -= 1;
+        e
+    }
 }
 
 pub struct Window {
@@ -110,7 +198,7 @@ impl Gui {
     /// `svc connect gui` and "version" – Err(ERROR_IO) for an answer that is not "gui 1.x".
     pub fn connect() -> Result<Gui, i64> {
         let ch = svc_connect("gui")?;
-        let mut g = Gui { ch, queue: [None; QUEUE], head: 0, len: 0 };
+        let mut g = Gui { ch, events: Events::new() };
         let r = chan_send(ch, proto::VERSION_REQUEST, 0);
         if r < 0 {
             close(ch);
@@ -160,24 +248,19 @@ impl Gui {
                 return Ok(k);
             }
             if let Some(e) = Event::parse(&b[..n]) {
-                self.push(e);
+                self.events.push(e);
             }
         }
     }
 
-    fn push(&mut self, e: Event) {
-        if self.len == QUEUE {
-            self.head = (self.head + 1) % QUEUE;
-            self.len -= 1;
-        }
-        self.queue[(self.head + self.len) % QUEUE] = Some(e);
-        self.len += 1;
-    }
-
     /// A window w × h (32 … the screen) with a title: its buffer (zeroed – black) is shared
-    /// with windowd read-only.
+    /// with windowd read-only.  Err(ERROR_INVALID_ARGUMENT) at once for a side under 32 or over
+    /// 32767 (windowd refuses more than the screen).
     pub fn create(&mut self, w: u32, h: u32, title: &str) -> Result<Window, i64> {
-        let bytes = proto::buffer_bytes(w, h);
+        if w < proto::MIN_SIDE || h < proto::MIN_SIDE || w > proto::MAX_SIDE || h > proto::MAX_SIDE {
+            return Err(ERROR_INVALID_ARGUMENT);
+        }
+        let Some(bytes) = proto::buffer_bytes(w, h) else { return Err(ERROR_INVALID_ARGUMENT) };
         let shm = shm_create(bytes);
         if shm < 0 {
             return Err(shm);
@@ -198,7 +281,7 @@ impl Gui {
             return Err(ro);
         }
         let mut m = [0u8; 40];
-        let n = proto::create(w.min(u16::MAX as u32) as u16, h.min(u16::MAX as u32) as u16, title, &mut m);
+        let n = proto::create(w as u16, h as u16, title, &mut m);
         let r = chan_send_h(self.ch, &m[..n], &[ro as u64], 0);
         if r < 0 {
             close(ro as u64);
@@ -244,11 +327,8 @@ impl Gui {
     /// The next event: Ok(None) – nothing within `timeout_ms` (FOREVER: no limit);
     /// Err(ERROR_CLOSED) – windowd is gone (it restarts with a clean desktop: connect again).
     pub fn next(&mut self, timeout_ms: u64) -> Result<Option<Event>, i64> {
-        if self.len > 0 {
-            let e = self.queue[self.head].take();
-            self.head = (self.head + 1) % QUEUE;
-            self.len -= 1;
-            return Ok(e);
+        if let Some(e) = self.events.pop() {
+            return Ok(Some(e));
         }
         let mut b = [0u8; MSG_MAX];
         let mut info = RecvInfo::default();

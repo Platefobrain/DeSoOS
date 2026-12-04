@@ -7,15 +7,20 @@ Format: newest on top. Dates in Central European time.
 - **The window service `windowd`** (`user/bin/windowd.rs`, manifest `gui.svc`: `grant screen`, `tests gui`, `files
   none`): the desktop in Ring 3 – a background, windows with a frame, a title bar and a close cross, a software cursor;
   click to focus and raise, drag by the title bar, keys to the focused window, movement to the window under the cursor;
+  while a button pressed in a window is held, every button and movement goes to it until all are up; a KEY / BUTTON
+  that does not fit into a program's channel is followed by RELEASED once there is room; the reserved second byte of
+  every request must be 0;
   only the changed rectangles drawn and presented (16 a frame, the whole screen past half of it); 8 windows a
   connection, 64 in all, 64 MiB of buffers a connection, the 16th bad message closes the connection; a restart is a
   clean desktop. Protocol **"gui 1.0"** (`svc connect gui`; `docs/gui/PROTOCOL.md`); programs use `user/lib/gui.rs`
-  (connect, create, damage, events, fill / pixel / line / text in the DeSo Console font).
+  (connect, create, damage, events, fill / pixel / line / text in the DeSo Console font); `create()` refuses absurd
+  sizes itself (no overflow), its 64-event queue drops movements first and returns RELEASED for a dropped key.
 - init: `tests gui` in a manifest – started by `init test` only as `init testgui` (the test program then gets no
   SCREEN copy).
-- **GUI TEST** (9 parts, `/bin/guitest` through `init testgui`, checked on the real framebuffer): two windows, a click,
-  dragging, a key only to the focused window, a program killed while drawing, bad messages, `windowd` killed and
-  restarted clean, the cursor at the edges, damage rectangles; `[RESULT-GUI]`.
+- **GUI TEST** (11 parts, `/bin/guitest` through `init testgui`, checked on the real framebuffer): two windows, a click,
+  dragging, two buttons at once, a key only to the focused window, a program killed while drawing, bad messages and the
+  library's checks, `windowd` killed and restarted clean, the cursor at the edges, damage rectangles, keys dropped
+  while a program does not read; `[RESULT-GUI]`.
 - **Documentation: `docs/gui/`** – `README.md` (who does what, input, what happens when something goes wrong, compared
   with Linux / Windows / Redox, the limits) and `PROTOCOL.md` ("gui 1.0" byte by byte); the GUI section of
   `docs/ARCHITECTURE.md` is now a summary pointing there; `docs/abi/SERVICES.md` lists `gui 1.0`.

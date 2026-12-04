@@ -9,17 +9,22 @@
 //      to A
 //   3. A dragged by its title bar by (+100, +50): A in its new place, where it was – the
 //      background, B unchanged
-//   4. a key: only to A (focused)
-//   5. a program killed while drawing: its window C gone from the screen (B again where C was),
+//   4. two buttons: the left pressed in A, the cursor over B, the right pressed and released,
+//      the left released – all four to A (B gets nothing, is not raised or focused)
+//   5. a key: only to A (focused)
+//   6. a program killed while drawing: its window C gone from the screen (B again where C was),
 //      the other windows unchanged, windowd has 2 windows
-//   6. bad messages (wrong buffer size, 31 px, wider than the screen, a damage past 2^15, another
-//      connection's window, the 9th window, a handle with CLOSE, 16 bad ones) – refused, the
-//      connection closed, windowd alive
-//   7. windowd killed: the console back by itself, guitest's connection closed, init starts a
+//   7. bad messages (wrong buffer size, 31 px, the reserved byte not 0, wider than the screen, a
+//      damage past 2^15, another connection's window, the 9th window, a handle with CLOSE, 16
+//      bad ones) – refused, the connection closed, windowd alive; the library refuses absurd
+//      sizes itself and its full event queue keeps keys (RELEASED for a dropped one)
+//   8. windowd killed: the console back by itself, guitest's connection closed, init starts a
 //      new windowd – no windows, the cursor in the middle, no focus
-//   8. huge movements (±5000): the cursor stays on the screen (a corner each time)
-//   9. 20 small damages: every square on the screen, at most 16 rectangles a frame; a damage of
-//      more than half the screen – one full redraw
+//   9. huge movements (±5000): the cursor stays on the screen (a corner each time)
+//   10. 20 small damages: every square on the screen, at most 16 rectangles a frame; a damage
+//      of more than half the screen – one full redraw
+//   11. guitest does not read while 200 key events come: windowd's channel to it fills, keys
+//      are dropped – RELEASED comes as soon as there is room
 //   then the events guitest got: buttons and keys only to A
 
 use alloc::string::String;
@@ -65,12 +70,14 @@ fn exists(p: &str) -> bool {
 }
 
 fn cleanup() {
-    for n in 1..=10 {
+    for n in 1..=11 {
         let _ = crate::fs::remove(&alloc::format!("/tmp/gui-p{}", n));
         let _ = crate::fs::remove(&alloc::format!("/tmp/gui-d{}", n));
     }
     let _ = crate::fs::remove("/tmp/gui-child");
     let _ = crate::fs::remove("/tmp/gui-kill");
+    let _ = crate::fs::remove("/tmp/gui-r11");
+    let _ = crate::fs::remove("/tmp/gui-f11");
     // guitest's end ends `init testgui` (and its services) too.
     for t in sched::tasks().into_iter().filter(|t| t.name == "guitest" && t.user) {
         let _ = sched::request_exit(t.id);
@@ -173,7 +180,7 @@ pub fn self_test() {
     check!(fb.at(bx + 5, by + 5) == GREEN, "the overlap is not B's: {:#08x}", fb.at(bx + 5, by + 5));
     check!(fb.at(bx + 60, by - TITLE_H + 1) == TITLE_FOCUSED && fb.at(ax + 60, ay - TITLE_H + 1) == TITLE, "title bars: B {:#08x} A {:#08x}", fb.at(bx + 60, by - TITLE_H + 1), fb.at(ax + 60, ay - TITLE_H + 1));
     check!(fb.at(3, 3) == BACKGROUND, "the background (top left): {:#08x}", fb.at(3, 3));
-    serial_println!("[GUI TEST] 1/9 two windows: A red under B green (focused), the overlap B's, title bars focused / not, the background PASS");
+    serial_println!("[GUI TEST] 1/11 two windows: A red under B green (focused), the overlap B's, title bars focused / not, the background PASS");
 
     // 2. A click in A's visible part.
     let mut cur = (fb.w / 2, fb.h / 2);
@@ -185,7 +192,7 @@ pub fn self_test() {
     let bt = (ax + 200 + 10).max(bx + 60);
     check!(bt < bx + 200, "B's title bar is all under A ({} {} {} {})", ax, ay, bx, by);
     check!(wait_for(3000, || fb.at(ax + 60, ay - TITLE_H + 1) == TITLE_FOCUSED && fb.at(bt, by - TITLE_H + 1) == TITLE), "focus after the click: A {:#08x} B {:#08x}", fb.at(ax + 60, ay - TITLE_H + 1), fb.at(bt, by - TITLE_H + 1));
-    serial_println!("[GUI TEST] 2/9 a click in A: A focused and on top PASS");
+    serial_println!("[GUI TEST] 2/11 a click in A: A focused and on top PASS");
 
     // 3. Dragging A by its title bar.
     move_to(&mut cur, ax + 60, ay - 10, 0);
@@ -196,15 +203,26 @@ pub fn self_test() {
     check!(wait_for(3000, || fb.at(nax + 190, nay + 140) == RED), "A not in its new place: {:#08x}", fb.at(nax + 190, nay + 140));
     check!(fb.at(ax + 5, ay + 5) == BACKGROUND, "where A was: {:#08x}", fb.at(ax + 5, ay + 5));
     check!(fb.at(bx + 5, by + 5) == GREEN, "B where A no longer covers it: {:#08x}", fb.at(bx + 5, by + 5));
-    serial_println!("[GUI TEST] 3/9 A dragged by (+100, +50): in its new place, the background where it was, B uncovered PASS");
+    serial_println!("[GUI TEST] 3/11 A dragged by (+100, +50): in its new place, the background where it was, B uncovered PASS");
 
-    // 4. A key – only to A (guitest counts; checked at the end).
+    // 4. Two buttons: everything to the window of the first press, until all are up.
+    move_to(&mut cur, nax + 190, nay + 140, 0);
+    crate::input::mouse_report(1, 0, 0, 0);
+    move_to(&mut cur, bx + 5, by + 5, 1);
+    crate::input::mouse_report(3, 0, 0, 0);
+    crate::input::mouse_report(1, 0, 0, 0);
+    crate::input::mouse_report(0, 0, 0, 0);
+    crate::time::sleep_ms(200);
+    check!(fb.at(nax + 60, nay - TITLE_H + 1) == TITLE_FOCUSED && fb.at(bx + 60, by - TITLE_H + 1) == TITLE, "the right press over B moved the focus: A {:#08x} B {:#08x}", fb.at(nax + 60, nay - TITLE_H + 1), fb.at(bx + 60, by - TITLE_H + 1));
+    serial_println!("[GUI TEST] 4/11 two buttons: the right one pressed over B went to A (where the left one was pressed), B not focused (who got them: at the end) PASS");
+
+    // 5. A key – only to A (guitest counts; checked at the end).
     crate::input::handle_key(KeyCode::K, true);
     crate::input::handle_key(KeyCode::K, false);
     crate::time::sleep_ms(100);
-    serial_println!("[GUI TEST] 4/9 a key while A is focused (who got it: at the end) PASS");
+    serial_println!("[GUI TEST] 5/11 a key while A is focused (who got it: at the end) PASS");
 
-    // 5. A program killed while drawing.
+    // 6. A program killed while drawing.
     let _ = crate::fs::write_file("/tmp/gui-p5", b"");
     check!(wait_for(20_000, || exists("/tmp/gui-child")), "the child's window C: {:?}", output(id));
     let c = output(id).lines().find(|l| l.starts_with("guitest child: C")).map(nums).unwrap_or_default();
@@ -217,15 +235,16 @@ pub fn self_test() {
     check!(output(id).contains("guitest killed: windows 2"), "windowd's windows after the kill: {:?}", output(id));
     check!(wait_for(3000, || fb.at(cx + 60, cy + 50) == under), "where C was: {:#08x}, want {:#08x}", fb.at(cx + 60, cy + 50), under);
     check!(fb.at(nax + 190, nay + 140) == RED, "A changed by the kill");
-    serial_println!("[GUI TEST] 5/9 a program killed while drawing: its window gone, what was under it back, the others unchanged PASS");
+    serial_println!("[GUI TEST] 6/11 a program killed while drawing: its window gone, what was under it back, the others unchanged PASS");
 
-    // 6. Bad messages.
+    // 7. Bad messages.
     check!(part(6, 30_000), "guitest part 6: {:?}", output(id));
     let line = String::from(output(id).lines().find(|l| l.starts_with("guitest bad:")).unwrap_or(""));
-    check!(line.contains("closed"), "bad messages: {:?}", output(id));
-    serial_println!("[GUI TEST] 6/9 {}: wrong buffer size, 31 px, wider than the screen, another connection's window, the 9th window, a handle with CLOSE; a damage past 2^15 harmless; 16 bad - the connection closed, windowd alive PASS", line.trim());
+    check!(line.trim() == "guitest bad: 11 refusals, closed", "bad messages: {:?}", output(id));
+    check!(output(id).contains("guitest queue: ok"), "the library's event queue: {:?}", output(id));
+    serial_println!("[GUI TEST] 7/11 {}: wrong buffer size, 31 px, byte 1 not 0, absurd sizes in the library, wider than the screen, another connection's window, the 9th window, a handle with CLOSE; a damage past 2^15 harmless; 16 bad - the connection closed, windowd alive; the library's full queue keeps keys PASS", line.trim());
 
-    // 7. windowd killed.
+    // 8. windowd killed.
     let wd = sched::tasks().into_iter().find(|t| t.name == "windowd" && t.user);
     check!(wd.as_ref().map(|t| sched::request_exit(t.id)).unwrap_or(false), "cannot kill windowd");
     check!(wait_for(5000, || !screen::gui_shown()), "the console did not come back when windowd was killed");
@@ -234,9 +253,9 @@ pub fn self_test() {
     let want = alloc::format!("guitest restart: closed, windows 0 cursor {} {} focus 0", fb.w / 2, fb.h / 2);
     check!(line.trim() == want, "after the restart: {:?}, want {:?}", line, want);
     check!(wait_for(10_000, || screen::owner() != 0), "the new windowd does not own the screen");
-    serial_println!("[GUI TEST] 7/9 windowd killed: the console back, the connection closed, a new windowd - no windows, the cursor in the middle, no focus PASS");
+    serial_println!("[GUI TEST] 8/11 windowd killed: the console back, the connection closed, a new windowd - no windows, the cursor in the middle, no focus PASS");
 
-    // 8. The cursor stays on the screen.
+    // 9. The cursor stays on the screen.
     check!(press(true) && screen::gui_shown(), "Ctrl+Alt+F2 did not show the new windowd");
     crate::time::sleep_ms(50);
     crate::input::mouse_report(0, -5000, -5000, 0);
@@ -254,9 +273,9 @@ pub fn self_test() {
     let last = String::from(output(id).lines().filter(|l| l.starts_with("guitest cursor")).last().unwrap_or(""));
     let want = alloc::format!("guitest cursor {} {}", fb.w - 1, fb.h - 1);
     check!(last.trim() == want, "after +5000, +5000: {:?}, want {:?}", last, want);
-    serial_println!("[GUI TEST] 8/9 huge movements: the cursor in the corners (0, 0) and ({}, {}), never off the screen PASS", fb.w - 1, fb.h - 1);
+    serial_println!("[GUI TEST] 9/11 huge movements: the cursor in the corners (0, 0) and ({}, {}), never off the screen PASS", fb.w - 1, fb.h - 1);
 
-    // 9. Damage rectangles.
+    // 10. Damage rectangles.
     check!(part(9, 30_000), "guitest part 9: {:?}", output(id));
     let line = String::from(output(id).lines().find(|l| l.starts_with("guitest damage:")).unwrap_or(""));
     let n = nums(&line);
@@ -268,7 +287,23 @@ pub fn self_test() {
         check!(fb.at(x, y) == YELLOW, "square {} at ({}, {}): {:#08x}", i, x, y, fb.at(x, y));
     }
     check!(fb.at(dx + 600, dy + 350) == BLUE, "D's content: {:#08x}", fb.at(dx + 600, dy + 350));
-    serial_println!("[GUI TEST] 9/9 20 small damages: every square on the screen, {} rectangle(s) in the last frame (at most 16); more than half the screen - one full redraw PASS", rects);
+    serial_println!("[GUI TEST] 10/11 20 small damages: every square on the screen, {} rectangle(s) in the last frame (at most 16); more than half the screen - one full redraw PASS", rects);
+
+    // 11. Keys dropped while guitest does not read (D, its newest window, has the focus).
+    let _ = crate::fs::write_file("/tmp/gui-p11", b"");
+    check!(wait_for(20_000, || exists("/tmp/gui-r11")), "guitest part 11 did not start: {:?}", output(id));
+    for _ in 0..100 {
+        crate::input::handle_key(KeyCode::J, true);
+        crate::input::handle_key(KeyCode::J, false);
+    }
+    while crate::input::read_event().is_some() {}
+    crate::time::sleep_ms(500);
+    let _ = crate::fs::write_file("/tmp/gui-f11", b"");
+    check!(wait_for(20_000, || exists("/tmp/gui-d11")), "guitest part 11: {:?}", output(id));
+    let line = String::from(output(id).lines().find(|l| l.starts_with("guitest lost:")).unwrap_or(""));
+    let n = nums(&line);
+    check!(n.len() == 3 && n[0] > 0 && n[0] < 200 && n[1] >= 1 && n[2] >= 1, "keys {:?} (want 1-199 got, RELEASED at least once): {:?}", n, line);
+    serial_println!("[GUI TEST] 11/11 {}: 200 key events while the program does not read - some dropped, RELEASED once there was room PASS", line.trim());
 
     // The events guitest got.
     check!(part(10, 10_000), "guitest end: {:?}", output(id));
@@ -277,7 +312,9 @@ pub fn self_test() {
     let ev = String::from(out.lines().find(|l| l.starts_with("guitest events:")).unwrap_or(""));
     let e = nums(&ev);
     check!(r && e.len() == 6, "guitest events: {:?}", out);
-    check!(e[0] >= 1 && e[1] >= 2 && e[3] == 0 && e[4] == 0 && e[5] == 0, "buttons / keys only to A: {:?}", ev);
+    // A's buttons: the click (2) and the two-button part (4); the drag by the title bar sends none.
+    check!(e[0] == 6 && e[1] >= 2 && e[3] == 0 && e[4] == 0 && e[5] == 0, "buttons / keys only to A: {:?}", ev);
+    check!(out.contains(" b 1 pressed 1") && out.contains(" b 1 pressed 0") && !out.contains("ev button B"), "the right button to A: {:?}", out);
     check!(out.contains("ev key A usage 14 pressed 1 ch 107"), "the key K to A: {:?}", out);
     serial_println!("[GUI TEST] events: {} - buttons and keys only to the focused / clicked window", ev.trim());
     let (q, kd, md, read, _) = crate::guiinput::stats();

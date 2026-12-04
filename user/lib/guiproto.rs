@@ -40,6 +40,8 @@ pub const ERROR: u8 = 0xFF;
 // Limits.
 /// Window content: 32 … the screen's size in each direction.
 pub const MIN_SIDE: u32 = 32;
+/// The largest side a program may ask for (windowd also refuses more than the screen).
+pub const MAX_SIDE: u32 = 32767;
 pub const MAX_TITLE: usize = 31;
 pub const WINDOWS_PER_CLIENT: usize = 8;
 pub const WINDOWS_TOTAL: usize = 64;
@@ -56,8 +58,9 @@ pub const E_INVALID_HANDLE: i16 = -9;
 
 /// The size of a window buffer: w × h × 4 bytes (BGRX8888, stride w × 4), rounded up to 4 KiB
 /// – what shm_create gives; windowd refuses any other size.
-pub fn buffer_bytes(w: u32, h: u32) -> u64 {
-    (w as u64 * h as u64 * 4 + 4095) & !4095
+/// The buffer of a w × h window: w·h·4 bytes rounded up to 4 KiB (None if that overflows).
+pub fn buffer_bytes(w: u32, h: u32) -> Option<u64> {
+    (w as u64).checked_mul(h as u64)?.checked_mul(4)?.checked_add(4095).map(|b| b & !4095)
 }
 
 pub fn put_u16(b: &mut [u8], at: usize, v: u16) {

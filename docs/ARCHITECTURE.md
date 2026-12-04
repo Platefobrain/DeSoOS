@@ -2396,6 +2396,8 @@ Full description: [`gui/README.md`](gui/README.md) (in plain words) and [`gui/PR
   modes): a background, the windows bottom to top (frame, title bar, close cross, the content copied from the
   program's buffer mapped read-only), a software cursor; up to 16 damage rectangles a frame, the whole screen past half
   of it; keys to the focused window, a click focuses and raises, the title bar drags, the cross sends CLOSE_REQUEST;
+  while a button pressed in a window is held everything goes to that window (an implicit grab); a KEY / BUTTON that
+  does not fit into a program's channel is followed by RELEASED once it has room;
   8 windows a connection, 64 in all, 64 MiB of buffers a connection, the 16th bad message closes the connection. A
   restarted `windowd` starts clean.
 - **Programs** use `user/lib/gui.rs` (connect, create, damage, events; drawing: fill, pixel, line, text in the DeSo

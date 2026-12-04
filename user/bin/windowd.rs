@@ -14,11 +14,13 @@
 //   the screen – the whole screen once.
 // * Input: keys go to the focused window only; a button press focuses and raises the window
 //   under the cursor (the title bar drags it, the cross asks the program to close); movement
-//   goes only to the window under the cursor, a press's release to the window that got the
-//   press.  The cursor is drawn by windowd and kept on the screen.
+//   goes only to the window under the cursor.  While a button pressed in a window is held, every
+//   button and movement goes to that window (other presses too, wherever the cursor is) until
+//   all buttons are up.  The cursor is drawn by windowd and kept on the screen.
 // * Programs: 8 windows each, 64 in all, 64 MiB of buffers each; a bad message is answered with
 //   ERROR, the 16th closes the connection.  A program that ends (its channel closes) loses its
-//   windows; windowd never waits for a program (a full channel drops the event).
+//   windows; windowd never waits for a program (a full channel drops the event; a dropped key
+//   or button is followed by RELEASED to the program's windows as soon as there is room).
 // * windowd ends – init starts a new one: a clean desktop (nothing of the old one is kept;
 //   the kernel shows the console while there is none).
 //
@@ -170,6 +172,8 @@ struct Client {
     bad: u32,
     windows: usize,
     bytes: u64,
+    /// A key or a button could not be sent: RELEASED owed to its windows.
+    lost: bool,
 }
 
 struct Desk {
@@ -189,8 +193,8 @@ struct Desk {
     focus: Option<usize>,
     cursor: (i32, i32),
     buttons: u8,
-    /// The window a press went to (its release goes there too) and the button.
-    captured: Option<(usize, u8)>,
+    /// The window a press went to: every button and movement goes there until all buttons are up.
+    captured: Option<usize>,
     /// Dragging a window by its title bar: the slot and where the cursor was.
     drag: Option<usize>,
     shown: bool,
@@ -202,13 +206,16 @@ struct Desk {
     last_rects: usize,
     last_full: bool,
     dropped: u64,
+    released_sent: u64,
     bad_total: u64,
 }
 
-fn send(ch: u64, msg: &[u8], d: &mut Desk) {
+fn send(ch: u64, msg: &[u8], d: &mut Desk) -> bool {
     if chan_send(ch, msg, CHAN_NONBLOCK) < 0 {
         d.dropped += 1;
+        return false;
     }
+    true
 }
 
 impl Desk {
@@ -272,6 +279,7 @@ impl Desk {
 
     /// Draws and presents what changed; FRAME to the windows that asked.
     fn flush(&mut self) {
+        self.send_lost();
         if !self.full && self.nrects == 0 {
             self.send_frames();
             return;
@@ -296,6 +304,31 @@ impl Desk {
         }
         self.frames += 1;
         self.send_frames();
+    }
+
+    /// RELEASED to every window of a program that lost a key or a button (until it fits).
+    fn send_lost(&mut self) {
+        for ci in 0..self.nclients {
+            if !self.clients[ci].lost {
+                continue;
+            }
+            let ch = self.clients[ci].ch;
+            let mut ok = true;
+            for k in 0..proto::WINDOWS_TOTAL {
+                if self.wins[k].used && self.wins[k].client == ci {
+                    let mut m = [proto::RELEASED, 0, 0, 0];
+                    proto::put_u16(&mut m, 2, self.wins[k].id);
+                    if chan_send(ch, &m, CHAN_NONBLOCK) < 0 {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                self.clients[ci].lost = false;
+                self.released_sent += 1;
+            }
+        }
     }
 
     fn send_frames(&mut self) {
@@ -454,7 +487,7 @@ impl Desk {
             self.order.copy_within(i + 1..self.n, i);
             self.n -= 1;
         }
-        if self.captured.map(|c| c.0) == Some(k) {
+        if self.captured == Some(k) {
             self.captured = None;
         }
         if self.drag == Some(k) {
@@ -531,7 +564,8 @@ impl Desk {
         if handle_info(hb).map(|(k, _)| k) != Ok(KIND_SHM) {
             return fail(self, proto::E_INVALID_HANDLE);
         }
-        let bytes = proto::buffer_bytes(w, h);
+        // w, h ≤ the screen: no overflow.
+        let bytes = proto::buffer_bytes(w, h).unwrap_or(u64::MAX);
         if shm_size(hb) as u64 != bytes {
             return fail(self, proto::E_INVALID_ARGUMENT);
         }
@@ -592,8 +626,8 @@ impl Desk {
             let _ = core::fmt::Write::write_fmt(
                 &mut o,
                 format_args!(
-                    "windows {} clients {} cursor {} {} focus {} shown {} frames {} rects {} full {} bad {} dropped {}",
-                    self.n, self.nclients, self.cursor.0, self.cursor.1, focus, self.shown as u8, self.frames, self.last_rects, self.last_full as u8, self.bad_total, self.dropped
+                    "windows {} clients {} cursor {} {} focus {} shown {} frames {} rects {} full {} bad {} dropped {} released {}",
+                    self.n, self.nclients, self.cursor.0, self.cursor.1, focus, self.shown as u8, self.frames, self.last_rects, self.last_full as u8, self.bad_total, self.dropped, self.released_sent
                 ),
             );
             let n = o.n;
@@ -602,6 +636,13 @@ impl Desk {
             return true;
         }
         let op = m.first().copied().unwrap_or(0);
+        // The second byte is reserved: 0 (anything else is refused, so it can carry flags later).
+        if m.len() < 2 || m[1] != 0 {
+            if let Some(h) = handle {
+                close(h);
+            }
+            return self.bad(ci, op, proto::E_INVALID_ARGUMENT);
+        }
         if op != proto::CREATE {
             if let Some(h) = handle {
                 close(h);
@@ -653,8 +694,11 @@ impl Desk {
     // ------------------------------------------------------------ input
 
     fn to_window(&mut self, k: usize, m: &[u8]) {
-        let ch = self.clients[self.wins[k].client].ch;
-        send(ch, m, self);
+        let ci = self.wins[k].client;
+        let ch = self.clients[ci].ch;
+        if !send(ch, m, self) && (m[0] == proto::KEY || m[0] == proto::BUTTON) {
+            self.clients[ci].lost = true;
+        }
     }
 
     fn released(&mut self) {
@@ -733,7 +777,7 @@ impl Desk {
             return;
         }
         let target = match self.captured {
-            Some((k, _)) => Some(k),
+            Some(k) => Some(k),
             None => self.top_at(nx, ny).filter(|&k| self.wins[k].content().contains(nx, ny)),
         };
         if let Some(k) = target {
@@ -751,38 +795,42 @@ impl Desk {
     fn button(&mut self, b: u8, pressed: bool, held: u8) {
         self.buttons = held;
         let (cx, cy) = self.cursor;
-        if pressed {
-            let Some(k) = self.top_at(cx, cy) else { return };
-            self.raise(k);
-            self.set_focus(Some(k));
-            let win = self.wins[k];
-            if b == 0 && win.close_box().contains(cx, cy) {
-                let mut m = [proto::CLOSE_REQUEST, 0, 0, 0];
-                proto::put_u16(&mut m, 2, win.id);
-                self.to_window(k, &m);
-                return;
-            }
-            if b == 0 && win.title_bar().contains(cx, cy) {
-                self.drag = Some(k);
-                return;
-            }
-            if win.content().contains(cx, cy) {
-                if self.captured.is_none() {
-                    self.captured = Some((k, b));
-                }
-                self.send_button(k, b, true);
-            }
-        } else {
-            if b == 0 && self.drag.is_some() {
+        if self.drag.is_some() {
+            // Dragging: only the left button's release counts (it ends the drag).
+            if b == 0 && !pressed {
                 self.drag = None;
-                return;
             }
-            if let Some((k, cb)) = self.captured {
-                self.send_button(k, b, false);
-                if cb == b {
-                    self.captured = None;
-                }
+            return;
+        }
+        if let Some(k) = self.captured {
+            // A button is held in window k: everything goes there until all are up.
+            self.send_button(k, b, pressed);
+            if held == 0 {
+                self.captured = None;
             }
+            return;
+        }
+        if !pressed {
+            // A release without a press seen (it was on a title bar, the background, …).
+            return;
+        }
+        let Some(k) = self.top_at(cx, cy) else { return };
+        self.raise(k);
+        self.set_focus(Some(k));
+        let win = self.wins[k];
+        if b == 0 && win.close_box().contains(cx, cy) {
+            let mut m = [proto::CLOSE_REQUEST, 0, 0, 0];
+            proto::put_u16(&mut m, 2, win.id);
+            self.to_window(k, &m);
+            return;
+        }
+        if b == 0 && win.title_bar().contains(cx, cy) {
+            self.drag = Some(k);
+            return;
+        }
+        if win.content().contains(cx, cy) {
+            self.captured = Some(k);
+            self.send_button(k, b, true);
         }
     }
 
@@ -824,7 +872,7 @@ static mut DESK: Desk = Desk {
     wins: [Win::EMPTY; proto::WINDOWS_TOTAL],
     order: [0; proto::WINDOWS_TOTAL],
     n: 0,
-    clients: [Client { ch: 0, bad: 0, windows: 0, bytes: 0 }; MAX_CLIENTS],
+    clients: [Client { ch: 0, bad: 0, windows: 0, bytes: 0, lost: false }; MAX_CLIENTS],
     nclients: 0,
     next_id: 1,
     placed: 0,
@@ -841,6 +889,7 @@ static mut DESK: Desk = Desk {
     last_rects: 0,
     last_full: false,
     dropped: 0,
+    released_sent: 0,
     bad_total: 0,
 };
 
@@ -886,7 +935,8 @@ fn main(_args: Args) -> i32 {
         }
         let first = k;
         for c in &d.clients[..d.nclients] {
-            list[k] = (c.ch, W_READABLE);
+            // A program owed RELEASED: woken as soon as its channel has room.
+            list[k] = (c.ch, W_READABLE | if c.lost { W_WRITABLE } else { 0 });
             k += 1;
         }
         let ready = match wait_many(&list[..k], FOREVER) {
@@ -908,7 +958,7 @@ fn main(_args: Args) -> i32 {
                 listening = false;
             } else if r >= 0 && rinfo.handles == 1 {
                 if d.nclients < MAX_CLIENTS {
-                    d.clients[d.nclients] = Client { ch: hs[0], bad: 0, windows: 0, bytes: 0 };
+                    d.clients[d.nclients] = Client { ch: hs[0], bad: 0, windows: 0, bytes: 0, lost: false };
                     d.nclients += 1;
                 } else {
                     close(hs[0]);

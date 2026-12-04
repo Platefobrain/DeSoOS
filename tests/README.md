@@ -59,9 +59,11 @@ the refusals that leave no pixel, 200 Ctrl+Alt+F1 / F2 switches while the owner 
 20 Ctrl+Alt+F1 from the QEMU monitor (`sendkey`, through `qemu-hotplug.py`), the owner killed (the console comes back),
 the GUI input queue's rules and the input through the handle (`mouse_move` from the QEMU monitor).  GUI TEST checks the
 window service (`docs/gui/`): `windowd` with `/bin/guitest` through `init testgui`, read off the real framebuffer – two
-windows and their overlap, a click (focus, raise), dragging by the title bar, a key only to the focused window, a
-program killed while drawing, bad messages (16 close the connection), `windowd` killed (the console back, a clean new
-`windowd`), the cursor at the edges, damage rectangles.  STARTUP TEST checks
+windows and their overlap, a click (focus, raise), dragging by the title bar, two buttons at once (all to the window of
+the first press), a key only to the focused window, a program killed while drawing, bad messages (the reserved byte,
+16 close the connection) and the library's own checks (absurd sizes, its full event queue), `windowd` killed (the
+console back, a clean new `windowd`), the cursor at the edges, damage rectangles, 200 key events while the program
+does not read (RELEASED once there is room).  STARTUP TEST checks
 the start contract from the program's side (`docs/abi/STARTUP.md`: `/bin/starttest` and a program in plain machine
 code at the edges of the load range, the argument and file limits); SERVICES TEST the service protocols' versions
 through the real init (`docs/abi/SERVICES.md`: `/bin/prototest` against init, netd and fake services, and the client limits of libdeso: a silent or closed fake manager / netd).  PKG FORMAT TEST checks desopkg's formats

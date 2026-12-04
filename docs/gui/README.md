@@ -47,10 +47,13 @@ window or each other's goods: each paints on its own sheet, and `windowd` only l
 
 - Keys go **only to the focused window**. A click focuses the window under the cursor and brings it to the top.
 - The title bar drags the window; the cross asks the program to close (`close_request` – the program decides).
-- Mouse movement goes only to the window under the cursor; the release of a button to the window that got the press.
+- Mouse movement goes only to the window under the cursor. While a button pressed in a window is held, every button
+  and every movement goes to that window – other presses too, wherever the cursor is – until all buttons are up (as
+  X11 / Wayland and Windows' SetCapture do); a window never gets a release without its press.
 - The cursor never leaves the screen; a single movement over 2048 px is cut.
-- When keys were lost on the way (the queue full, the console shown), the program gets `released` – "treat every key
-  as released" – so no key stays stuck down.
+- When keys were lost on the way (the kernel's queue full, the console shown, the program's channel full, or the
+  library's own 64-event queue full), the program gets `released` – "treat every key as released" – so no key stays
+  stuck down.
 
 ## When something goes wrong
 
@@ -92,5 +95,6 @@ to 16 MiB (`SHM_MAX` – up to about 2048 × 2048).
 
 SCREEN TEST (the kernel's side: the handle, drawing pixel by pixel, 200 switches during drawing, Ctrl+Alt+F1 from the
 QEMU monitor, the owner killed, the input queue) and GUI TEST (`windowd` with `/bin/guitest` through `init testgui`,
-checked on the real screen: two windows, a click, dragging, a key, a program killed, bad messages, `windowd` killed and
-restarted, the cursor at the edges, damage rectangles). `tests/README.md` has the details.
+checked on the real screen, 11 parts: two windows, a click, dragging, two buttons at once, a key, a program killed,
+bad messages and the library's limits, `windowd` killed and restarted, the cursor at the edges, damage rectangles, keys
+dropped while a program does not read). `tests/README.md` has the details.

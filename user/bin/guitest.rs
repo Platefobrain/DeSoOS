@@ -9,10 +9,13 @@
 //   5                 a child (`guitest child`) opens window C (blue) and draws it again and again;
 //                     /tmp/gui-child when it is on the screen; on /tmp/gui-kill guitest kills the
 //                     child – windowd must drop C: "guitest killed: windows 2"
-//   6                 a second connection: a buffer of the wrong size, 31 px, more than the screen,
-//                     a damage past 2^15, another connection's window, the 9th window, a foreign
-//                     handle – each refused with ERROR; then 16 bad messages – the connection is
-//                     closed; the first connection still works: "guitest bad: N refusals, closed"
+//   6                 a second connection: a buffer of the wrong size, 31 px, the reserved byte not
+//                     0 (CREATE, DAMAGE), more than the screen, a damage past 2^15, another
+//                     connection's window, the 9th window, a foreign handle – each refused with
+//                     ERROR; 31 px and sides past 32767 refused by the library itself; then 16 bad
+//                     messages – the connection is closed; the first connection still works:
+//                     "guitest bad: N refusals, closed"; the library's full event queue:
+//                     "guitest queue: ok"
 //   7                 (the kernel kills windowd) the connection gives ERROR_CLOSED, a new windowd
 //                     takes connections: "guitest restart: closed, windows 0 cursor X Y focus 0"
 //   8                 windowd's cursor after the kernel's huge movements: "guitest cursor X Y"
@@ -20,6 +23,9 @@
 //   9                 window D (1200 × 700): 20 small squares drawn and damaged one by one – at most
 //                     16 rectangles in a frame; then the whole window – one full redraw:
 //                     "guitest damage: D <x> <y> rects R full F"
+//   11                guitest stops reading (/tmp/gui-r11) while the kernel sends 200 key events, reads
+//                     again on /tmp/gui-f11 – keys were dropped, RELEASED came:
+//                     "guitest lost: keys N released N windowd_released N"
 //   10                the end: "guitest events: A buttons N keys N motions N, B buttons N keys N"
 //
 //   guitest child     the child of part 5
@@ -198,11 +204,28 @@ fn bad_messages(g: &mut Gui, log: &mut Log) -> Result<u32, (&'static str, i64)> 
     chan_send_h(g2.ch, &m[..n], &[shm], 0);
     expect_error(&mut g2, "a buffer of the wrong size", proto::CREATE)?;
     refused += 1;
-    // 31 px, and more than the screen – through the library (it gets the ERROR as an error).
-    match g2.create(31, 100, "small") {
-        Err(e) if e == proto::E_INVALID_ARGUMENT as i64 => refused += 1,
-        r => return Err(("31 px", r.map(|_| 0).unwrap_or_else(|e| e))),
+    // 31 px straight to windowd (a buffer of the right size).
+    let shm = shm_create(proto::buffer_bytes(31, 100).unwrap_or(0)) as u64;
+    let n = proto::create(31, 100, "small", &mut m);
+    chan_send_h(g2.ch, &m[..n], &[shm], 0);
+    expect_error(&mut g2, "31 px", proto::CREATE)?;
+    refused += 1;
+    // The library refuses 31 px and sides past 32767 itself (u32::MAX: w·h·4 would overflow) –
+    // nothing is sent.
+    for (w, h, what) in [(31, 100, "31 px in the library"), (u32::MAX, u32::MAX, "u32::MAX in the library"), (70_000, 100, "70000 px in the library")] {
+        match g2.create(w, h, "x") {
+            Err(e) if e == ERROR_INVALID_ARGUMENT => refused += 1,
+            r => return Err((what, r.map(|_| 0).unwrap_or_else(|e| e))),
+        }
     }
+    // The reserved second byte not 0: CREATE (with a good buffer) and DAMAGE refused.
+    let shm = shm_create(proto::buffer_bytes(64, 64).unwrap_or(0)) as u64;
+    let n = proto::create(64, 64, "flags", &mut m);
+    m[1] = 1;
+    chan_send_h(g2.ch, &m[..n], &[shm], 0);
+    expect_error(&mut g2, "CREATE with byte 1 not 0", proto::CREATE)?;
+    refused += 1;
+    // More than the screen – through the library (it gets windowd's ERROR as an error).
     match g2.create(4096, 100, "wide") {
         Err(e) if e == proto::E_INVALID_ARGUMENT as i64 => refused += 1,
         r => return Err(("wider than the screen", r.map(|_| 0).unwrap_or_else(|e| e))),
@@ -213,6 +236,11 @@ fn bad_messages(g: &mut Gui, log: &mut Log) -> Result<u32, (&'static str, i64)> 
     g2.damage(&mine, 32767, 32767, 65535, 65535);
     chan_send(g2.ch, &proto::damage(log.a, 0, 0, 10, 10), 0);
     expect_error(&mut g2, "another connection's window", proto::DAMAGE)?;
+    refused += 1;
+    let mut d = proto::damage(mine.id, 0, 0, 10, 10);
+    d[1] = 0x80;
+    chan_send(g2.ch, &d, 0);
+    expect_error(&mut g2, "DAMAGE with byte 1 not 0", proto::DAMAGE)?;
     refused += 1;
     // The 9th window.
     let mut wins: [Option<Window>; 8] = [const { None }; 8];
@@ -264,6 +292,40 @@ fn bad_messages(g: &mut Gui, log: &mut Log) -> Result<u32, (&'static str, i64)> 
     Ok(refused)
 }
 
+/// The library's event queue when it is full: the oldest movement goes first; with none, the
+/// oldest event goes and RELEASED for its window comes before the rest.
+fn queue_check() -> Result<(), &'static str> {
+    let key = |u: u16| Event::Key { id: 5, usage: u, pressed: true, repeat: false, ch: 0, mods: 0 };
+    let mut q = gui::Events::new();
+    q.push(Event::Motion { id: 7, x: 0, y: 0, buttons: 0 });
+    for u in 0..63 {
+        q.push(key(u));
+    }
+    q.push(key(100));
+    if q.len() != 64 {
+        return Err("64 kept");
+    }
+    if !matches!(q.pop(), Some(Event::Key { usage: 0, .. })) {
+        return Err("the movement dropped first");
+    }
+    q.push(key(101));
+    q.push(key(102));
+    if !matches!(q.pop(), Some(Event::Released { id: 5 })) {
+        return Err("RELEASED first for a dropped key");
+    }
+    if !matches!(q.pop(), Some(Event::Key { usage: 2, .. })) {
+        return Err("the rest in order after RELEASED");
+    }
+    let mut n = 0;
+    while q.pop().is_some() {
+        n += 1;
+    }
+    if n != 63 {
+        return Err("63 left");
+    }
+    Ok(())
+}
+
 fn main(args: Args) -> i32 {
     if args.get(1) == Some("child") {
         return child();
@@ -288,7 +350,7 @@ fn main(args: Args) -> i32 {
     log.b = b.id;
     println!("guitest windows A {} {} {} B {} {} {}", a.id, a.x, a.y, b.id, b.x, b.y);
     touch("/tmp/gui-d1");
-    let mut done = [false; 11];
+    let mut done = [false; 12];
     let mut closed = false;
     let end = uptime_ms() + 240_000;
     loop {
@@ -301,7 +363,7 @@ fn main(args: Args) -> i32 {
             Err(e) if e == ERROR_CLOSED => closed = true,
             Err(e) => return fail("events", e),
         }
-        for p in 5..=10 {
+        for p in 5..=11 {
             // Part 8 may be asked again (the kernel removes its files in between).
             if p == 8 && done[p] && !exists(&format_path("/tmp/gui-d", p)) {
                 done[p] = false;
@@ -338,10 +400,16 @@ fn main(args: Args) -> i32 {
                     }
                     println!("guitest killed: windows {}", wins);
                 }
-                6 => match bad_messages(&mut g, &mut log) {
-                    Ok(n) => println!("guitest bad: {} refusals, closed", n),
-                    Err((what, e)) => return fail(what, e),
-                },
+                6 => {
+                    match bad_messages(&mut g, &mut log) {
+                        Ok(n) => println!("guitest bad: {} refusals, closed", n),
+                        Err((what, e)) => return fail(what, e),
+                    }
+                    match queue_check() {
+                        Ok(()) => println!("guitest queue: ok"),
+                        Err(what) => return fail(what, 0),
+                    }
+                }
                 7 => {
                     let t = uptime_ms() + 10_000;
                     while !closed {
@@ -416,6 +484,32 @@ fn main(args: Args) -> i32 {
                         small_full,
                         field(&s[..n], "full").unwrap_or(-1)
                     );
+                }
+                11 => {
+                    // Not reading while the kernel sends many keys: windowd's channel to us
+                    // fills, keys are dropped – RELEASED must come when there is room again.
+                    touch("/tmp/gui-r11");
+                    let t = uptime_ms() + 20_000;
+                    while !exists("/tmp/gui-f11") {
+                        if uptime_ms() > t {
+                            return fail("no /tmp/gui-f11", 0);
+                        }
+                        sleep_ms(10);
+                    }
+                    let (mut keys, mut released) = (0, 0);
+                    let mut quiet = uptime_ms() + 1000;
+                    while uptime_ms() < quiet {
+                        match g.next(50) {
+                            Ok(Some(Event::Key { .. })) => keys += 1,
+                            Ok(Some(Event::Released { .. })) => released += 1,
+                            Ok(Some(_)) => {}
+                            Ok(None) => continue,
+                            Err(e) => return fail("events after the flood", e),
+                        }
+                        quiet = uptime_ms() + 1000;
+                    }
+                    let (n, s) = status(&mut g);
+                    println!("guitest lost: keys {} released {} windowd_released {}", keys, released, field(&s[..n], "released").unwrap_or(-1));
                 }
                 _ => {
                     println!(
