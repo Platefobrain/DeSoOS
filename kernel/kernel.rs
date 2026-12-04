@@ -393,6 +393,9 @@ pub extern "sysv64" fn kernel_main(
     // The screen for the GUI – SCREEN, screen_present, Ctrl+Alt+F1 / F2 (/bin/screentest).
     #[cfg(selftest)]
     selftest::suite("screen", user::screen_self_test);
+    // The window service – windowd with a program, through `init testgui` (/bin/guitest).
+    #[cfg(selftest)]
+    selftest::suite("gui", user::gui_self_test);
     // HTTPS – DeSoTLS handshake and records, netget https:// against tests/tls-stub.py.
     #[cfg(selftest)]
     if !selftest::looping() {

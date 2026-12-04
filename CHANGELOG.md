@@ -2,7 +2,23 @@
 
 Format: newest on top. Dates in Central European time.
 
-## v0.86.0 — in progress (the first GUI; stage A: the kernel's screen and input, ABI 1.1)
+## v0.86.0 — in progress (the first GUI: the kernel's screen and input, ABI 1.1; the window service)
+
+- **The window service `windowd`** (`user/bin/windowd.rs`, manifest `gui.svc`: `grant screen`, `tests gui`, `files
+  none`): the desktop in Ring 3 – a background, windows with a frame, a title bar and a close cross, a software cursor;
+  click to focus and raise, drag by the title bar, keys to the focused window, movement to the window under the cursor;
+  only the changed rectangles drawn and presented (16 a frame, the whole screen past half of it); 8 windows a
+  connection, 64 in all, 64 MiB of buffers a connection, the 16th bad message closes the connection; a restart is a
+  clean desktop. Protocol **"gui 1.0"** (`svc connect gui`; `docs/gui/PROTOCOL.md`); programs use `user/lib/gui.rs`
+  (connect, create, damage, events, fill / pixel / line / text in the DeSo Console font).
+- init: `tests gui` in a manifest – started by `init test` only as `init testgui` (the test program then gets no
+  SCREEN copy).
+- **GUI TEST** (9 parts, `/bin/guitest` through `init testgui`, checked on the real framebuffer): two windows, a click,
+  dragging, a key only to the focused window, a program killed while drawing, bad messages, `windowd` killed and
+  restarted clean, the cursor at the edges, damage rectangles; `[RESULT-GUI]`.
+- **Documentation: `docs/gui/`** – `README.md` (who does what, input, what happens when something goes wrong, compared
+  with Linux / Windows / Redox, the limits) and `PROTOCOL.md` ("gui 1.0" byte by byte); the GUI section of
+  `docs/ARCHITECTURE.md` is now a summary pointing there; `docs/abi/SERVICES.md` lists `gui 1.0`.
 
 - **ABI 1.1 – the first minor** (`abi/abi-1.1.lock`; 1.0's entries unchanged, `sdk/compat/abi-1.0` untouched): the
   handle kind `KIND_SCREEN`, `SYS_SCREEN_INFO` (62), `SYS_SCREEN_PRESENT` (63), `SYS_SCREEN_EVENT` (64), `wait_many`

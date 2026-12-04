@@ -1,0 +1,9 @@
+# The window service: the desktop of the GUI in Ring 3 (docs/gui/README.md).  It owns the screen
+# (a copy of the SCREEN handle): Ctrl+Alt+F2 shows the desktop, Ctrl+Alt+F1 the console.
+# Programs open windows with `svc connect gui` ("gui 1.0", docs/gui/PROTOCOL.md).
+name     gui
+title    window service
+program  /bin/windowd
+grant    screen
+tests    gui
+files    none

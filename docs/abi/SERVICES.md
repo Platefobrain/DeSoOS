@@ -9,6 +9,7 @@ services. SERVICES TEST checks the versions and the rules below in QEMU (`[SERVI
 |---|---|---|---|
 | `svc` – the service manager | 1.0 | init | the channel in slot 3 (`SVC`), when the starter gave one |
 | `net` – the network | 1.0 | netd, one per card (`net0`, `net1`, …) | `connect net0` on the `svc` channel |
+| `gui` – windows | 1.0 | windowd (v0.86) | `connect gui` on the `svc` channel – byte by byte in [`../gui/PROTOCOL.md`](../gui/PROTOCOL.md) |
 | `time` – the clock | 1.0 | the kernel | system calls `SYS_TIME` / `SYS_TIME_BOUND` – no channel |
 
 Internal, without a promise (they may change in any version): the shell's program channel and administration

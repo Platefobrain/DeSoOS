@@ -7,7 +7,7 @@ helper scripts.
 tests/test.sh              build --selftest and run all suites in QEMU (TCG); result PASS / FAIL
 ACCEL=kvm tests/test.sh    the same with KVM
 tests/test.sh --no-build   run only
-LOOP=desofs:20 tests/test.sh   loop mode: one suite many times (smp lock tlb alloc nobkl files ipc rights abi startup crypto rng certs desofs screen)
+LOOP=desofs:20 tests/test.sh   loop mode: one suite many times (smp lock tlb alloc nobkl files ipc rights abi startup crypto rng certs desofs screen gui)
 tests/make-usb-test.sh     make-usb.sh --with-disk on the host (V080 gate C): its refusals against a fake /sys,
                            the image, and an update from build v1 to v2 started in QEMU (two builds)
 tests/sdk-test.sh          the SDK outside the repository: a copy of sdk/ alone builds the template offline, the
@@ -57,7 +57,11 @@ SCREEN TEST checks the screen for the GUI (`docs/ARCHITECTURE.md`, "Screen"): `/
 with a SCREEN copy – the handles (the root never draws, a copy cannot be copied or sent), drawing pixel for pixel and
 the refusals that leave no pixel, 200 Ctrl+Alt+F1 / F2 switches while the owner presents the whole screen in a loop,
 20 Ctrl+Alt+F1 from the QEMU monitor (`sendkey`, through `qemu-hotplug.py`), the owner killed (the console comes back),
-the GUI input queue's rules and the input through the handle (`mouse_move` from the QEMU monitor).  STARTUP TEST checks
+the GUI input queue's rules and the input through the handle (`mouse_move` from the QEMU monitor).  GUI TEST checks the
+window service (`docs/gui/`): `windowd` with `/bin/guitest` through `init testgui`, read off the real framebuffer – two
+windows and their overlap, a click (focus, raise), dragging by the title bar, a key only to the focused window, a
+program killed while drawing, bad messages (16 close the connection), `windowd` killed (the console back, a clean new
+`windowd`), the cursor at the edges, damage rectangles.  STARTUP TEST checks
 the start contract from the program's side (`docs/abi/STARTUP.md`: `/bin/starttest` and a program in plain machine
 code at the edges of the load range, the argument and file limits); SERVICES TEST the service protocols' versions
 through the real init (`docs/abi/SERVICES.md`: `/bin/prototest` against init, netd and fake services, and the client limits of libdeso: a silent or closed fake manager / netd).  PKG FORMAT TEST checks desopkg's formats

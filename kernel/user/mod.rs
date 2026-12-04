@@ -104,6 +104,9 @@ mod test_nts;
 // The screen for the GUI: SCREEN, screen_info, screen_present, Ctrl+Alt+F1 / F2.
 #[cfg(selftest)]
 mod test_screen;
+// The window service: /bin/windowd with /bin/guitest through `init testgui`.
+#[cfg(selftest)]
+mod test_gui;
 // User-space services (wait_many, devices, service manager).
 #[cfg(selftest)]
 mod test_svc;
@@ -856,6 +859,13 @@ pub(crate) fn record_exit(kind: ExitKind, rip: u64, rax: u64, rbx: u64) {
 const CAPTURED_LOG: usize = 256;
 static CAPTURED: crate::sched::sync::Mutex<Vec<(TaskId, Vec<u8>)>> = crate::sched::sync::Mutex::new_named("captured output", Vec::new());
 
+/// Output captured so far from a process still running (SpawnOptions::capture; its children
+/// share the buffer) – tests that talk to a running program.
+#[cfg(selftest)]
+pub fn live_output(id: TaskId) -> Option<Vec<u8>> {
+    sched::with_process(id, |p| p.stdout.as_ref().map(|s| s.lock().iter().copied().collect::<Vec<u8>>())).flatten()
+}
+
 /// Captured output of a terminated process (SpawnOptions::capture).
 #[allow(dead_code)]
 pub fn captured_output(id: TaskId) -> Option<Vec<u8>> {
@@ -1098,6 +1108,8 @@ pub use test_time::self_test as time_self_test;
 pub use test_nts::self_test as nts_self_test;
 #[cfg(selftest)]
 pub use test_screen::self_test as screen_self_test;
+#[cfg(selftest)]
+pub use test_gui::self_test as gui_self_test;
 #[cfg(selftest)]
 pub use test_soak::run as soak_run;
 #[cfg(selftest)]

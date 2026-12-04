@@ -801,6 +801,7 @@ When the last `DEVICE` handle disappears (process exit, close), the kernel, in t
   grant      net                  # a service channel narrowed to connections + UDP, slot 3 (not with a device)
   grant      roots                # /etc/certs/roots opened for reading, slot 8
   grant      screen               # a SCREEN copy, slot 9 – drawing the GUI and its input (the window service)
+  tests      gui                  # started by `init test` only as `init testgui` (the window service)
   tests      off                  # not started by `init test` (talks to servers outside on its own)
   files      none                 # SPAWN_NO_FILES – no path calls at all; or `all`
   ```
@@ -2367,60 +2368,44 @@ kernel, children with selected handles, user-space services, machine-readable te
 **Not implemented yet:** networking, VFS isolation (today a process sees the whole file tree through paths – a
 sandbox needs directories as handles), signatures, the `.eso` format.
 
-## Screen (SCREEN, `kernel/screen.rs`, `kernel/guiinput.rs`, v0.86)
+## The GUI (`kernel/screen.rs`, `kernel/guiinput.rs`, `user/bin/windowd.rs`, v0.86)
 
-The GUI runs in Ring 3: the window service (`windowd`, a service of init) composes the desktop, programs draw in their
-own windows. The kernel keeps only what nobody else can be trusted with – the framebuffer, the console / GUI switch
-and the input:
+Full description: [`gui/README.md`](gui/README.md) (in plain words) and [`gui/PROTOCOL.md`](gui/PROTOCOL.md)
+("gui 1.0" byte by byte). In short:
 
-```
- windowd: its own desktop buffer (ordinary SHM)
-    │ screen_present(SCREEN, buffer, rectangle)          ▲ screen_event / wait_many (16-byte events)
-    ▼                                                    │
- KERNEL  copies the rectangle to the framebuffer        keys, buttons, wheel, movement
-         only while the GUI is shown                     (PS/2 interrupt, usbd's input_inject)
-         Ctrl+Alt+F1 console / Ctrl+Alt+F2 GUI            go to the GUI queue while it is shown
-```
+- **The kernel keeps the screen.** Nobody maps the framebuffer. The window service draws the desktop into its own
+  buffer and asks the kernel to copy a rectangle (`SYS_SCREEN_PRESENT`, ABI 1.1); the kernel copies only from that SHM
+  object's own frames, clipped, the format converted, and **only while the GUI is shown** – a hung or hostile window
+  service cannot paint over the console, and there is no mapping to take back.
+- **One owner.** init holds the SCREEN root (slot 8, it never draws or reads – `ERROR_NOT_PERMITTED`); the service
+  with `grant screen` gets a copy (slot 9) without `R_DUP` and `R_TRANSFER`. The first copy that presents, reads or
+  waits owns the screen (others `ERROR_BUSY`); its end brings the console back. (The plan had a separate right
+  `R_PRESENT` and a separate input handle; `R_ALL` already uses all 8 bits and init hands handles out by `spawn_ex`,
+  so the right is WRITE on a copy, the owner is "the first copy that uses it", and the input is read through the same
+  handle – RECV.)
+- **The switch** (Ctrl+Alt+F1 console, Ctrl+Alt+F2 GUI) is recorded in `input::handle_key` (the PS/2 interrupt or
+  usbd's `input_inject`) and done by the kernel task `screen-switch` under a sleeping lock (`KMutex`) that a present
+  holds from checking the mode to the end of its copy – nothing of the GUI lands on the screen after the console was
+  drawn. The copy runs with interrupts on. While the GUI is shown the console keeps its text but writes no pixel. A
+  panic stops the other processors (`smp::halt_others`) and takes the console back without the lock.
+- **The input queue** (`guiinput.rs`, read with `SYS_SCREEN_EVENT` / `wait_many`): 256 events, 64 only for keys and
+  buttons; movement and the wheel merged with the event right before them; a button change never merged; down /
+  delivered / dropped per key, so the window service never gets a release without a press; resync with SYNC first
+  when even the reserve is full; SHOWN / HIDDEN notices; the producers never wait.
+- **The window service** (`windowd`, manifest `gui.svc`, `tests gui` – started by `init testgui` only among the test
+  modes): a background, the windows bottom to top (frame, title bar, close cross, the content copied from the
+  program's buffer mapped read-only), a software cursor; up to 16 damage rectangles a frame, the whole screen past half
+  of it; keys to the focused window, a click focuses and raises, the title bar drags, the cross sends CLOSE_REQUEST;
+  8 windows a connection, 64 in all, 64 MiB of buffers a connection, the 16th bad message closes the connection. A
+  restarted `windowd` starts clean.
+- **Programs** use `user/lib/gui.rs` (connect, create, damage, events; drawing: fill, pixel, line, text in the DeSo
+  Console font).
 
-- **Nobody maps the framebuffer.** The window service draws into its own buffer and asks the kernel to copy a rectangle
-  (`SYS_SCREEN_PRESENT`); the kernel copies only from that SHM object's own frames (never an address from the
-  program), row by row, clipped to the screen, the format converted (the buffer is always BGRX; an RGB screen gets the
-  bytes swapped), the unused byte not copied. While the console is shown a present copies nothing and returns
-  `SCREEN_HIDDEN` – a hung or hostile window service cannot paint over the console, and there is no mapping to take
-  back. Like Linux's `DRM_IOCTL_MODE_DIRTYFB` in idea ("this rectangle changed"), but not its equivalent – no planes,
-  no page flipping; a GPU can stand behind it later without changing the window service.
-- **One owner.** The kernel creates the SCREEN root for init (slot 8); the root never draws or reads
-  (`ERROR_NOT_PERMITTED`). init gives a copy to the service whose manifest says `grant screen` (slot 9); every copy
-  (`spawn_ex`, `handle_dup`) is a separate handle without `R_DUP` (cannot be copied again) and without `R_TRANSFER`
-  (cannot be sent in a message). The first copy that presents, reads or waits owns the screen; any other gets
-  `ERROR_BUSY` while it lives. When the owner's handle goes (closed, or its process ended or was killed) the console
-  comes back and the next copy may own the screen – a restarted window service starts with nothing of the old one.
-  (The plan had a separate right `R_PRESENT` and a separate input handle; `R_ALL` already uses all 8 bits and init
-  hands handles out by `spawn_ex`, so the right is WRITE on a copy and the owner is "the first copy that uses it",
-  and the input reads through the same handle – RECV.)
-- **The switch** is never done in an interrupt. Ctrl+Alt+F1 / F2 is seen in `input::handle_key` (the PS/2 interrupt
-  or usbd's `input_inject`): it only records the wish and wakes the kernel task `screen-switch`. The task takes the
-  screen lock (a sleeping lock – `KMutex`), changes the mode and, for the console, redraws it whole from its text; a
-  present holds the same lock from checking the mode to the end of its copy – nothing of the GUI lands on the screen
-  after the console was drawn. The copy runs with interrupts enabled. While the GUI is shown the console keeps its
-  text (and the serial port) but writes no pixel. F2 without an owner stays on the console.
-- **A panic** first stops the other processors (`smp::halt_others`, an IPI – also the one copying, whose interrupts are
-  on), then takes the console back without the lock and prints the report.
-- **The input queue** (`guiinput.rs`): 256 events, 64 of them only for keys and buttons; movement merges with the
-  movement right before it (same buttons, dx / dy saturated), the wheel with the wheel before it; a button change is
-  never merged. Three states per key – down, delivered, dropped: a dropped press's repeats and release never come,
-  a release of a key pressed in the console is skipped, so the window service never gets a release without a press.
-  A delivered key's release that finds even the reserve full sets the resync flag: the pending keys are thrown away,
-  none goes in until the reader gets SYNC ("every key released") first. SHOWN / HIDDEN are notices read before
-  anything else; hiding throws the queue away. The producers never wait. `sysinfo screen` (shell `screen`) shows the
-  size, the mode, presents, switches and the queue's counters.
-
-Tests: SCREEN TEST (`kernel/user/test_screen.rs`, `/bin/screentest` through the real init) – the handles, drawing
-pixel for pixel, refusals that leave no pixel, 200 switches while the owner presents the whole screen in a loop (no
-pixel of the GUI after the console was drawn), Ctrl+Alt+F1 from the QEMU monitor, the owner killed, the queue's rules
-and the input through the handle (QEMU `mouse_move`).
+Tests: SCREEN TEST (`kernel/user/test_screen.rs`, `/bin/screentest`) and GUI TEST (`kernel/user/test_gui.rs`,
+`/bin/guitest` through `init testgui`, checked on the real framebuffer).
 
 ## Future: graphics
 
 UEFI framebuffer (current) → virtio-gpu in QEMU → possibly Intel GPUs (open documentation); NVIDIA is out.
-The window service (`windowd`, v0.86) composes the desktop in Ring 3; the kernel copies what changed (above).
+The window service (`windowd`, v0.86) composes the desktop in Ring 3; the kernel copies what changed (above). Next:
+a terminal in a window, more programs with windows; later virtio-gpu and vsync.

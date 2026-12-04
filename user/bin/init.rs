@@ -31,6 +31,9 @@
 //         tests      off                 not started by `init test` (the kernel self-tests):
 //                                        a service that talks to servers outside the machine
 //                                        on its own (the time service)
+//         tests      gui                 started by `init test` only as `init testgui` (the
+//                                        window service – it owns the screen, SCREEN TEST must
+//                                        not find it there)
 //         files      none                no file access at all (SPAWN_NO_FILES) | all
 //     An unknown key or grant, a missing name / program / files line: the manifest is
 //     refused ("bad manifest") and the service is not started.
@@ -62,6 +65,9 @@
 // The kernel gives init a SYSCTL handle (slot 4: reboot, halt, sync, stress);
 // init passes it only to the shell.
 //
+// `init testgui <program>` – the same, and the services marked `tests gui` (the window service)
+// start too; the program gets no SCREEN copy (GUI TEST).
+//
 // `init test <program>` (kernel self-tests): runs <program> instead of the shell
 // (with the svc channel in slot 3), and when it finishes – shuts down services, waits for
 // them and exits with the program's exit code.
@@ -87,6 +93,10 @@ const G_SETTIME: u8 = 4;
 const G_NETWORK: u8 = 8;
 const G_ROOTS: u8 = 16;
 const G_SCREEN: u8 = 32;
+/// `tests` of a manifest: started by `init test` too / never / only by `init testgui`.
+const TESTS_ON: u8 = 0;
+const TESTS_OFF: u8 = 1;
+const TESTS_GUI: u8 = 2;
 /// The trusted CA store (`grant roots`) and its slot.
 const ROOTS_PATH: &str = "/etc/certs/roots";
 const ROOTS_SLOT: u64 = 8;
@@ -125,12 +135,12 @@ struct Def {
     grants: u8,
     /// `files all` – otherwise the service is started without file access.
     files: bool,
-    /// `tests off` – not started in test mode.
-    no_tests: bool,
+    /// `tests off` – not started in test mode; `tests gui` – only in `init testgui`.
+    tests: u8,
 }
 
 impl Def {
-    const EMPTY: Def = Def { name: Text::EMPTY, path: Text::EMPTY, title: Text::EMPTY, dev: None, grants: 0, files: false, no_tests: false };
+    const EMPTY: Def = Def { name: Text::EMPTY, path: Text::EMPTY, title: Text::EMPTY, dev: None, grants: 0, files: false, tests: TESTS_ON };
     fn name(&self) -> &str {
         self.name.as_str()
     }
@@ -235,8 +245,9 @@ fn parse_manifest(text: &str) -> Result<Manifest, (usize, &'static str)> {
                 _ => return err("files: none or all"),
             },
             "tests" => match rest {
-                "off" => m.def.no_tests = true,
-                _ => return err("tests: off"),
+                "off" => m.def.tests = TESTS_OFF,
+                "gui" => m.def.tests = TESTS_GUI,
+                _ => return err("tests: off or gui"),
             },
             _ => return err("unknown key"),
         }
@@ -791,7 +802,7 @@ impl core::fmt::Write for Out2<'_> {
 
 /// Shell (or test program) with the svc channel in slot 3, SYSCTL in slot 4
 /// and the program channel (for the programs it starts) in slot 5.
-fn start_shell(path: &str, test: bool, extra: Option<&str>, svc_client: u64, prog_client: u64) -> u64 {
+fn start_shell(path: &str, test: bool, gui_test: bool, extra: Option<&str>, svc_client: u64, prog_client: u64) -> u64 {
     loop {
         let name = path.rsplit('/').next().unwrap_or(path);
         // The shell also gets the SYSCTL handle (slot 4) – reboot, halt, sync, stress.
@@ -810,8 +821,9 @@ fn start_shell(path: &str, test: bool, extra: Option<&str>, svc_client: u64, pro
             map[n] = (SETTIME, 7);
             n += 1;
         }
-        // Test mode: a SCREEN copy in slot 9, when init has the root (the kernel's SCREEN TEST).
-        if test && handle_info(SCREEN).map(|(k, _)| k) == Ok(KIND_SCREEN) {
+        // Test mode: a SCREEN copy in slot 9, when init has the root (the kernel's SCREEN TEST);
+        // not in testgui – there the window service owns the screen.
+        if test && !gui_test && handle_info(SCREEN).map(|(k, _)| k) == Ok(KIND_SCREEN) {
             map[n] = (SCREEN, GUI_SCREEN);
             n += 1;
         }
@@ -829,7 +841,11 @@ fn start_shell(path: &str, test: bool, extra: Option<&str>, svc_client: u64, pro
 }
 
 fn main(args: Args) -> i32 {
-    let test = if args.get(1) == Some("test") { args.get(2) } else { None };
+    // `init test P` / `init testgui P` (the kernel self-tests): P instead of the shell; testgui
+    // also starts the services marked `tests gui` (the window service) and gives P no SCREEN.
+    let mode = args.get(1);
+    let gui_test = mode == Some("testgui");
+    let test = if mode == Some("test") || gui_test { args.get(2) } else { None };
     let shell_path = test.unwrap_or(SHELL);
     let test_arg = if test.is_some() { args.get(3) } else { None };
     println!("init: started (pid {}), starting {}", getpid(), shell_path);
@@ -850,15 +866,15 @@ fn main(args: Args) -> i32 {
     let svcs = &mut svcs_all[..nsvc];
     let mut narrowed = Narrowed::new();
     for (d, s) in defs.iter().zip(svcs.iter_mut()) {
-        // `tests off`: not in test mode (the kernel self-tests).
-        if test.is_some() && d.no_tests {
+        // `tests off`: not in test mode (the kernel self-tests); `tests gui`: only in testgui.
+        if test.is_some() && (d.tests == TESTS_OFF || (d.tests == TESTS_GUI && !gui_test)) {
             s.state = State::Stopped;
             continue;
         }
         start_service(d, s, &mut narrowed);
     }
 
-    let mut shell = start_shell(shell_path, test.is_some(), test_arg, svc_client, prog_client);
+    let mut shell = start_shell(shell_path, test.is_some(), gui_test, test_arg, svc_client, prog_client);
     let mut started_at = uptime_ms();
     let mut orphans = 0u64;
     loop {
@@ -951,7 +967,7 @@ fn main(args: Args) -> i32 {
                     sleep_ms(1000);
                 }
                 println!("init: shell {} {} - starting a new one", pid, describe_status(status));
-                shell = start_shell(shell_path, test.is_some(), test_arg, svc_client, prog_client);
+                shell = start_shell(shell_path, test.is_some(), gui_test, test_arg, svc_client, prog_client);
                 started_at = uptime_ms();
                 continue;
             }
