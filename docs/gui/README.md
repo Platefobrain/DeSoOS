@@ -72,6 +72,13 @@ shows.
 
 - Keys go **only to the focused window**. A click focuses the window under the cursor and brings it to the top.
 - The title bar drags the window; the cross asks the program to close (`close_request` – the program decides).
+- **The look** – that of decodesoft.pl (a forum heading), in `desogui::theme` so programs can match it: the desktop
+  `BACKGROUND` #1E1E1E; a title bar `TITLE_BAR` #1B1B1B with a 5 px mark on its left – `ACCENT` #007FD0 on the focused
+  window, `BORDER` #404040 on the others – and the title 10 px from the left in `TEXT_DIM` #C7C7C7 (focused) or
+  `TEXT_MUTED` #808080; a subtle frame `FRAME` #2B2B2B (also the line under the title bar); a program's own background
+  `PANEL` #1D1D1D (`clock` and the window template use it). The cross is the bar's colour, its X the title's; while
+  the cursor is over it, it turns `DANGER` #BC2A4D with a white X (as Windows' and GNOME's do). `PANEL_DARK` #191919
+  and `TEXT` #FFFFFF complete it.
 - Mouse movement goes only to the window under the cursor. While a button pressed in a window is held, every button
   and every movement goes to that window – other presses too, wherever the cursor is – until all buttons are up (as
   X11 / Wayland and Windows' SetCapture do); a window never gets a release without its press.
@@ -123,6 +130,7 @@ SCREEN TEST (the kernel's side: the handle, drawing pixel by pixel, 200 switches
 QEMU monitor, the owner killed, the input queue) and GUI TEST (`windowd` with `/bin/guitest` through `init testgui`,
 checked on the real screen, 12 parts: two windows, a click, dragging, two buttons at once, a key, a program killed,
 bad messages and the library's limits, `windowd` killed and restarted, the cursor at the edges, damage rectangles, keys
-dropped while a program does not read, `/bin/clock` drawn and closed by its cross). `tests/gui-mutants.sh` switches
-eight rules off one at a time (three in the kernel, five in `windowd`) – each must make a test fail. `tests/README.md`
+dropped while a program does not read, `/bin/clock` drawn, its cross red under the cursor, closed by it).
+`tests/gui-mutants.sh` switches nine rules off one at a time (three in the kernel, six in `windowd`) – each must make a
+test fail. `tests/README.md`
 has the details.

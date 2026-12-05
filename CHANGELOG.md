@@ -2,6 +2,26 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.87.2 — 2026-12-05 (the look of decodesoft.pl; the close cross lights up under the cursor)
+
+- **The look of decodesoft.pl** (its forum headings): a title bar #1B1B1B with a 5 px mark on its left – #007FD0 on
+  the focused window, #404040 on the others – and the title 10 px from the left, #C7C7C7 (focused) or #808080; a
+  subtle frame #2B2B2B, also as a line under the title bar; the desktop #1E1E1E; a program's own background #1D1D1D (a
+  shade lighter than the bar). Before: a blue desktop, a black frame, a whole blue or grey title bar, a red cross
+  always.
+- **The close cross** is the bar's colour with the title's X; while the cursor is over it, it turns red (#BC2A4D) with
+  a white X, and back when the cursor leaves (windowd keeps the window whose cross is under the cursor and draws both
+  crosses again when it changes).
+- `desogui::theme` (desogui 0.2.1): the palette for programs – `BACKGROUND`, `PANEL`, `PANEL_DARK`, `TITLE_BAR`,
+  `FRAME`, `BORDER`, `ACCENT`, `DANGER`, `TEXT`, `TEXT_DIM`, `TEXT_MUTED`; windowd, `clock` and the window template use
+  it.
+- GUI TEST checks the new look: the bars, the marks (blue on the focused window, grey on the others), the X of an
+  unfocused cross; part 12: clock's cross the bar's colour, red under the cursor, back when the cursor leaves, red
+  again, then the click closes the window. A new mutant `nohover` (the cross never lights up)
+  must fail GUI TEST 12 – `tests/gui-mutants.sh` 9 mutants.
+- ABI 1.0 / 1.1 and "gui 1.0": unchanged.
+- Docs: `docs/gui/README.md` ("The look"), `docs/abi/SDK.md`, `tests/README.md`.
+
 ## v0.87.1 — 2026-12-05 (desogui 0.2.0: a window cannot be misused without `unsafe`; two SDK programs at once)
 
 - **desogui 0.2.0**: every field of a window is private – `id()`, `width()`, `height()`, `x()`, `y()` read them.

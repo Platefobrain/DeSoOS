@@ -27,7 +27,8 @@
 //   11. guitest does not read while 200 key events come: windowd's channel to it fills, keys
 //      are dropped – RELEASED comes as soon as there is room
 //   12. /bin/clock (the first GUI program): its window on the screen (the background, the rim,
-//      the face), a click on its cross closes it – exit 0, its window gone
+//      the face); its cross red under the cursor and back when the cursor leaves; a click on
+//      the cross closes it – exit 0, its window gone
 //   then the events guitest got: buttons and keys only to A
 
 use alloc::string::String;
@@ -52,13 +53,19 @@ const RED: u32 = 0xC0_00_00;
 const GREEN: u32 = 0x00_C0_00;
 const BLUE: u32 = 0x00_00_C0;
 const YELLOW: u32 = 0xE0_E0_00;
-const BACKGROUND: u32 = 0x20_40_60;
-const TITLE_FOCUSED: u32 = 0x30_70_C0;
-const TITLE: u32 = 0x60_60_60;
+// windowd's look (desogui::theme – the colours of decodesoft.pl): a dark title bar with a 5 px
+// mark on the left – blue on the focused window, grey on the others; the title and the X of the
+// cross light grey when focused, darker when not; the cross red under the cursor.
+const BACKGROUND: u32 = 0x1E_1E_1E;
+const BAR: u32 = 0x1B_1B_1B;
+const MARK_FOCUSED: u32 = 0x00_7F_D0;
+const MARK: u32 = 0x40_40_40;
+const INK: u32 = 0x80_80_80;
+const CLOSE_HOT: u32 = 0xBC_2A_4D;
 const TITLE_H: i32 = 20;
 // /bin/clock's colours.
-const CLOCK_BACK: u32 = 0x28_38_48;
-const CLOCK_RIM: u32 = 0x30_30_30;
+const CLOCK_BACK: u32 = 0x1D_1D_1D;
+const CLOCK_RIM: u32 = 0x40_40_40;
 const CLOCK_FACE: u32 = 0xF0_F0_E8;
 
 fn wait_for(ms: u64, cond: impl Fn() -> bool) -> bool {
@@ -185,7 +192,8 @@ pub fn self_test() {
     check!(wait_for(3000, || fb.at(fb.w - 3, fb.h - 3) == BACKGROUND), "the background (bottom right): {:#08x}", fb.at(fb.w - 3, fb.h - 3));
     check!(fb.at(ax + 5, ay + 5) == RED, "A's content: {:#08x}", fb.at(ax + 5, ay + 5));
     check!(fb.at(bx + 5, by + 5) == GREEN, "the overlap is not B's: {:#08x}", fb.at(bx + 5, by + 5));
-    check!(fb.at(bx + 60, by - TITLE_H + 1) == TITLE_FOCUSED && fb.at(ax + 60, ay - TITLE_H + 1) == TITLE, "title bars: B {:#08x} A {:#08x}", fb.at(bx + 60, by - TITLE_H + 1), fb.at(ax + 60, ay - TITLE_H + 1));
+    check!(fb.at(bx + 60, by - TITLE_H + 1) == BAR && fb.at(ax + 60, ay - TITLE_H + 1) == BAR, "title bars: B {:#08x} A {:#08x}", fb.at(bx + 60, by - TITLE_H + 1), fb.at(ax + 60, ay - TITLE_H + 1));
+    check!(fb.at(bx + 2, by - TITLE_H + 1) == MARK_FOCUSED && fb.at(ax + 2, ay - TITLE_H + 1) == MARK, "the marks of the title bars: B {:#08x} A {:#08x}", fb.at(bx + 2, by - TITLE_H + 1), fb.at(ax + 2, ay - TITLE_H + 1));
     check!(fb.at(3, 3) == BACKGROUND, "the background (top left): {:#08x}", fb.at(3, 3));
     serial_println!("[GUI TEST] 1/12 two windows: A red under B green (focused), the overlap B's, title bars focused / not, the background PASS");
 
@@ -198,7 +206,10 @@ pub fn self_test() {
     // B's title bar where A (now on top) does not cover it: right of A's right edge.
     let bt = (ax + 200 + 10).max(bx + 60);
     check!(bt < bx + 200, "B's title bar is all under A ({} {} {} {})", ax, ay, bx, by);
-    check!(wait_for(3000, || fb.at(ax + 60, ay - TITLE_H + 1) == TITLE_FOCUSED && fb.at(bt, by - TITLE_H + 1) == TITLE), "focus after the click: A {:#08x} B {:#08x}", fb.at(ax + 60, ay - TITLE_H + 1), fb.at(bt, by - TITLE_H + 1));
+    // B's cross (its left edge under A): one pixel of its X – the unfocused title's colour.
+    let (bxx, bxy) = (bx + 200 - 18 + 5, by - 18 + 5);
+    check!(bxx > ax + 201, "B's cross is under A ({} {} {} {})", ax, ay, bx, by);
+    check!(wait_for(3000, || fb.at(ax + 2, ay - TITLE_H + 1) == MARK_FOCUSED && fb.at(bt, by - TITLE_H + 1) == BAR && fb.at(bxx, bxy) == INK), "focus after the click: A's mark {:#08x}, B's bar {:#08x}, B's X {:#08x}", fb.at(ax + 2, ay - TITLE_H + 1), fb.at(bt, by - TITLE_H + 1), fb.at(bxx, bxy));
     serial_println!("[GUI TEST] 2/12 a click in A: A focused and on top PASS");
 
     // 3. Dragging A by its title bar.
@@ -220,7 +231,7 @@ pub fn self_test() {
     crate::input::mouse_report(1, 0, 0, 0);
     crate::input::mouse_report(0, 0, 0, 0);
     crate::time::sleep_ms(200);
-    check!(fb.at(nax + 60, nay - TITLE_H + 1) == TITLE_FOCUSED && fb.at(bx + 60, by - TITLE_H + 1) == TITLE, "the right press over B moved the focus: A {:#08x} B {:#08x}", fb.at(nax + 60, nay - TITLE_H + 1), fb.at(bx + 60, by - TITLE_H + 1));
+    check!(fb.at(nax + 2, nay - TITLE_H + 1) == MARK_FOCUSED && fb.at(bx + 2, by - TITLE_H + 1) == MARK, "the right press over B moved the focus: A {:#08x} B {:#08x}", fb.at(nax + 2, nay - TITLE_H + 1), fb.at(bx + 2, by - TITLE_H + 1));
     serial_println!("[GUI TEST] 4/12 two buttons: the right one pressed over B went to A (where the left one was pressed), B not focused (who got them: at the end) PASS");
 
     // 5. A key – only to A (guitest counts; checked at the end).
@@ -321,16 +332,27 @@ pub fn self_test() {
     let (kx, ky, kw) = (k[1] as i32, k[2] as i32, k[3] as i32);
     check!(wait_for(5000, || fb.at(kx + 3, ky + 3) == CLOCK_BACK), "clock's background: {:#08x}", fb.at(kx + 3, ky + 3));
     check!(wait_for(3000, || fb.at(kx + 19, ky + 120) == CLOCK_RIM && fb.at(kx + 145, ky + 28) == CLOCK_FACE), "clock's face: rim {:#08x} face {:#08x}", fb.at(kx + 19, ky + 120), fb.at(kx + 145, ky + 28));
+    // The cross: the title bar's colour; red under the cursor, back when the cursor leaves.  Its
+    // top-left corner (kx + kw - 17, ky - 17) is clear of the X and of the cursor (drawn right
+    // and below its tip at kx + kw - 10, ky - 10).
+    let (qx, qy) = (kx + kw - 17, ky - 17);
+    let bar = fb.at(kx + 60, ky - TITLE_H + 1);
+    check!(fb.at(qx, qy) == bar && bar == BAR, "clock's cross before the cursor: {:#08x} (the title bar {:#08x})", fb.at(qx, qy), bar);
     // windowd's cursor is in the bottom right corner since part 9.
     cur = (fb.w - 1, fb.h - 1);
     move_to(&mut cur, kx + kw - 10, ky - 10, 0);
+    check!(wait_for(3000, || fb.at(qx, qy) == CLOSE_HOT), "clock's cross under the cursor: {:#08x} (want {:#08x})", fb.at(qx, qy), CLOSE_HOT);
+    move_to(&mut cur, kx + kw - 10, ky + 40, 0);
+    check!(wait_for(3000, || fb.at(qx, qy) == bar), "clock's cross after the cursor left: {:#08x} (want {:#08x})", fb.at(qx, qy), bar);
+    move_to(&mut cur, kx + kw - 10, ky - 10, 0);
+    check!(wait_for(3000, || fb.at(qx, qy) == CLOSE_HOT), "clock's cross under the cursor again: {:#08x}", fb.at(qx, qy));
     crate::input::mouse_report(1, 0, 0, 0);
     crate::input::mouse_report(0, 0, 0, 0);
     check!(wait_for(20_000, || exists("/tmp/gui-d12")), "guitest part 12: {:?}", output(id));
     let line = String::from(output(id).lines().find(|l| l.starts_with("guitest clock:")).unwrap_or(""));
     check!(line.trim() == "guitest clock: exit 0 windows 1", "clock after the click on its cross: {:?} (want exit 0, D left)", line);
-    check!(wait_for(3000, || fb.at(kx + 3, ky + 3) != CLOCK_BACK), "clock's window still on the screen");
-    serial_println!("[GUI TEST] 12/12 /bin/clock: its window drawn (background, rim, face), the cross closed it - exit 0 PASS");
+    check!(wait_for(3000, || fb.at(kx + 145, ky + 28) != CLOCK_FACE), "clock's window still on the screen");
+    serial_println!("[GUI TEST] 12/12 /bin/clock: its window drawn (background, rim, face); its cross red under the cursor, back when it left; the cross closed it - exit 0 PASS");
 
     // The events guitest got.
     check!(part(10, 10_000), "guitest end: {:?}", output(id));

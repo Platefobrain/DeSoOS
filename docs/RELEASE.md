@@ -306,6 +306,44 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.87.2 — 2026-12-05
+
+**Status: the look of decodesoft.pl and a close cross that lights up under the cursor. Stable on QEMU (TCG and
+KVM).**
+
+### What is new (details: `CHANGELOG.md`)
+
+- windowd in the look of decodesoft.pl's forum headings: a dark title bar (#1B1B1B) with a 5 px mark on its left –
+  blue (#007FD0) on the focused window, grey (#404040) on the others –, a subtle frame (#2B2B2B, also under the title
+  bar), the desktop #1E1E1E, programs' background #1D1D1D; the cross red (#BC2A4D) under the cursor.
+- `desogui::theme` – the same palette for programs; `clock` and the window template use it.
+- GUI TEST 12 checks the cross under the cursor; the mutant `nohover` (9 GUI mutants).
+
+### Tests (build machine, 2026-12-05)
+
+- `tests/test.sh` (TCG, 4 CPUs): **PASS**, 549 s (restart 24 s, USB restart 5 s, one stick 9 s, soak 131 s), 48/48
+  suites, ABI host 5/5, IVRS host 9/9, pkg host 6/6, 385 tests, soak leaks 0, errors 0.
+- `ACCEL=kvm tests/test.sh`: **PASS**, 456 s (restart 12 s, USB restart 5 s, one stick 8 s, soak 126 s), the same
+  counts, soak leaks 0, errors 0.
+- `tests/sdk-test.sh`: **PASS**, 18/18 (desogui 0.2.1).
+- `ACCEL=kvm tests/gui-mutants.sh`: **9/9** caught – 8 in the full run (`nohover`: "clock's cross under the cursor:
+  0x1b1b1b (want 0xbc2a4d)"), `nograb` run again alone: caught ("the right press over B moved the focus").
+- **Observation (the build machine, not DeSo OS):** in the full run, `nograb`'s self-test stopped before GUI TEST –
+  twice "PIT clock stuck … for 10000 ms" with every CPU idle and the Big Kernel Lock free (QEMU got no host CPU time
+  for 10 s), USB TEST slow (a No-Op 2.2 ms instead of about 0.09 ms, "HID reports: 4 in 400 ms"), then "rwlock 'ramfs
+  tree': deadlock (CPU 1 waited > 10000 ms)". The host had two browsers and a video stream open; memory was not short
+  (10 GiB available, no swap) and the fans stayed quiet. The same mutant slot (7th, about 40 minutes of KVM load) hung
+  once in v0.86.0 (TLB TEST). Not reproduced alone; a real lock cycle is not ruled out – watched in later runs.
+
+### On the Legion (v0.87.1, 2026-12-05)
+
+- `clock &` and the window template built with the SDK outside the repository (`okno`, copied to `/disk/bin`): both
+  windows on the desktop at once, dragged, raised by a click, 68 clicks counted while the clock kept going, closed
+  by the cross; a second `okno` got window 3; `kill gui` – both programs noticed ("the window service ended", exit
+  2), init restarted windowd (restart 1), a clean 1920×1080 desktop.
+
+---
+
 ## v0.87.1 — 2026-12-05
 
 **Status: desogui 0.2.0 – a window cannot be misused without `unsafe`; two SDK programs at once in SDK TEST. Stable

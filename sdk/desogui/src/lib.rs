@@ -23,6 +23,7 @@
 // program without `unsafe` cannot make the drawing reach past a buffer.
 //   Event, proto (proto.rs)           the protocol "gui 1.0" – windowd uses the same numbers
 //   font (font.rs)                    DeSo Console, 8 x 16 – the kernel's console uses the same file
+//   theme (theme.rs)                  the colours of DeSo OS – windowd's desktop and frames use them
 //
 // desogui 0.x may still change between DeSo OS versions (a program built with one is rebuilt
 // for the next); the protocol underneath is versioned on its own ("gui 1.0") and checked when
@@ -33,10 +34,11 @@ extern crate libdeso;
 
 pub mod font;
 pub mod proto;
+pub mod theme;
 mod window;
 
 pub use proto::Event;
 pub use window::{Canvas, Events, Gui, Window, ANSWER_MS};
 
 /// This library's version.
-pub const VERSION: &str = "0.2.0";
+pub const VERSION: &str = "0.2.1";

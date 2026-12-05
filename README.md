@@ -1,4 +1,4 @@
-# DeSo OS <img src="https://img.shields.io/badge/version-0.87.1-1f6feb?style=for-the-badge" alt="Version 0.87.1">
+# DeSo OS <img src="https://img.shields.io/badge/version-0.87.2-1f6feb?style=for-the-badge" alt="Version 0.87.2">
 <p>
   Written from scratch in Rust: its own boot loader, kernel, file system, TCP/IP, TLS 1.3, authenticated time and a
   graphical desktop
@@ -93,7 +93,7 @@ Every build option, the QEMU settings, the test scripts, real hardware step by s
 
 The desktop with `clock` in QEMU (1280 × 800) – Ctrl+Alt+F2 shows it, Ctrl+Alt+F1 the console:
 
-![The DeSo OS desktop with the clock window](docs/images/desktop.png)
+![The DeSo OS desktop: the clock and a window built with the SDK](docs/images/desktop.png)
 
 ## License
 

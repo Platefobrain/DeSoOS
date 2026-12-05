@@ -82,6 +82,9 @@ w.fill(0, 0, 320, 160, 0x00_20_30_40);          // also pixel, line, rect, circl
 g.damage(&w, 0, 0, 320, 160);                   // "this part changed" – Event::Frame when it is shown
 ```
 
+`desogui::theme` has the colours of DeSo OS (the desktop, panels, frames, the accent, red for closing, text) – the
+window template uses them, so a program's window matches the desktop.
+
 A window's size and number are read with `w.width()`, `w.height()`, `w.id()` – nothing about a window can be
 written from outside, so the safe code of a program can never make `w.pixels()` reach past its buffer.
 `Canvas::in_memory(&mut buf, w, h)` draws into a buffer of the program's own (`Window` is a `Canvas` of windowd); the

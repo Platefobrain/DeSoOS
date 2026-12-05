@@ -21,7 +21,7 @@ use libdeso as deso;
 
 use deso::*;
 
-use desogui::{Event, Gui, Window};
+use desogui::{theme, Event, Gui, Window};
 
 entry!(main);
 
@@ -32,13 +32,13 @@ const CX: i32 = 120;
 const CY: i32 = 120;
 const R: i32 = 100;
 
-const C_BACK: u32 = 0x00_28_38_48;
+const C_BACK: u32 = theme::PANEL;
 const C_FACE: u32 = 0x00_F0_F0_E8;
-const C_RIM: u32 = 0x00_30_30_30;
+const C_RIM: u32 = theme::BORDER;
 const C_HAND: u32 = 0x00_20_20_20;
-const C_SECOND: u32 = 0x00_C0_30_30;
-const C_TEXT: u32 = 0x00_FF_FF_FF;
-const C_DIM: u32 = 0x00_A0_B0_C0;
+const C_SECOND: u32 = theme::DANGER;
+const C_TEXT: u32 = theme::TEXT;
+const C_DIM: u32 = theme::TEXT_DIM;
 
 /// sin(6° · i) · 1024 for the 60 positions of a hand (cos(i) = sin(i + 15)).
 const SIN: [i32; 60] = [

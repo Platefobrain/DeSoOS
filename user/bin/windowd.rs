@@ -37,7 +37,7 @@ use libdeso as deso;
 
 use deso::*;
 
-use desogui::{font, proto};
+use desogui::{font, proto, theme};
 
 entry!(main);
 
@@ -49,12 +49,19 @@ const MAX_RECTS: usize = 16;
 // The look.
 const TITLE_H: i32 = 20;
 const BORDER: i32 = 1;
-const C_BACKGROUND: u32 = 0x00_20_40_60;
-const C_BORDER: u32 = 0x00_00_00_00;
-const C_TITLE_FOCUSED: u32 = 0x00_30_70_C0;
-const C_TITLE: u32 = 0x00_60_60_60;
-const C_TITLE_TEXT: u32 = 0x00_FF_FF_FF;
-const C_CLOSE: u32 = 0x00_C0_40_40;
+// The colours: desogui::theme (those of decodesoft.pl – a forum heading: a dark bar with a 5 px
+// mark on its left).  The mark is blue on the focused window, grey on the others; the cross is
+// the bar's colour, and under the cursor it turns DANGER (red) with a white X.
+const C_BACKGROUND: u32 = theme::BACKGROUND;
+const C_FRAME: u32 = theme::FRAME;
+const C_TITLE: u32 = theme::TITLE_BAR;
+const C_MARK_FOCUSED: u32 = theme::ACCENT;
+const C_MARK: u32 = theme::BORDER;
+const C_TITLE_TEXT_FOCUSED: u32 = theme::TEXT_DIM;
+const C_TITLE_TEXT: u32 = theme::TEXT_MUTED;
+const C_CLOSE_HOT: u32 = theme::DANGER;
+const C_CLOSE_HOT_X: u32 = theme::TEXT;
+const MARK_W: i32 = 5;
 const CLOSE_SIZE: i32 = 16;
 
 /// The cursor: 12 × 19, 'X' black, 'o' white.
@@ -194,6 +201,8 @@ struct Desk {
     captured: Option<usize>,
     /// Dragging a window by its title bar: the slot and where the cursor was.
     drag: Option<usize>,
+    /// The window whose close cross is under the cursor (drawn red).
+    hot: Option<usize>,
     shown: bool,
     rects: [Rect; MAX_RECTS],
     nrects: usize,
@@ -275,7 +284,31 @@ impl Desk {
     }
 
     /// Draws and presents what changed; FRAME to the windows that asked.
+    /// The window whose cross is under the cursor (the top window there); when it changes, both
+    /// crosses are drawn again.
+    fn update_hot(&mut self) {
+        // The mutant `nohover` (tests/gui-mutants.sh): the cross never lights up.
+        if cfg!(gui_mutant = "nohover") {
+            return;
+        }
+        let (cx, cy) = self.cursor;
+        let now = match self.drag {
+            Some(_) => None,
+            None => self.top_at(cx, cy).filter(|&k| self.wins[k].close_box().contains(cx, cy)),
+        };
+        if now != self.hot {
+            for k in [self.hot, now].into_iter().flatten() {
+                if self.wins[k].used {
+                    let cb = self.wins[k].close_box();
+                    self.damage(cb);
+                }
+            }
+            self.hot = now;
+        }
+    }
+
     fn flush(&mut self) {
+        self.update_hot();
         self.send_lost();
         if !self.full && self.nrects == 0 {
             self.send_frames();
@@ -380,14 +413,21 @@ impl Desk {
             return;
         }
         let focused = self.focus == Some(k);
-        self.fill(area, win.outer(), C_BORDER);
-        self.fill(area, win.title_bar(), if focused { C_TITLE_FOCUSED } else { C_TITLE });
-        self.text(area, win.x + 4, win.y - TITLE_H + 2, &win.title[..win.tlen], win.w - CLOSE_SIZE - 10, C_TITLE_TEXT);
+        let (mark, ink) = if focused { (C_MARK_FOCUSED, C_TITLE_TEXT_FOCUSED) } else { (C_MARK, C_TITLE_TEXT) };
+        self.fill(area, win.outer(), C_FRAME);
+        let bar = win.title_bar();
+        self.fill(area, bar, C_TITLE);
+        self.fill(area, Rect::new(bar.x, bar.y, MARK_W, TITLE_H - 1), mark);
+        // A line in the frame's colour under the bar (between it and the content).
+        self.fill(area, Rect::new(bar.x, bar.bottom() - 1, bar.w, 1), C_FRAME);
+        self.text(area, win.x + 10, win.y - TITLE_H + 2, &win.title[..win.tlen], win.w - CLOSE_SIZE - 16, ink);
         let cb = win.close_box();
-        self.fill(area, cb, C_CLOSE);
+        let hot = self.hot == Some(k);
+        self.fill(area, cb, if hot { C_CLOSE_HOT } else { C_TITLE });
+        let x_ink = if hot { C_CLOSE_HOT_X } else { ink };
         for i in 3..CLOSE_SIZE - 3 {
-            self.fill(area, Rect::new(cb.x + i, cb.y + i, 1, 1), C_TITLE_TEXT);
-            self.fill(area, Rect::new(cb.x + CLOSE_SIZE - 1 - i, cb.y + i, 1, 1), C_TITLE_TEXT);
+            self.fill(area, Rect::new(cb.x + i, cb.y + i, 1, 1), x_ink);
+            self.fill(area, Rect::new(cb.x + CLOSE_SIZE - 1 - i, cb.y + i, 1, 1), x_ink);
         }
         // The content, from the program's buffer (read-only; the unused byte is the kernel's to
         // drop when it copies).
@@ -489,6 +529,9 @@ impl Desk {
         }
         if self.drag == Some(k) {
             self.drag = None;
+        }
+        if self.hot == Some(k) {
+            self.hot = None;
         }
         self.damage(win.outer());
         if self.focus == Some(k) {
@@ -888,6 +931,7 @@ static mut DESK: Desk = Desk {
     buttons: 0,
     captured: None,
     drag: None,
+    hot: None,
     shown: false,
     rects: [Rect { x: 0, y: 0, w: 0, h: 0 }; MAX_RECTS],
     nrects: 0,

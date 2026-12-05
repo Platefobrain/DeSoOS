@@ -17,6 +17,7 @@
 #                 handle has no MAP_WRITE, the kernel refuses – the rule holds twice)
 #   nograb        a second button goes where the cursor is            -> GUI TEST 4
 #   nolost        a key that did not fit is forgotten (no RELEASED)  -> GUI TEST 11
+#   nohover       the close cross does not light up under the cursor -> GUI TEST 12
 # Logs: logs/gui-mutant-NAME.log (the QEMU log of the first start) and logs/gui-mutant-NAME.out.
 # Ends with a self-test build without a mutant in build/ (as tests/test.sh leaves it).
 # Exit code: 0 every mutant caught, 1 one was not caught (or a build failed).
@@ -37,10 +38,11 @@ declare -A WANT=(
   [rwmap]="[GUI TEST] FAIL: guitest: no windows"
   [nograb]="[GUI TEST] FAIL: the right press over B moved the focus"
   [nolost]="[GUI TEST] FAIL: keys ["
+  [nohover]="[GUI TEST] FAIL: clock's cross under the cursor"
 )
-MUTANTS="${*:-presentshown nosizecheck noconsole keysall noclamp rwmap nograb nolost}"
+MUTANTS="${*:-presentshown nosizecheck noconsole keysall noclamp rwmap nograb nolost nohover}"
 for m in $MUTANTS; do
-  [ -n "${WANT[$m]:-}" ] || { echo "unknown mutant: $m (presentshown nosizecheck noconsole keysall noclamp rwmap nograb nolost)"; exit 1; }
+  [ -n "${WANT[$m]:-}" ] || { echo "unknown mutant: $m (presentshown nosizecheck noconsole keysall noclamp rwmap nograb nolost nohover)"; exit 1; }
 done
 TOTAL=$(echo $MUTANTS | wc -w)
 FAILED=0

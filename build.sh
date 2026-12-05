@@ -75,7 +75,7 @@ IOMMU_MUTANT_CHECK='cfg(iommu_mutant, values("noattach", "noinval", "freefirst",
 # DESO_GUI_MUTANT (tests/gui-mutants.sh): one rule of the screen or the window service switched
 # off – only with --selftest, only a known name; the kernel and windowd get it.
 GUI_MUTANT_CFG=()
-GUI_MUTANTS="presentshown nosizecheck noconsole keysall noclamp rwmap nograb nolost"
+GUI_MUTANTS="presentshown nosizecheck noconsole keysall noclamp rwmap nograb nolost nohover"
 if [ -n "${DESO_GUI_MUTANT:-}" ]; then
   case " $GUI_MUTANTS " in
     *" $DESO_GUI_MUTANT "*) ;;
@@ -84,7 +84,7 @@ if [ -n "${DESO_GUI_MUTANT:-}" ]; then
   [ "$MODE" = "selftest" ] || { echo "DESO_GUI_MUTANT only with --selftest"; exit 1; }
   GUI_MUTANT_CFG=(--cfg "gui_mutant=\"$DESO_GUI_MUTANT\"")
 fi
-GUI_MUTANT_CHECK='cfg(gui_mutant, values("presentshown", "nosizecheck", "noconsole", "keysall", "noclamp", "rwmap", "nograb", "nolost"))'
+GUI_MUTANT_CHECK='cfg(gui_mutant, values("presentshown", "nosizecheck", "noconsole", "keysall", "noclamp", "rwmap", "nograb", "nolost", "nohover"))'
 # The random number generator's trust policy (kernel/random.rs): 0 = the source is still
 # mixed into the pool, but its entropy is not counted.  DESO_TRUST_CPU – RDSEED;
 # DESO_TRUST_BOOTLOADER – the firmware's RNG (RAW algorithm).  Default 1 (counted).

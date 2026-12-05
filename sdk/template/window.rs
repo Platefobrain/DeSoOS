@@ -10,7 +10,7 @@
 extern crate libdeso;
 use libdeso as deso;
 
-use desogui::{Event, Gui, Window};
+use desogui::{theme, Event, Gui, Window};
 
 entry!(main);
 
@@ -32,14 +32,15 @@ fn decimal(mut n: u32, buf: &mut [u8; 10]) -> &str {
 }
 
 fn draw(w: &mut Window, clicks: u32) {
-    w.fill(0, 0, W, H, 0x00_20_30_40);
-    w.rect(4, 4, W - 8, H - 8, 0x00_60_90_C0);
-    w.text_scaled(16, 20, "Hello, DeSo OS", 0x00_FF_FF_FF, 2);
-    w.text(16, 70, "a window from the SDK (desogui)", 0x00_A0_B0_C0);
+    // The colours of DeSo OS (desogui::theme), so the window matches the desktop.
+    w.fill(0, 0, W, H, theme::PANEL);
+    w.rect(4, 4, W - 8, H - 8, theme::BORDER);
+    w.text_scaled(16, 20, "Hello, DeSo OS", theme::TEXT, 2);
+    w.text(16, 70, "a window from the SDK (desogui)", theme::TEXT_DIM);
     let mut digits = [0u8; 10];
-    w.text(16, 100, "clicks:", 0x00_A0_B0_C0);
-    w.text(80, 100, decimal(clicks, &mut digits), 0x00_FF_D0_40);
-    w.circle(W - 40, H - 40, 16, 0x00_C0_40_40, true);
+    w.text(16, 100, "clicks:", theme::TEXT_DIM);
+    w.text(80, 100, decimal(clicks, &mut digits), theme::ACCENT);
+    w.circle(W - 40, H - 40, 16, theme::DANGER, true);
 }
 
 fn main(args: deso::Args) -> i32 {
