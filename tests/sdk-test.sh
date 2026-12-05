@@ -10,16 +10,18 @@
 #    template and builds it.  The result: a static ELF, the ABI 1.1 note, no path of the
 #    repository or of the temporary directory in the file or in the build log; the refusals
 #    (an existing directory, a bad name, no such file, not a .rs file); `new … --window` and the
-#    build of the window template (desogui built next to libdeso).
+#    build of the window template (desogui built next to libdeso) and of a second program from
+#    it; two misuses of desogui that must not build (a window's size written, a canvas in memory
+#    outliving its buffer).
 # 2. The refusal of a program with an interpreter (PT_INTERP, from a linker script that adds
 #    one); the frozen SDK of ABI 1.0 (sdk/compat/abi-1.0 alone) builds programs/compat10.rs with
 #    its own deso-build.sh.
 # 3. QEMU (the self-test kernel – ./build.sh --selftest first) with a fresh DeSoFS volume on
 #    the virtio disk, a network card and the programs in the fw_cfg files opt/deso/sdkprog and
 #    opt/deso/compatprog: SDK TEST copies the first to /disk/bin through the shell and runs it
-#    by name, then runs compat10 from /disk/bin through the real init; the window program
-#    (opt/deso/guiprog) runs through `init testgui` – a window, its first frame, exit 0
-#    (logs/test-sdk.log).
+#    by name, then runs compat10 from /disk/bin through the real init; the two window
+#    programs (opt/deso/guiprog, opt/deso/guiprog2) run at once under `init testgui` – two
+#    windows on the desktop, the second's first frame (logs/test-sdk.log).
 # Ends with the self-test build in build/ (as tests/test.sh leaves it).
 set -uo pipefail
 
@@ -105,6 +107,60 @@ if run "$W/sdk/deso-build.sh" build "$WAPP/main.rs" > "$W/buildw.log" 2>&1 \
 else
   bad "build of the window template: $(tail -n 5 "$W/buildw.log")"
 fi
+# A second, independent program from the same template (SDK TEST runs the two at once).
+WPROG2="$W/apps/sdkwindow2/build/sdkwindow2"
+if run "$W/sdk/deso-build.sh" new "$W/apps/sdkwindow2" --window > "$W/neww2.log" 2>&1 \
+  && run "$W/sdk/deso-build.sh" build "$W/apps/sdkwindow2/main.rs" > "$W/buildw2.log" 2>&1 && [ -f "$WPROG2" ]; then
+  ok "a second window program: $(grep -o 'sdkwindow2 ([0-9]* B, DeSo OS ABI [0-9.]*)' "$W/buildw2.log")"
+else
+  bad "a second window program: $(tail -n 5 "$W/neww2.log" "$W/buildw2.log")"
+fi
+
+# desogui cannot be misused without `unsafe`: a window's size is not writable (pixels() could
+# reach past the buffer) and a canvas in memory cannot outlive its buffer – both must not build.
+misuse() { # $1 = name, $2 = the compiler's error code, $3 = what; the program on stdin
+  mkdir -p "$W/apps/$1"
+  cat > "$W/apps/$1/main.rs"
+  if run "$W/sdk/deso-build.sh" build "$W/apps/$1/main.rs" > "$W/$1.log" 2>&1; then
+    bad "$3: it was built"
+  elif grep -q "error\[$2\]" "$W/$1.log" && [ ! -e "$W/apps/$1/build/$1" ]; then
+    ok "$3: refused by the compiler ($2)"
+  else
+    bad "$3: $(grep -m1 '^error' "$W/$1.log")"
+  fi
+}
+misuse badsize E0616 "writing a window's width" <<'RUST'
+#![no_std]
+#![no_main]
+#[macro_use]
+extern crate libdeso;
+use desogui::Gui;
+entry!(main);
+fn main(_args: libdeso::Args) -> i32 {
+    let Ok(mut g) = Gui::connect() else { return 1 };
+    let Ok(mut w) = g.create(64, 64, "badsize") else { return 1 };
+    w.w = 100000;
+    w.pixels()[99999] = 1;
+    0
+}
+RUST
+misuse badlife E0597 "a canvas in memory outliving its buffer" <<'RUST'
+#![no_std]
+#![no_main]
+#[macro_use]
+extern crate libdeso;
+use desogui::Canvas;
+entry!(main);
+fn main(_args: libdeso::Args) -> i32 {
+    let mut c = {
+        let mut px = [0u32; 16];
+        let Some(c) = Canvas::in_memory(&mut px, 4, 4) else { return 1 };
+        c
+    };
+    c.fill(0, 0, 4, 4, 1);
+    0
+}
+RUST
 
 # Refusals.
 refuse() { # $1 = what, $2... = arguments, the message must contain $MSG
@@ -146,7 +202,7 @@ if ! ./build.sh --selftest > "$W/selftest.log" 2>&1; then
   bad "./build.sh --selftest"
 elif ! python3 tools/mkdesofs.py "$W/disk.img" --blocks 16384 > "$W/fmt.log" 2>&1; then
   bad "tools/mkdesofs.py: $(cat "$W/fmt.log")"
-elif [ ! -f "$PROG" ] || [ ! -f "$COMPAT" ] || [ ! -f "$WPROG" ]; then
+elif [ ! -f "$PROG" ] || [ ! -f "$COMPAT" ] || [ ! -f "$WPROG" ] || [ ! -f "$WPROG2" ]; then
   bad "no program to run"
 else
   timeout 600 qemu-system-x86_64 -machine q35 -m 512M -smp 2 "${ACCEL_ARGS[@]}" \
@@ -162,10 +218,11 @@ else
     -fw_cfg "name=opt/deso/sdkprog,file=$PROG" \
     -fw_cfg "name=opt/deso/compatprog,file=$COMPAT" \
     -fw_cfg "name=opt/deso/guiprog,file=$WPROG" \
+    -fw_cfg "name=opt/deso/guiprog2,file=$WPROG2" \
     -serial stdio -display none -no-reboot < /dev/null > "$W/qemu.log" 2>&1
   c=$?
   tr -d '\r' < "$W/qemu.log" | grep -a "^\[SDK TEST\]" >> "$LOG"
-  if [ "$c" = 33 ]; then ok "on DeSo OS ($ACCEL): copied to /disk/bin by the shell, run by name; compat10 of the frozen SDK runs; the window program shows its window"
+  if [ "$c" = 33 ]; then ok "on DeSo OS ($ACCEL): copied to /disk/bin by the shell, run by name; compat10 of the frozen SDK runs; two window programs at once"
   else bad "on DeSo OS: QEMU code $c"; tr -d '\r' < "$W/qemu.log" | tail -n 15 >> "$LOG"; fi
 fi
 

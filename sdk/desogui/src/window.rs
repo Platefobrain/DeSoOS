@@ -15,6 +15,8 @@
 // rest (as windowd does when its channel to the program is full) – the program then treats
 // every key and button as up, so nothing stays "pressed" because its release was lost.
 
+use core::marker::PhantomData;
+
 use libdeso::*;
 
 use crate::font;
@@ -116,32 +118,63 @@ impl Events {
     }
 }
 
-pub struct Window {
-    pub id: u16,
-    pub w: u32,
-    pub h: u32,
-    /// Where windowd put the content (screen coordinates).
-    pub x: i16,
-    pub y: i16,
+/// A window of windowd – what `Gui::create` gives.  Its buffer lives until `close_window`.
+pub type Window = Canvas<'static>;
+
+/// Pixels to draw into: a window of windowd (`Window`, from `Gui::create`) or a buffer of the
+/// program's own (`Canvas::in_memory`, borrowed for `'a` – the compiler keeps the canvas from
+/// outliving it).  Every field is private: the size and the buffer are fixed when the canvas
+/// is made, so `pixels()` can never reach past the buffer.
+pub struct Canvas<'a> {
+    id: u16,
+    w: u32,
+    h: u32,
+    x: i16,
+    y: i16,
     shm: u64,
     addr: u64,
     bytes: u64,
+    _buf: PhantomData<&'a mut [u32]>,
 }
 
-impl Window {
-    /// A window that is only memory (no windowd) – for drawing checks and off-screen pictures;
-    /// damage, title and close are not for it.  None when `px` holds fewer than w × h pixels.
-    /// `px` must outlive the window.
-    pub fn in_memory(px: &mut [u32], w: u32, h: u32) -> Option<Window> {
+impl<'a> Canvas<'a> {
+    /// A canvas that is only memory (no windowd) – for drawing checks and off-screen pictures;
+    /// `Gui::damage`, `set_title` and `close_window` refuse it.  None when `px` holds fewer than
+    /// w × h pixels (or w × h is past `usize`).
+    pub fn in_memory(px: &'a mut [u32], w: u32, h: u32) -> Option<Canvas<'a>> {
         let need = (w as usize).checked_mul(h as usize)?;
         if px.len() < need {
             return None;
         }
-        Some(Window { id: 0, w, h, x: 0, y: 0, shm: 0, addr: px.as_mut_ptr() as u64, bytes: 0 })
+        Some(Canvas { id: 0, w, h, x: 0, y: 0, shm: 0, addr: px.as_mut_ptr() as u64, bytes: 0, _buf: PhantomData })
     }
 
+    /// windowd's number of the window (0 for a canvas in memory).
+    pub fn id(&self) -> u16 {
+        self.id
+    }
+
+    pub fn width(&self) -> u32 {
+        self.w
+    }
+
+    pub fn height(&self) -> u32 {
+        self.h
+    }
+
+    /// Where windowd put the content when it made the window (screen coordinates).
+    pub fn x(&self) -> i16 {
+        self.x
+    }
+
+    pub fn y(&self) -> i16 {
+        self.y
+    }
+
+    /// The pixels, row by row (width × height, 0x00RRGGBB).
     pub fn pixels(&mut self) -> &mut [u32] {
-        // w · h in usize: no 32-bit overflow whatever the sides (in_memory checked the buffer).
+        // w and h are private and never change after the canvas is made; the buffer holds at
+        // least w · h pixels (in_memory checked it, create sized it); w · h in usize.
         unsafe { core::slice::from_raw_parts_mut(self.addr as *mut u32, self.w as usize * self.h as usize) }
     }
 
@@ -396,7 +429,7 @@ impl Gui {
         let mut b = [0u8; 16];
         let got = self.raw_answer(&mut b, |m| m.first() == Some(&proto::CREATED) || (m.first() == Some(&proto::ERROR) && m.get(1) == Some(&proto::CREATE)));
         match got.map(|n| Event::parse(&b[..n])) {
-            Ok(Some(Event::Created { id, x, y })) => Ok(Window { id, w, h, x, y, shm, addr, bytes }),
+            Ok(Some(Event::Created { id, x, y })) => Ok(Canvas { id, w, h, x, y, shm, addr, bytes, _buf: PhantomData }),
             other => {
                 let _ = munmap(addr, bytes);
                 close(shm);
@@ -411,17 +444,28 @@ impl Gui {
 
     /// "This rectangle of the window changed" – FRAME comes when it is on the screen.
     pub fn damage(&mut self, w: &Window, x: i32, y: i32, wd: i32, ht: i32) -> i64 {
+        if w.id == 0 {
+            return ERROR_INVALID_ARGUMENT;
+        }
         let m = proto::damage(w.id, x.clamp(-32768, 32767) as i16, y.clamp(-32768, 32767) as i16, wd.clamp(0, 65535) as u16, ht.clamp(0, 65535) as u16);
         chan_send(self.ch, &m, 0)
     }
 
     pub fn set_title(&mut self, w: &Window, title: &str) -> i64 {
+        if w.id == 0 {
+            return ERROR_INVALID_ARGUMENT;
+        }
         let mut m = [0u8; 40];
         let n = proto::title(w.id, title, &mut m);
         chan_send(self.ch, &m[..n], 0)
     }
 
+    /// Err for a canvas in memory (`ERROR_INVALID_ARGUMENT`): it is not windowd's and its
+    /// buffer is the program's.
     pub fn close_window(&mut self, w: Window) -> i64 {
+        if w.id == 0 || w.bytes == 0 {
+            return ERROR_INVALID_ARGUMENT;
+        }
         let r = chan_send(self.ch, &proto::close(w.id), 0);
         let _ = munmap(w.addr, w.bytes);
         close(w.shm);

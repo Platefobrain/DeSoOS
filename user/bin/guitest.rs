@@ -45,7 +45,7 @@ use deso::*;
 
 use desogui as gui;
 use desogui::proto;
-use desogui::{Event, Gui, Window};
+use desogui::{Canvas, Event, Gui, Window};
 
 entry!(main);
 
@@ -162,7 +162,7 @@ fn window(g: &mut Gui, w: u32, h: u32, title: &str, color: u32, log: &mut Log) -
     let mut win = g.create(w, h, title)?;
     win.fill(0, 0, w as i32, h as i32, color);
     g.damage(&win, 0, 0, w as i32, h as i32);
-    if !wait_frame(g, win.id, log) {
+    if !wait_frame(g, win.id(), log) {
         return Err(ERROR_TIMED_OUT);
     }
     Ok(win)
@@ -190,11 +190,11 @@ fn child() -> i32 {
     let Ok(mut g) = Gui::connect() else { return 1 };
     let mut log = Log::default();
     let Ok(win) = window(&mut g, 120, 100, "C", BLUE, &mut log) else { return 2 };
-    println!("guitest child: C {} {} {}", win.id, win.x, win.y);
+    println!("guitest child: C {} {} {}", win.id(), win.x(), win.y());
     touch("/tmp/gui-child");
     loop {
         g.damage(&win, 0, 0, 120, 100);
-        let _ = wait_frame(&mut g, win.id, &mut log);
+        let _ = wait_frame(&mut g, win.id(), &mut log);
         sleep_ms(5);
     }
 }
@@ -253,7 +253,7 @@ fn bad_messages(g: &mut Gui, log: &mut Log) -> Result<u32, (&'static str, i64)> 
     chan_send(g2.ch, &proto::damage(log.a, 0, 0, 10, 10), 0);
     expect_error(&mut g2, "another connection's window", proto::DAMAGE)?;
     refused += 1;
-    let mut d = proto::damage(mine.id, 0, 0, 10, 10);
+    let mut d = proto::damage(mine.id(), 0, 0, 10, 10);
     d[1] = 0x80;
     chan_send(g2.ch, &d, 0);
     expect_error(&mut g2, "DAMAGE with byte 1 not 0", proto::DAMAGE)?;
@@ -350,9 +350,9 @@ fn draw_check() -> Result<(), &'static str> {
     let mut px = [0u32; W * H];
     let count = |px: &[u32]| px.iter().filter(|&&p| p != 0).count();
     let at = |px: &[u32], x: usize, y: usize| px[y * W + x] != 0;
-    let Some(mut w) = Window::in_memory(&mut px, W as u32, H as u32) else { return Err("in_memory refused a buffer of the right size") };
+    let Some(mut w) = Canvas::in_memory(&mut px, W as u32, H as u32) else { return Err("in_memory refused a buffer of the right size") };
     let mut short = [0u32; 10];
-    if Window::in_memory(&mut short, 4, 4).is_some() || Window::in_memory(&mut short, u32::MAX, u32::MAX).is_some() {
+    if Canvas::in_memory(&mut short, 4, 4).is_some() || Canvas::in_memory(&mut short, u32::MAX, u32::MAX).is_some() {
         return Err("in_memory took a buffer smaller than w x h");
     }
     let (min, max) = (i32::MIN, i32::MAX);
@@ -434,7 +434,7 @@ fn clipped_lines_check() -> Result<(), &'static str> {
     ];
     let small_s = unsafe { &mut *core::ptr::addr_of_mut!(SMALL_PX) };
     let ref_s = unsafe { &mut *core::ptr::addr_of_mut!(REF_PX) };
-    let (Some(mut small), Some(mut big)) = (Window::in_memory(small_s, W as u32, H as u32), Window::in_memory(ref_s, REF_W as u32, REF_H as u32)) else {
+    let (Some(mut small), Some(mut big)) = (Canvas::in_memory(small_s, W as u32, H as u32), Canvas::in_memory(ref_s, REF_W as u32, REF_H as u32)) else {
         return Err("in_memory refused a buffer of the right size");
     };
     let m = REF_M as i32;
@@ -475,13 +475,13 @@ fn main(args: Args) -> i32 {
         Ok(w) => w,
         Err(e) => return fail("window A", e),
     };
-    log.a = a.id;
+    log.a = a.id();
     let b = match window(&mut g, 200, 150, "B", GREEN, &mut log) {
         Ok(w) => w,
         Err(e) => return fail("window B", e),
     };
-    log.b = b.id;
-    println!("guitest windows A {} {} {} B {} {} {}", a.id, a.x, a.y, b.id, b.x, b.y);
+    log.b = b.id();
+    println!("guitest windows A {} {} {} B {} {} {}", a.id(), a.x(), a.y(), b.id(), b.x(), b.y());
     touch("/tmp/gui-d1");
     let mut done = [false; 13];
     let mut closed = false;
@@ -596,7 +596,7 @@ fn main(args: Args) -> i32 {
                     };
                     d.fill(0, 0, 1200, 700, BLUE);
                     g.damage(&d, 0, 0, 1200, 700);
-                    if !wait_frame(&mut g, d.id, &mut log) {
+                    if !wait_frame(&mut g, d.id(), &mut log) {
                         return fail("D's first frame", 0);
                     }
                     // 20 squares, apart from each other.
@@ -605,18 +605,18 @@ fn main(args: Args) -> i32 {
                         d.fill(x, y, 6, 6, YELLOW);
                         g.damage(&d, x, y, 6, 6);
                     }
-                    let _ = settle_frames(&mut g, d.id, &mut log);
+                    let _ = settle_frames(&mut g, d.id(), &mut log);
                     let (n, s) = status(&mut g);
                     let rects = field(&s[..n], "rects").unwrap_or(-1);
                     let small_full = field(&s[..n], "full").unwrap_or(-1);
                     // The whole window: more than half the screen – one full redraw.
                     g.damage(&d, 0, 0, 1200, 700);
-                    let _ = settle_frames(&mut g, d.id, &mut log);
+                    let _ = settle_frames(&mut g, d.id(), &mut log);
                     let (n, s) = status(&mut g);
                     println!(
                         "guitest damage: D {} {} rects {} small_full {} full {}",
-                        d.x,
-                        d.y,
+                        d.x(),
+                        d.y(),
                         rects,
                         small_full,
                         field(&s[..n], "full").unwrap_or(-1)

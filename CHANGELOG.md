@@ -2,6 +2,23 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.87.1 — 2026-12-05 (desogui 0.2.0: a window cannot be misused without `unsafe`; two SDK programs at once)
+
+- **desogui 0.2.0**: every field of a window is private – `id()`, `width()`, `height()`, `x()`, `y()` read them.
+  Before, `w.w` and `w.h` were public, and a program could change them and make `pixels()` reach past the buffer
+  without writing `unsafe` (found in the review of v0.87.0).
+- `Canvas<'a>`: `Canvas::in_memory(&mut buf, w, h)` borrows the buffer, so the compiler keeps the canvas from
+  outliving it (before, "the buffer must outlive the window" was only a comment); `Window` is `Canvas<'static>` – a
+  window of windowd, as before. `damage`, `set_title` and `close_window` refuse a canvas in memory
+  (`ERROR_INVALID_ARGUMENT`) instead of sending window 0 to windowd or unmapping the program's own buffer.
+- `clock`, `guitest`, `windowd` and the window template use the new calls.
+- `tests/sdk-test.sh`: a second program from the window template; two misuses that must not build – writing a
+  window's width (E0616) and a canvas in memory outliving its buffer (E0597). **SDK TEST 3/3**: the two programs run
+  together under `init testgui` (a shell script: `sdkwindow &`, `sdkwindow2 --once`, `kill gui`, `wait`) – the
+  order of their lines shows two windows on the desktop at once (15 → 18 checks).
+- ABI 1.0 / 1.1 and the protocol "gui 1.0": unchanged.
+- Docs: `docs/abi/SDK.md`, `docs/gui/README.md`, `docs/gui/PROTOCOL.md`, `tests/README.md`.
+
 ## v0.87.0 — 2026-12-05 (desogui: the window library in the SDK; a program with a window built outside the repository)
 
 - **`sdk/desogui`** – the window library, next to `libdeso` in the SDK: `Gui` (connect to `windowd`, `svc connect

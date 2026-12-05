@@ -43,6 +43,8 @@ window or each other's goods: each paints on its own sheet, and `windowd` only l
 - **A program** gets a window with `svc connect gui` (**desogui**, the SDK's window library – `sdk/desogui`, does it
   all; `deso-build.sh new DIR --window` starts a program with a window from `sdk/template/window.rs`): it makes a buffer of its own,
   draws into it, and tells `windowd` "this rectangle changed" (`damage`); `frame` comes back when it is on the screen.
+  A window's size and number are only read (`width()`, `height()`, `id()`) and a canvas in memory
+  (`Canvas::in_memory`) cannot outlive its buffer, so a program without `unsafe` cannot reach past a buffer.
   Drawing in desogui: `fill`, `pixel`, `line`, `rect`, `circle` (outline or filled), `text` and `text_scaled` (the
   DeSo Console font, 8 × 16, or every pixel a k × k square). They take any `i32`: everything is clipped to the window
   first and worked out in 64-bit (lines: 128-bit) integers, so a huge circle or a line far outside costs no more than

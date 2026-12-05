@@ -167,7 +167,7 @@ fn main(_args: Args) -> i32 {
             return 1;
         }
     };
-    println!("clock: window {} {} {} {} {} - Ctrl+Alt+F2 shows it", w.id, w.x, w.y, W, H);
+    println!("clock: window {} {} {} {} {} - Ctrl+Alt+F2 shows it", w.id(), w.x(), w.y(), W, H);
     // The next drawing is due at `due` (uptime ms); after a damage windowd reads the buffer, so
     // the next drawing waits for FRAME as well – the screen never shows half a clock.
     let mut due = 0u64;

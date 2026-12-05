@@ -2,11 +2,12 @@
 // copy of sdk/ alone – tests/sdk-test.sh) on a running system: QEMU hands the file over in the
 // fw_cfg file `opt/deso/sdkprog`; it must carry the note of this system's ABI, the shell copies it to
 // /disk/bin (a DeSoFS volume on the virtio disk) and runs it by name with two arguments, as a
-// user would after copying it from a stick (1/2).  Then compat10, built with the frozen SDK of
+// user would after copying it from a stick (1/3).  Then compat10, built with the frozen SDK of
 // ABI 1.0 (sdk/compat/abi-1.0, fw_cfg `opt/deso/compatprog`), runs from /disk/bin through the
-// real init with the network card – what a 1.0 program relies on still holds (2/3).  The window
-// template built with the SDK (desogui, fw_cfg `opt/deso/guiprog`) runs from /disk/bin through
-// `init testgui` (init starts windowd): a window, its first frame on the screen, exit 0 (3/3).
+// real init with the network card – what a 1.0 program relies on still holds (2/3).  Two programs
+// from the window template built with the SDK (desogui, fw_cfg `opt/deso/guiprog` and
+// `opt/deso/guiprog2`) run from /disk/bin under `init testgui` (init starts windowd): two
+// windows on the desktop at once, the second's first frame on the screen (3/3).
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -53,28 +54,49 @@ pub fn sdk(name: &str) {
     }
 }
 
-/// The window template built with the SDK (fw_cfg `opt/deso/guiprog`): from /disk/bin through
-/// `init testgui` with `--once` – connects to windowd, makes a window, ends after its first frame.
+/// Two window programs built with the SDK from the window template (fw_cfg `opt/deso/guiprog`
+/// and `opt/deso/guiprog2`), both on /disk/bin, run by name by the shell under `init testgui`:
+/// `sdkwindow` in the background (it stays until windowd ends), `sdkwindow2 --once` while it is
+/// there – two programs, two windows on the desktop at once; then `kill gui` ends windowd and
+/// `sdkwindow` notices it.  The order of their lines proves the two windows overlapped.
 fn window() -> Result<String, String> {
-    let prog = crate::selftest::fw_cfg_file(b"opt/deso/guiprog", 8 << 20).ok_or_else(|| String::from("no fw_cfg file opt/deso/guiprog (or over 8 MiB)"))?;
     let (maj, min) = (super::elf_loader::ABI_MAJOR, super::elf_loader::ABI_MINOR);
-    if abi_of(&prog) != Ok((maj, min)) {
-        return Err(alloc::format!("sdkwindow: not an ABI {}.{} program ({:?})", maj, min, abi_of(&prog)));
+    let mut sizes = [0usize; 2];
+    for (i, (key, name)) in [(&b"opt/deso/guiprog"[..], "sdkwindow"), (&b"opt/deso/guiprog2"[..], "sdkwindow2")].iter().enumerate() {
+        let prog = crate::selftest::fw_cfg_file(key, 8 << 20).ok_or_else(|| alloc::format!("no fw_cfg file {} (or over 8 MiB)", String::from_utf8_lossy(key)))?;
+        if abi_of(&prog) != Ok((maj, min)) {
+            return Err(alloc::format!("{}: not an ABI {}.{} program ({:?})", name, maj, min, abi_of(&prog)));
+        }
+        let path = alloc::format!("/disk/bin/{}", name);
+        crate::fs::write_file(&path, &prog).map_err(|e| alloc::format!("{}: {}", path, e))?;
+        sizes[i] = prog.len();
     }
-    crate::fs::write_file("/disk/bin/sdkwindow", &prog).map_err(|e| alloc::format!("/disk/bin/sdkwindow: {}", e))?;
-    let opts = SpawnOptions { stdin: Some(Vec::new()), capture: true, hw_root: true, sysctl: true, input: true, blk: true, settime: true, screen: true, ..SpawnOptions::default() };
-    let id = exec("/bin/init", &["init", "testgui", "/disk/bin/sdkwindow", "--once"], "/", &opts).map_err(|_| String::from("cannot start /bin/init"))?;
-    if !wait_for(60_000, || sched::task_info(id).is_none()) {
+    let script = "sdkwindow &\nsleep 1000\nsdkwindow2 --once\nkill gui\nwait\n";
+    let opts = SpawnOptions { stdin: Some(Vec::from(script.as_bytes())), capture: true, hw_root: true, sysctl: true, input: true, blk: true, settime: true, screen: true, ..SpawnOptions::default() };
+    let id = exec("/bin/init", &["init", "testgui", "/bin/sh"], "/", &opts).map_err(|_| String::from("cannot start /bin/init"))?;
+    if !wait_for(90_000, || sched::task_info(id).is_none()) {
         let _ = sched::request_exit(id);
-        return Err(String::from("init testgui /disk/bin/sdkwindow did not finish"));
+        return Err(String::from("init testgui /bin/sh (two window programs) did not finish"));
     }
     let kind = exit_info(id).map(|e| e.kind);
     let out = String::from_utf8_lossy(&captured_output(id).unwrap_or_default()).into_owned();
-    let made = out.lines().find(|l| l.contains(": window ") && l.contains("(desogui ")).unwrap_or("").trim();
-    if kind != Some(ExitKind::Exit(0)) || made.is_empty() || !out.contains("frame on the screen - done") {
-        return Err(alloc::format!("sdkwindow via init testgui: {:?} {:?}", kind, out.trim()));
+    let at = |t: &str| out.find(t);
+    let first = at("sdkwindow: window ");
+    let second = at("sdkwindow2: window ");
+    let done = at("sdkwindow2: frame on the screen - done");
+    let ended = at("sdkwindow: the window service ended");
+    let ordered = matches!((first, second, done, ended), (Some(a), Some(b), Some(c), Some(d)) if a < b && b < c && c < d);
+    let made = |p: Option<usize>| p.and_then(|i| out[i..].lines().next()).unwrap_or("").trim();
+    if kind != Some(ExitKind::Exit(0)) || !ordered || !out.contains("(desogui ") {
+        return Err(alloc::format!("two window programs via init testgui: {:?} {:?}", kind, out.trim()));
     }
-    Ok(alloc::format!("the window template ({} B, desogui) from /disk/bin through init testgui: {:?}, its first frame on the screen, exit 0", prog.len(), made))
+    Ok(alloc::format!(
+        "two programs from the window template ({} B and {} B, desogui) from /disk/bin, at once: {:?} and {:?} (its first frame on the screen, exit 0), then the first noticed windowd end",
+        sizes[0],
+        sizes[1],
+        made(first),
+        made(second)
+    ))
 }
 
 /// Test 6: compat10, built with the frozen SDK of ABI 1.0 (sdk/compat/abi-1.0) – fw_cfg file

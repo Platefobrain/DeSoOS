@@ -306,6 +306,33 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.87.1 — 2026-12-05
+
+**Status: desogui 0.2.0 – a window cannot be misused without `unsafe`; two SDK programs at once in SDK TEST. Stable
+on QEMU (TCG and KVM).**
+
+### What is new (details: `CHANGELOG.md`)
+
+- A window's fields are private (`id()`, `width()`, `height()`, `x()`, `y()`): `pixels()` can no longer be made to
+  reach past the buffer by safe code (from the review of v0.87.0).
+- `Canvas::in_memory` borrows its buffer (`Canvas<'a>`; `Window` = `Canvas<'static>`); `damage`, `set_title` and
+  `close_window` refuse a canvas in memory.
+- `tests/sdk-test.sh`: two misuses must not build; SDK TEST 3/3 runs two programs from the window template at once.
+
+### Tests (build machine, 2026-12-05)
+
+- `tests/test.sh` (TCG, 4 CPUs): **PASS**, 564 s (restart 25 s, USB restart 6 s, one stick 9 s, soak 131 s), 48/48
+  suites, ABI host 5/5, IVRS host 9/9, pkg host 6/6, 385 tests, soak leaks 0, errors 0.
+- `ACCEL=kvm tests/test.sh`: **PASS**, 464 s (restart 13 s, USB restart 5 s, one stick 8 s, soak 126 s), the same
+  counts, soak leaks 0, errors 0.
+- `tests/sdk-test.sh`: **PASS**, 18/18 – both misuses refused (E0616, E0597); SDK TEST 3/3: "sdkwindow: window 1"
+  and "sdkwindow2: window 2" (desogui 0.2.0) at once, the second's first frame, then the first noticed windowd end.
+- Program sizes unchanged (`clock` 41488 B, `guitest` 57952 B, `windowd` 52584 B, the window template 37384 B).
+- Not run again for this release: `tests/gui-mutants.sh` (8/8 for v0.87.0; windowd unchanged), the package,
+  repository-build and IOMMU suites.
+
+---
+
 ## v0.87.0 — 2026-12-05
 
 **Status: the window library moves into the SDK as `desogui`; a program with a window can be built outside the

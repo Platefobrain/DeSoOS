@@ -16,6 +16,11 @@
 // sdk/template/window.rs is a whole program (deso-build.sh new DIR --window).
 //
 //   Gui, Window, Events (window.rs)   the connection, a window and its drawing, the event queue
+//   Canvas (window.rs)                what Window is made of; Canvas::in_memory draws into a
+//                                     buffer of the program's own (borrowed – it cannot outlive it)
+//
+// Nothing about a window can be written from outside (width(), height(), id() only read), so a
+// program without `unsafe` cannot make the drawing reach past a buffer.
 //   Event, proto (proto.rs)           the protocol "gui 1.0" – windowd uses the same numbers
 //   font (font.rs)                    DeSo Console, 8 x 16 – the kernel's console uses the same file
 //
@@ -31,7 +36,7 @@ pub mod proto;
 mod window;
 
 pub use proto::Event;
-pub use window::{Events, Gui, Window, ANSWER_MS};
+pub use window::{Canvas, Events, Gui, Window, ANSWER_MS};
 
 /// This library's version.
-pub const VERSION: &str = "0.1.0";
+pub const VERSION: &str = "0.2.0";

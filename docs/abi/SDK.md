@@ -82,6 +82,11 @@ w.fill(0, 0, 320, 160, 0x00_20_30_40);          // also pixel, line, rect, circl
 g.damage(&w, 0, 0, 320, 160);                   // "this part changed" – Event::Frame when it is shown
 ```
 
+A window's size and number are read with `w.width()`, `w.height()`, `w.id()` – nothing about a window can be
+written from outside, so the safe code of a program can never make `w.pixels()` reach past its buffer.
+`Canvas::in_memory(&mut buf, w, h)` draws into a buffer of the program's own (`Window` is a `Canvas` of windowd); the
+compiler keeps such a canvas from outliving the buffer. `tests/sdk-test.sh` checks that both misuses do not build.
+
 desogui is 0.x: between DeSo OS versions it may still change (a program is then rebuilt with the new SDK); the
 protocol underneath has its own version, "gui 1.0", checked when connecting ([PROTOCOL.md](../gui/PROTOCOL.md)). The
 system's own GUI programs (`clock`, `windowd`) use the same library.
@@ -129,8 +134,11 @@ through the shell, runs it by name with two arguments and finds it in `help`. Th
 interpreter, and builds `sdk/compat/abi-1.0/programs/compat10.rs` with **the SDK of ABI 1.0 frozen in
 `sdk/compat/abi-1.0`** (its own `deso-build.sh` and `libdeso`, never edited – `sdk/compat/abi-1.0.lock`); SDK TEST 2/3
 runs it from `/disk/bin` through the real init with a network card: what a program built with the 1.0 SDK relies on
-must keep working on every later system. The window template too: `new --window`, built with the SDK alone, run in
-QEMU through `init testgui` – a window, its first frame, exit 0 (SDK TEST 3/3) (`logs/test-sdk.log`, 15 checks).
+must keep working on every later system. The window template too: `new --window` twice (`sdkwindow`,
+`sdkwindow2`), built with the SDK alone, run together in QEMU under `init testgui` – the first stays in the
+background while the second makes its window and gets its first frame, then `kill gui` and the first notices: two
+programs, two windows at once (SDK TEST 3/3); and two misuses of desogui must not build – writing a window's width,
+a canvas in memory outliving its buffer (`logs/test-sdk.log`, 18 checks).
 
 ## Compared with other systems
 

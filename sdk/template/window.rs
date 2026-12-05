@@ -62,7 +62,7 @@ fn main(args: deso::Args) -> i32 {
     let mut clicks = 0;
     draw(&mut w, clicks);
     g.damage(&w, 0, 0, W, H);
-    println!("{}: window {} {}x{} (desogui {}) - Ctrl+Alt+F2 shows it", name, w.id, W, H, desogui::VERSION);
+    println!("{}: window {} {}x{} (desogui {}) - Ctrl+Alt+F2 shows it", name, w.id(), W, H, desogui::VERSION);
     loop {
         match g.next(1000) {
             Ok(Some(Event::Frame { .. })) if once => {
