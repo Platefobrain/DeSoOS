@@ -89,6 +89,12 @@ Every build option, the QEMU settings, the test scripts, real hardware step by s
 - A `README.md` in the main code folders (`kernel/`, `user/`, `common/desocrypto/`, `common/desotls/`, `tests/`).
 - The wiki: [decodesoft.pl/wiki](https://decodesoft.pl/wiki/).
 
+## What it looks like
+
+The desktop with `clock` in QEMU (1280 × 800) – Ctrl+Alt+F2 shows it, Ctrl+Alt+F1 the console:
+
+![The DeSo OS desktop with the clock window](docs/images/desktop.png)
+
 ## License
 
 DeSo OS is licensed under the GNU General Public License v3 or later (`GPL-3.0-or-later`); full text in `LICENSE`.

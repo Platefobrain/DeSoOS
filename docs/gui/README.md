@@ -59,6 +59,12 @@ Ctrl+Alt+F1      back to the console
 three hands, the time and the date (UTC – the system keeps no time zone; without a plausible clock it shows the uptime
 and "time not set") and the uptime, drawn again every second. The cross, Escape or `q` closes it.
 
+![The desktop with the clock window (QEMU, 1280 × 800)](../images/desktop.png)
+
+In QEMU's window the host usually takes Ctrl+Alt+F1 / F2 for itself: send them from QEMU's monitor instead (View →
+compatmonitor0, `sendkey ctrl-alt-f2`, back with View → VGA); `screendump /home/USER/deso.ppm` there saves what DeSo
+shows.
+
 ## Input
 
 - Keys go **only to the focused window**. A click focuses the window under the cursor and brings it to the top.
