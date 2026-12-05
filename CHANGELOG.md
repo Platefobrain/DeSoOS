@@ -2,6 +2,20 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.86.1 — 2026-12-05 (gui.rs: a clipped line lights exactly the pixels of the whole line; the TLB TEST hang looked into)
+
+- `gui.rs` `line()`: the pixel at each step along the longer axis is worked out directly (the midpoint rule in 128-bit
+  integers) and only the steps inside the window are visited – a clipped line now lights exactly the pixels the whole
+  line would (the earlier clipping to the window and rounding of the clipped ends could miss a line passing within half
+  a pixel of the edge, or move it by a pixel there); still any `i32`, no floating point any more.
+- `gui.rs` `pixels()`: w · h in `usize` (no 32-bit overflow whatever the sides).
+- `guitest`'s drawing check (GUI TEST 7): 91 lines between 14 points around and inside a 64 × 48 window – every edge,
+  every corner, steep, flat, diagonal – drawn clipped and drawn whole in a bigger window: the same pixels.
+- The one TLB TEST hang of v0.86.0 (KVM): not seen again in `LOOP=tlb:400` (400/400, 207–252 ms a round) nor in
+  `LOOP=lock:200` (200/200, LOCK TEST 6 stops the PIT clock on purpose – it is the suite before TLB TEST); CPU 1 did
+  not answer even the NMI – most likely the host held its virtual CPU, as with the earlier one-off USB / NTP failures
+  under load; not proven, kept as an observation.
+
 ## v0.86.0 — 2026-12-05 (the first GUI: the kernel's screen and input, ABI 1.1; the window service)
 
 - **The window service `windowd`** (`user/bin/windowd.rs`, manifest `gui.svc`: `grant screen`, `tests gui`, `files

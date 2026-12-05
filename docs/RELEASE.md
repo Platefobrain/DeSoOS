@@ -306,6 +306,40 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.86.1 — 2026-12-05
+
+**Status: a small fix release of the GUI library, and the v0.86.0 TLB TEST hang looked into. Stable on QEMU (TCG and
+KVM).**
+
+### What is new (details: `CHANGELOG.md`)
+
+- `gui.rs` `line()` works out the pixel of each step directly (the midpoint rule, 128-bit integers) and visits only
+  the steps inside the window: a clipped line lights exactly the pixels of the whole line (before, a line passing
+  within half a pixel of an edge could be missed there, or moved by a pixel); `pixels()` multiplies in `usize`.
+- GUI TEST 7: 91 lines around and through a 64 × 48 window, drawn clipped and whole – the same pixels.
+
+### The TLB TEST hang of v0.86.0
+
+- `LOOP=tlb:400 ACCEL=kvm tests/test.sh`: 400/400 rounds, 207–252 ms each, no watchdog report.
+- `LOOP=lock:200 ACCEL=kvm tests/test.sh` (LOCK TEST runs right before TLB TEST; its part 6 stops the PIT clock on
+  purpose): 200/200 rounds, every round after it fine.
+- Not seen again. CPU 1 did not answer even the NMI, which a running CPU – even one stuck with interrupts off – always
+  answers: most likely the host held the virtual CPU (as with the earlier one-off USB and NTP failures under load).
+  Not proven; if it comes back, the watchdog's report is compared with this one.
+
+### Tests (build machine, 2026-12-05)
+
+- `tests/test.sh` (TCG, 4 CPUs): **PASS**, 562 s (restart 25 s, USB restart 6 s, one stick 9 s, soak 131 s), 48/48
+  suites, ABI host 5/5, IVRS host 9/9, pkg host 6/6, 385 tests, soak leaks 0, errors 0.
+- `ACCEL=kvm tests/test.sh`: **PASS**, 461 s (restart 11 s, USB restart 5 s, one stick 8 s, soak 126 s), the same
+  counts, soak leaks 0, errors 0.
+- With no floating point in `line()` any more, the soft-float code left the GUI programs: `clock` 63376 → 37392 B,
+  `guitest` 87960 → 62048 B.
+- Not run again for this release: `tests/gui-mutants.sh` (8/8 for v0.86.0; `line()` is not one of its rules), the
+  SDK, package and IOMMU suites.
+
+---
+
 ## v0.86.0 — 2026-12-05
 
 **Status: the first GUI – the kernel's screen and input (ABI 1.1), the window service `windowd` in user space, the

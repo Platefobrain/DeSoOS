@@ -64,7 +64,7 @@ window service (`docs/gui/`): `windowd` with `/bin/guitest` through `init testgu
 windows and their overlap, a click (focus, raise), dragging by the title bar, two buttons at once (all to the window of
 the first press), a key only to the focused window, a program killed while drawing, bad messages (the reserved byte,
 16 close the connection) and the library's own checks (absurd sizes, its full event queue, its drawing with any
-numbers on a window in memory), `windowd` killed (the
+numbers on a window in memory, 91 clipped lines against the same lines drawn whole), `windowd` killed (the
 console back, a clean new `windowd`), the cursor at the edges, damage rectangles, 200 key events while the program
 does not read (RELEASED once there is room), `/bin/clock` (its window on the screen, a click on its cross ends it with
 exit 0).  STARTUP TEST checks

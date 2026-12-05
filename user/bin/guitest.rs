@@ -413,6 +413,50 @@ fn draw_check() -> Result<(), &'static str> {
     if uptime_ms() - start > 2000 {
         return Err("the extreme cases took more than 2 s");
     }
+    clipped_lines_check()
+}
+
+/// A reference window big enough that none of the lines below needs clipping, with the small
+/// window at (REF_M, REF_M) inside it.
+const REF_M: usize = 64;
+const REF_W: usize = 64 + 2 * REF_M;
+const REF_H: usize = 48 + 2 * REF_M;
+static mut REF_PX: [u32; REF_W * REF_H] = [0; REF_W * REF_H];
+static mut SMALL_PX: [u32; 64 * 48] = [0; 64 * 48];
+
+/// Lines between points around (and a few inside) a 64 × 48 window – every edge, every corner,
+/// steep, flat and diagonal: drawn clipped in the small window and unclipped in the reference;
+/// within the small window the two must be exactly the same pixels.
+fn clipped_lines_check() -> Result<(), &'static str> {
+    const W: usize = 64;
+    const H: usize = 48;
+    const P: [(i32, i32); 14] = [
+        (-50, -40), (30, -45), (110, -30), (120, 20), (115, 90), (32, 95), (-55, 80), (-60, 24),
+        (10, -10), (70, 60), (-5, 47), (64, 0), (63, 47), (20, 20),
+    ];
+    let small_s = unsafe { &mut *core::ptr::addr_of_mut!(SMALL_PX) };
+    let ref_s = unsafe { &mut *core::ptr::addr_of_mut!(REF_PX) };
+    let mut small = Window::in_memory(small_s, W as u32, H as u32);
+    let mut big = Window::in_memory(ref_s, REF_W as u32, REF_H as u32);
+    let m = REF_M as i32;
+    for i in 0..P.len() {
+        for j in i + 1..P.len() {
+            let ((x0, y0), (x1, y1)) = (P[i], P[j]);
+            small.fill(0, 0, W as i32, H as i32, 0);
+            big.fill(0, 0, REF_W as i32, REF_H as i32, 0);
+            small.line(x0, y0, x1, y1, 1);
+            big.line(x0 + m, y0 + m, x1 + m, y1 + m, 1);
+            let s = small.pixels();
+            let r = big.pixels();
+            for y in 0..H {
+                for x in 0..W {
+                    if (s[y * W + x] != 0) != (r[(y + REF_M) * REF_W + x + REF_M] != 0) {
+                        return Err("a clipped line differs from the same line drawn whole");
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
 

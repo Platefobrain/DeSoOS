@@ -138,7 +138,8 @@ impl Window {
     }
 
     pub fn pixels(&mut self) -> &mut [u32] {
-        unsafe { core::slice::from_raw_parts_mut(self.addr as *mut u32, (self.w * self.h) as usize) }
+        // w · h in usize: no 32-bit overflow whatever the sides (in_memory checked the buffer).
+        unsafe { core::slice::from_raw_parts_mut(self.addr as *mut u32, self.w as usize * self.h as usize) }
     }
 
     // Every drawing function takes any i32 (i32::MIN … i32::MAX): the arithmetic is done in i64,
@@ -173,60 +174,33 @@ impl Window {
         }
     }
 
-    /// A line (Bresenham), first clipped to the window (Liang–Barsky).
+    /// A line from (x0, y0) to (x1, y1), both ends included.  The pixel at each step along the
+    /// longer axis is worked out directly (the midpoint rule, in 128-bit integers), so only the
+    /// steps inside the window are visited: a line far outside or from i32::MIN to i32::MAX
+    /// costs no more than one across the window, and a clipped line lights exactly the pixels
+    /// the whole line would.
     pub fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, c: u32) {
-        let (wmax, hmax) = (self.w as f64 - 1.0, self.h as f64 - 1.0);
-        let (fx0, fy0) = (x0 as f64, y0 as f64);
-        let (dx, dy) = (x1 as f64 - fx0, y1 as f64 - fy0);
-        let (mut t0, mut t1) = (0.0f64, 1.0f64);
-        for (p, q) in [(-dx, fx0), (dx, wmax - fx0), (-dy, fy0), (dy, hmax - fy0)] {
-            if p == 0.0 {
-                if q < 0.0 {
-                    return; // parallel to this edge and outside it
-                }
-                continue;
+        let (x0, y0, x1, y1) = (x0 as i64, y0 as i64, x1 as i64, y1 as i64);
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let (w, h) = (self.w as i64, self.h as i64);
+        // Along the longer axis: a = the major coordinate, b = the minor one.
+        let x_major = dx.abs() >= dy.abs();
+        let (a0, b0, da, db, alen) = if x_major { (x0, y0, dx, dy, w) } else { (y0, x0, dy, dx, h) };
+        let n = da.abs();
+        let (sa, sb) = (if da < 0 { -1 } else { 1 }, if db < 0 { -1 } else { 1 });
+        // The steps k (0 ..= n) whose major coordinate a0 + sa·k lies in 0 .. alen.
+        let (k_lo, k_hi) = if sa > 0 { (-a0, alen - 1 - a0) } else { (a0 - (alen - 1), a0) };
+        let (k_lo, k_hi) = (k_lo.max(0), k_hi.min(n));
+        let mut k = k_lo;
+        while k <= k_hi {
+            let a = a0 + sa * k;
+            let off = if n == 0 { 0 } else { ((2 * k as i128 * db.abs() as i128 + n as i128) / (2 * n as i128)) as i64 };
+            let b = b0 + sb * off;
+            let (x, y) = if x_major { (a, b) } else { (b, a) };
+            if x >= 0 && y >= 0 && x < w && y < h {
+                self.pixel(x as i32, y as i32, c);
             }
-            let r = q / p;
-            if p < 0.0 {
-                if r > t1 {
-                    return;
-                }
-                if r > t0 {
-                    t0 = r;
-                }
-            } else {
-                if r < t0 {
-                    return;
-                }
-                if r < t1 {
-                    t1 = r;
-                }
-            }
-        }
-        // The clipped ends, rounded and kept inside (floating point may be off by a hair).
-        let round = |v: f64, max: f64| -> i32 {
-            let v = (v + 0.5).clamp(0.0, max + 0.49);
-            v as i32
-        };
-        let (mut x, mut y) = (round(fx0 + t0 * dx, wmax), round(fy0 + t0 * dy, hmax));
-        let (ex, ey) = (round(fx0 + t1 * dx, wmax), round(fy0 + t1 * dy, hmax));
-        let (ddx, ddy) = ((ex - x).abs(), -(ey - y).abs());
-        let (sx, sy) = (if x < ex { 1 } else { -1 }, if y < ey { 1 } else { -1 });
-        let mut err = ddx + ddy;
-        loop {
-            self.pixel(x, y, c);
-            if x == ex && y == ey {
-                break;
-            }
-            let e2 = 2 * err;
-            if e2 >= ddy {
-                err += ddy;
-                x += sx;
-            }
-            if e2 <= ddx {
-                err += ddx;
-                y += sy;
-            }
+            k += 1;
         }
     }
 
