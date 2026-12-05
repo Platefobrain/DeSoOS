@@ -17,7 +17,8 @@
 //   7. bad messages (wrong buffer size, 31 px, the reserved byte not 0, wider than the screen, a
 //      damage past 2^15, another connection's window, the 9th window, a handle with CLOSE, 16
 //      bad ones) – refused, the connection closed, windowd alive; the library refuses absurd
-//      sizes itself and its full event queue keeps keys (RELEASED for a dropped one)
+//      sizes itself, its full event queue keeps keys (RELEASED for a dropped one) and its
+//      drawing is exact, clipped and quick with any numbers (i32::MIN / i32::MAX)
 //   8. windowd killed: the console back by itself, guitest's connection closed, init starts a
 //      new windowd – no windows, the cursor in the middle, no focus
 //   9. huge movements (±5000): the cursor stays on the screen (a corner each time)
@@ -248,7 +249,8 @@ pub fn self_test() {
     let line = String::from(output(id).lines().find(|l| l.starts_with("guitest bad:")).unwrap_or(""));
     check!(line.trim() == "guitest bad: 11 refusals, closed", "bad messages: {:?}", output(id));
     check!(output(id).contains("guitest queue: ok"), "the library's event queue: {:?}", output(id));
-    serial_println!("[GUI TEST] 7/12 {}: wrong buffer size, 31 px, byte 1 not 0, absurd sizes in the library, wider than the screen, another connection's window, the 9th window, a handle with CLOSE; a damage past 2^15 harmless; 16 bad - the connection closed, windowd alive; the library's full queue keeps keys PASS", line.trim());
+    check!(output(id).contains("guitest draw: ok"), "the library's drawing: {:?}", output(id));
+    serial_println!("[GUI TEST] 7/12 {}: wrong buffer size, 31 px, byte 1 not 0, absurd sizes in the library, wider than the screen, another connection's window, the 9th window, a handle with CLOSE; a damage past 2^15 harmless; 16 bad - the connection closed, windowd alive; the library's full queue keeps keys; its drawing exact and safe with any numbers PASS", line.trim());
 
     // 8. windowd killed.
     let wd = sched::tasks().into_iter().find(|t| t.name == "windowd" && t.user);

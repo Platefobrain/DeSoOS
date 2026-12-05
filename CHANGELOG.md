@@ -2,7 +2,7 @@
 
 Format: newest on top. Dates in Central European time.
 
-## v0.86.0 — in progress (the first GUI: the kernel's screen and input, ABI 1.1; the window service)
+## v0.86.0 — 2026-12-05 (the first GUI: the kernel's screen and input, ABI 1.1; the window service)
 
 - **The window service `windowd`** (`user/bin/windowd.rs`, manifest `gui.svc`: `grant screen`, `tests gui`, `files
   none`): the desktop in Ring 3 – a background, windows with a frame, a title bar and a close cross, a software cursor;
@@ -19,11 +19,19 @@ Format: newest on top. Dates in Central European time.
   SCREEN copy).
 - **`/bin/clock`** – the first GUI program: a round face with three hands, the time and the date (UTC; the uptime and
   "time not set" without a plausible clock), the uptime; drawn every second; the cross, Escape or `q` closes it.
-  `gui.rs` draws `rect`, `circle` (outline / filled) and `text_scaled` too.
+  `gui.rs` draws `rect`, `circle` (outline / filled) and `text_scaled` too. Every drawing function takes any `i32`:
+  64-bit arithmetic, clipped to the window first (a line by Liang–Barsky, a circle row by row and column by column
+  only where the window is), so `i32::MIN` / `i32::MAX` neither overflow nor take long; `Window::in_memory` and
+  `guitest`'s drawing check (radius 0, a corner, the extremes) – GUI TEST 7.
 - **GUI TEST** (12 parts, `/bin/guitest` through `init testgui`, checked on the real framebuffer): two windows, a click,
   dragging, two buttons at once, a key only to the focused window, a program killed while drawing, bad messages and the
   library's checks, `windowd` killed and restarted clean, the cursor at the edges, damage rectangles, keys dropped
   while a program does not read, `/bin/clock` drawn and closed by its cross; `[RESULT-GUI]`.
+- **`tests/gui-mutants.sh`** (`DESO_GUI_MUTANT`, build.sh – the kernel and windowd get `--cfg gui_mutant`): eight
+  rules switched off one at a time, each full run must fail with its line – `presentshown` (SCREEN TEST 2 sees the
+  pixels), `nosizecheck` (SCREEN TEST 2), `noconsole` (SCREEN TEST 4), `keysall` (GUI TEST's events), `noclamp` (GUI
+  TEST 9), `rwmap` (the kernel refuses the writable mapping – no windows), `nograb` (GUI TEST 4), `nolost` (GUI TEST
+  11).
 - netd prints its first line ("net0: …, link up/down") in one write – another service starting at the same moment
   (seen with windowd on real hardware) no longer lands in the middle of it.
 - **Documentation: `docs/gui/`** – `README.md` (who does what, input, what happens when something goes wrong, compared

@@ -95,7 +95,8 @@ impl Drop for ScreenEnd {
     /// May run in any context (process exit, perhaps under the scheduler's locks): atomics
     /// only – the switch task sees the wish within SWITCH_POLL_MS.
     fn drop(&mut self) {
-        if OWNER.compare_exchange(self.id, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        // The mutant `noconsole` (tests/gui-mutants.sh): the console does not come back.
+        if OWNER.compare_exchange(self.id, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() && !cfg!(gui_mutant = "noconsole") {
             WISH.store(CONSOLE + 1, Ordering::SeqCst);
         }
     }
@@ -264,7 +265,8 @@ pub fn present(end: &ScreenEnd, buf: &alloc::sync::Arc<crate::user::shm::ShmObj>
     }
     let (sw, sh) = (width as u64, height as u64);
     let need = sw.checked_mul(sh).and_then(|p| p.checked_mul(4)).ok_or(ERROR_INVALID_ARGUMENT)?;
-    if buf.len() < need {
+    // The mutant `nosizecheck` (tests/gui-mutants.sh): a buffer smaller than the screen accepted.
+    if buf.len() < need && !cfg!(gui_mutant = "nosizecheck") {
         return Err(ERROR_INVALID_ARGUMENT);
     }
     claim(end)?;
@@ -276,9 +278,14 @@ pub fn present(end: &ScreenEnd, buf: &alloc::sync::Arc<crate::user::shm::ShmObj>
     }
     PRESENTS.fetch_add(1, Ordering::Relaxed);
     let _g = LOCK.lock();
-    if MODE.load(Ordering::SeqCst) != GUI {
+    let hidden = MODE.load(Ordering::SeqCst) != GUI;
+    if hidden {
         HIDDEN_PRESENTS.fetch_add(1, Ordering::Relaxed);
-        return Ok(PRESENT_HIDDEN);
+        // The mutant `presentshown` (tests/gui-mutants.sh): copied anyway (and still answered
+        // "hidden") – only the pixels on the screen can tell.
+        if !cfg!(gui_mutant = "presentshown") {
+            return Ok(PRESENT_HIDDEN);
+        }
     }
     let start = crate::arch::x86_64::clock::stamp();
     let frames = buf.frames();
@@ -312,7 +319,7 @@ pub fn present(end: &ScreenEnd, buf: &alloc::sync::Arc<crate::user::shm::ShmObj>
     if x == 0 && y == 0 && x1 == sw && y1 == sh {
         FULL_COPY_US.store(us, Ordering::Relaxed);
     }
-    Ok(0)
+    Ok(if hidden { PRESENT_HIDDEN } else { 0 })
 }
 
 /// A panic: the other processors are stopped already (smp::halt_others); the console comes

@@ -577,7 +577,10 @@ impl Desk {
             return fail(self, proto::E_NO_SPACE);
         }
         // Read-only: windowd never writes into a program's buffer.
-        let Ok(addr) = shm_map(hb, PROT_READ) else { return fail(self, proto::E_INVALID_HANDLE) };
+        // The mutant `rwmap` (tests/gui-mutants.sh): asks to map it writable – the handle the
+        // program sent has no MAP_WRITE, so the kernel refuses.
+        let prot = if cfg!(gui_mutant = "rwmap") { PROT_READ | PROT_WRITE } else { PROT_READ };
+        let Ok(addr) = shm_map(hb, prot) else { return fail(self, proto::E_INVALID_HANDLE) };
         close(hb);
         let Some(k) = (0..proto::WINDOWS_TOTAL).find(|&k| !self.wins[k].used) else {
             let _ = munmap(addr, bytes);
@@ -696,7 +699,8 @@ impl Desk {
     fn to_window(&mut self, k: usize, m: &[u8]) {
         let ci = self.wins[k].client;
         let ch = self.clients[ci].ch;
-        if !send(ch, m, self) && (m[0] == proto::KEY || m[0] == proto::BUTTON) {
+        // The mutant `nolost` (tests/gui-mutants.sh): a dropped key or button is forgotten.
+        if !send(ch, m, self) && (m[0] == proto::KEY || m[0] == proto::BUTTON) && !cfg!(gui_mutant = "nolost") {
             self.clients[ci].lost = true;
         }
     }
@@ -724,7 +728,12 @@ impl Desk {
             }
             GUI_SYNC => self.released(),
             GUI_KEY => {
-                if let Some(k) = self.focus {
+                // Only the focused window.  The mutant `keysall` (tests/gui-mutants.sh): every window.
+                let all = cfg!(gui_mutant = "keysall");
+                for k in 0..proto::WINDOWS_TOTAL {
+                    if !(if all { self.wins[k].used } else { Some(k) == self.focus }) {
+                        continue;
+                    }
                     let mut m = [0u8; 12];
                     m[0] = proto::KEY;
                     m[1] = (e.pressed() as u8) | if e.flags as u64 & GUI_REPEAT != 0 { 2 } else { 0 };
@@ -754,8 +763,8 @@ impl Desk {
         // A single movement past 2048 px in an axis is cut (a bad report, or a very fast mouse).
         let (dx, dy) = (dx.clamp(-2048, 2048), dy.clamp(-2048, 2048));
         let old = self.cursor;
-        let nx = (old.0 + dx).clamp(0, self.w - 1);
-        let ny = (old.1 + dy).clamp(0, self.h - 1);
+        // The mutant `noclamp` (tests/gui-mutants.sh): the cursor may leave the screen.
+        let (nx, ny) = if cfg!(gui_mutant = "noclamp") { (old.0 + dx, old.1 + dy) } else { ((old.0 + dx).clamp(0, self.w - 1), (old.1 + dy).clamp(0, self.h - 1)) };
         if (nx, ny) == old {
             return;
         }
@@ -802,7 +811,8 @@ impl Desk {
             }
             return;
         }
-        if let Some(k) = self.captured {
+        // The mutant `nograb` (tests/gui-mutants.sh): a second press goes where the cursor is.
+        if let Some(k) = self.captured.filter(|_| !(pressed && cfg!(gui_mutant = "nograb"))) {
             // A button is held in window k: everything goes there until all are up.
             self.send_button(k, b, pressed);
             if held == 0 {

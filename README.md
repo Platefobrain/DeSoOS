@@ -1,6 +1,7 @@
-# DeSo OS <img src="https://img.shields.io/badge/version-0.85.1-1f6feb?style=for-the-badge" alt="Version 0.85.1">
+# DeSo OS <img src="https://img.shields.io/badge/version-0.86.0-1f6feb?style=for-the-badge" alt="Version 0.86.0">
 <p>
-  Written from scratch in Rust: its own boot loader, kernel, file system, TCP/IP, TLS 1.3 and authenticated time
+  Written from scratch in Rust: its own boot loader, kernel, file system, TCP/IP, TLS 1.3, authenticated time and a
+  graphical desktop
 </p>
 
 <p>
@@ -14,6 +15,7 @@
   <img src="https://img.shields.io/badge/TLS-1.3-d4a72c" alt="TLS 1.3">
   <img src="https://img.shields.io/badge/time-NTS-d4a72c" alt="NTS">
   <img src="https://img.shields.io/badge/USB-xHCI-6e7781" alt="USB xHCI">
+  <img src="https://img.shields.io/badge/GUI-windowd-2ea043" alt="GUI: windowd">
 </p>
 
 <p align="center">
@@ -44,7 +46,8 @@ More documentation:
   current limitations per release), `docs/desofs/` (the DeSoFS file system and its on-disk format),
   `docs/desocrypto/` (the cryptographic library: algorithms, rules, tests), `docs/desotls/` (the TLS library:
   the TLS 1.3 connection, how certificate chains are checked, the CA store, the clock), `docs/iommu/` (DMA isolation
-  of service devices: what is protected, the modes, the design and its guarantees) and `docs/abi/` (the ABI –
+  of service devices: what is protected, the modes, the design and its guarantees), `docs/gui/` (the graphical desktop:
+  who does what, the protocol "gui 1.0" byte by byte) and `docs/abi/` (the ABI –
   what a program may rely on: every system call and constant, the rules for changing them, the tests).
 - A `README.md` in the main code folders (`kernel/`, `kernel/fs/desofs/`, `user/`, `common/desocrypto/`,
   `common/desotls/`, `tests/`)
@@ -117,10 +120,16 @@ More documentation:
   old ones and switches with one new generation file – a crash or power loss leaves the old or the new set whole;
   the shell runs package programs by name (`docs/pkg/README.md`).
 - Framebuffer console with scrollback, PS/2 and USB keyboards, mouse wheel scrolling.
+- A graphical desktop (`docs/gui/`): Ctrl+Alt+F2 shows it, Ctrl+Alt+F1 the console, at any time – the kernel does
+  the switch, so a hung desktop never takes the console away. The kernel owns the screen and gives the right to draw to
+  one service only (a SCREEN handle, ABI 1.1); the window service `windowd` runs in user space: windows with a title
+  bar and a close cross, focus, dragging, a software cursor, only the changed rectangles sent to the screen. Programs
+  draw into their own memory and speak "gui 1.0" (`user/lib/gui.rs`); `windowd` reads their buffers read-only. If it
+  dies, the console comes back by itself and init starts a clean one. First program: `clock`.
 - User-space shell (`sh`) with history, Tab completion, redirection and job control, lines up to 4096 characters
   (a line wider than the screen scrolls sideways and is shown whole after Enter); a kernel
   emergency shell as a fallback.
-- Built-in self-tests (46 suites, a restart phase, a USB restart phase, two starts from a `make-usb.sh --with-disk` image and a short soak, plus the ABI, IVRS and package host tests before the build – 367 tests; desopkg against a test repository with crashes, power losses and mutants in `tests/pkg-test.sh`; the service-reliability rules switched off one at a time in `tests/reliability-mutants.sh`; the IOMMU modes in `tests/iommu-modes.sh` and its rules switched off in `tests/iommu-mutants.sh`), stress tests and a long soak test
+- Built-in self-tests (48 suites, a restart phase, a USB restart phase, two starts from a `make-usb.sh --with-disk` image and a short soak, plus the ABI, IVRS and package host tests before the build – 385 tests; desopkg against a test repository with crashes, power losses and mutants in `tests/pkg-test.sh`; the service-reliability rules switched off one at a time in `tests/reliability-mutants.sh`; the IOMMU modes in `tests/iommu-modes.sh` and its rules switched off in `tests/iommu-mutants.sh`; the GUI's rules switched off in `tests/gui-mutants.sh`), stress tests and a long soak test
   (`tests/soak.sh` – everything at once for hours with leak and file system checkpoints), runnable automatically in
   QEMU or on real hardware.
 
@@ -408,6 +417,9 @@ The user-space shell (`user/bin/sh.rs`, ring 3):
   descendants); `kill <service>` (e.g. `kill net0`) asks init to end a service, which init then restarts.
 - Kernel information (read-only): `mem`, `cpus`, `irq`, `lspci`, `acpi`, `iommu`, `disk`, `mount`, `df`,
   `date`, `ver`, `uptime`.
+- The desktop: `clock &`, then Ctrl+Alt+F2 (drag a window by its title bar, close it with the cross); Ctrl+Alt+F1
+  back to the console; `screen` - the screen's size, what is shown and the input queue's counters; `kill gui`
+  restarts the window service.
 - `services` - state of services started by `init`, including USB controllers (`usb0`,
   `usb1`, ...).
 - `usblist` - USB devices: port (`3.2` = controller port 3, hub port 2), VID:PID, speed, type
@@ -533,17 +545,17 @@ programs; `run <program> <n>` starts n copies (1..16), e.g. `run xmm 16 &`.
 - `kernel/` - the kernel: `arch/`, `memory/`, `sched/`, `drivers/`, `fs/`, `user/` (processes,
   syscalls), ACPI, GPT, block layer, console, kernel shell, self-tests.
 - `user/` - user-space programs (`bin/`) and the code they share (`lib/`).
-- `sdk/` - the SDK (copy it anywhere, `docs/abi/SDK.md`): the program library `libdeso` (ABI 1.0: system calls,
-  handles, files, channels, services, time, output) and the linker script with the ABI note – every program links to
+- `sdk/` - the SDK (copy it anywhere, `docs/abi/SDK.md`): the program library `libdeso` (ABI 1.1: system calls,
+  handles, files, channels, services, time, the screen, output) and the linker script with the ABI note – every program links to
   it –, a template and `deso-build.sh` (a program built outside the repository, offline); `sdk/compat/abi-1.0` – the
   SDK of ABI 1.0 frozen, built and run by `tests/sdk-test.sh` on every later system.
 - `common/` - code shared by different parts of DeSo OS: ELF parsing (boot loader, kernel), DeSoCrypto
   (`common/desocrypto/`, kernel and programs) and DeSoTLS (`common/desotls/`, programs; the kernel only in its tests).
-- `tests/` - `test.sh`, `sdk-test.sh` (the SDK outside the repository), `repo-build-test.sh` (the package repository build), `reliability-mutants.sh` (the service-reliability rules switched off must be caught), `iommu-modes.sh` and `iommu-mutants.sh` (the IOMMU modes; its rules switched off), `soak.sh`, `stress-qemu.sh`, `mkfat32.py`, `mkdesofs.py` (DeSoFS reference image), `qemu-hotplug.py`.
+- `tests/` - `test.sh`, `sdk-test.sh` (the SDK outside the repository), `repo-build-test.sh` (the package repository build), `reliability-mutants.sh` (the service-reliability rules switched off must be caught), `iommu-modes.sh` and `iommu-mutants.sh` (the IOMMU modes; its rules switched off), `gui-mutants.sh` (the GUI's rules switched off), `soak.sh`, `stress-qemu.sh`, `mkfat32.py`, `mkdesofs.py` (DeSoFS reference image), `qemu-hotplug.py`.
 - `docs/` - documentation of the whole system: architecture, release reports, DeSoFS (`docs/desofs/FORMAT.md` – the
   on-disk format).
 - `abi/` - the ABI description `abi.toml` (system calls, handles and rights, constants, the loader's limits) and the
-  locks (`abi-1.0.lock`) that freeze it; `docs/abi/README.md`, the start contract `docs/abi/STARTUP.md`, the
+  locks (`abi-1.0.lock`, `abi-1.1.lock`) that freeze it; `docs/abi/README.md`, the start contract `docs/abi/STARTUP.md`, the
   service protocols `docs/abi/SERVICES.md`.
 - `build.sh`, `run-qemu.sh`, `make-usb.sh` - build, run in QEMU, write a USB stick.
 - `tools/` - host tools: `mkusb.py` (GPT + ESP + DeSoFS), `mkdesofs.py` (an empty DeSoFS), `abigen.py` (the ABI:

@@ -263,7 +263,8 @@ timings move by ±15% from run to run on the same build).
 - FAT32 reads cluster by cluster (USB stick with 512 B clusters: a few hundred KiB/s in QEMU)
 - IDT: ISA vectors (0x20–0x2F, via I/O APIC), MSI (0x30–0x3F), LAPIC timer / IPI (0x40–0x42), spurious (0xFF); #BP has DPL 3
 - FPU: FXSAVE only, no AVX; QEMU TCG does not raise #XM
-- mouse (PS/2 and USB) only for console scrolling; system autorepeat only for USB (PS/2 – hardware)
+- mouse (PS/2 and USB): the console's scrolling and the GUI (relative movement, 3 buttons, the wheel) – no absolute
+  pointers (tablets, QEMU's usb-tablet), no acceleration; system autorepeat only for USB (PS/2 – hardware)
 - hard-coded keyboard layout (Polish programmer's)
 
 **Network**
@@ -282,6 +283,17 @@ timings move by ±15% from run to run on the same build).
 - scrollback 1000 lines, shell line max 71 characters, font with 234 glyphs (the rest shown as `?`)
 - M1–M4 logs only on serial; if serial is blocked, serial output is lost
 
+**GUI (v0.86)**
+- the firmware's framebuffer only: no GPU driver, one resolution (what UEFI set), no vsync – moving a window may tear
+- the desktop is limited to 16 MiB (`SHM_MAX` – up to about 2048 × 2048); buffers are 32-bit BGRX only
+- windows: no resizing, minimizing or maximizing, no terminal in a window, no panel or menus, no widgets; one font
+  (DeSo Console 8 × 16)
+- a program may change its buffer while `windowd` reads it – at most one incomplete frame (`frame` lets a program wait,
+  as `clock` does)
+- `windowd` restarted = a clean desktop: programs must connect again (`clock` ends with code 2 and says so)
+- no clipboard, no drag and drop between programs, no keyboard shortcuts of the desktop besides Ctrl+Alt+F1 / F2
+- GUI TEST reads the real framebuffer in QEMU (1280 × 800); the Legion (1920 × 1080 BGR) is checked by hand only
+
 **Tests**
 - recovery procedure in `exceptions.rs` (`RESUME_RIP`, `probe_read`) only for tests
 - the soak test on real hardware (`DESO_AUTOSOAK`) runs before init and only on a RAM disk; its network check
@@ -291,6 +303,66 @@ timings move by ±15% from run to run on the same build).
 - soak leak checks compare kernel counters and handle counts at checkpoints (with tolerances: free frames 1 MiB,
   kernel heap 512 KiB, the console scrollback counted apart) – no per-allocation tracking like kmemleak; a slow leak
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
+
+---
+
+## v0.86.0 — 2026-12-05
+
+**Status: the first GUI – the kernel's screen and input (ABI 1.1), the window service `windowd` in user space, the
+protocol "gui 1.0", the first GUI program `clock`. Stable on QEMU (TCG and KVM) and on the Legion.**
+
+### What is new (details: `CHANGELOG.md`, `docs/gui/`)
+
+- The kernel: the SCREEN handle (one copy for the service with `grant screen`; init's root cannot draw; the first copy
+  that draws, reads or waits owns the screen), `screen_info` / `screen_present` / `screen_event` (62–64), Ctrl+Alt+F1 /
+  F2 handled by the kernel itself, the GUI input queue (256 slots, movement merged, a key's release never without its
+  press, SYNC after an overflow), mouse movement from PS/2 and usbd. **ABI 1.1** (`abi/abi-1.1.lock`, 210 entries; 1.0
+  unchanged – programs built for 1.0 still run): programs built from now on carry the note 1.1, packages `abi=1.1`.
+- `windowd` (init's service `gui`): the desktop in Ring 3 – windows with a frame, a title bar and a close cross,
+  focus, dragging, a software cursor kept on the screen, up to 16 damage rectangles a frame; while a button pressed
+  in a window is held everything goes there; a key or button that did not fit into a program's channel is followed by
+  RELEASED; limits per connection and in all; the 16th bad message closes the connection.
+- Programs: `user/lib/gui.rs` (connect, windows, events; fill, pixel, line, rect, circle, text, scaled text – any
+  `i32`, clipped first, 64-bit arithmetic: no overflow and no long loops for huge numbers); `/bin/clock` – a clock in
+  a window (`clock &`, Ctrl+Alt+F2).
+- Tests: SCREEN TEST (6 parts), GUI TEST (12 parts, read off the real framebuffer); `tests/gui-mutants.sh` – eight
+  rules switched off one at a time.
+- netd prints its first line in one write (on the Legion windowd's line landed in the middle of it).
+- Documentation: `docs/gui/` (`README.md`, `PROTOCOL.md`); the GUI section of `docs/ARCHITECTURE.md` is a summary.
+
+### Tests (build machine, 2026-12-05)
+
+- `tests/test.sh` (TCG, 4 CPUs): **PASS**, 565 s (restart 23 s, USB restart 6 s, one stick 9 s, soak 131 s), 48/48
+  suites, ABI host 5/5, IVRS host 9/9, pkg host 6/6, 385 tests, soak leaks 0, errors 0.
+- `ACCEL=kvm tests/test.sh`: **PASS**, 457 s (restart 14 s, USB restart 5 s, one stick 8 s, soak 125 s), the same
+  counts, soak leaks 0, errors 0.
+- Seen while working on this release and passed when run again: NTP TEST case 121 once under KVM (the test server's
+  extra answers – 3 ignored instead of 1), USB TEST 23 and SCREEN TEST 6 once under KVM with a heavily loaded host
+  (the QEMU monitor's keys and mouse movement came late).
+- `ACCEL=kvm tests/gui-mutants.sh`: **8/8 mutants caught** – `nosizecheck`, `noconsole`, `keysall`, `noclamp`,
+  `rwmap`, `nolost` in the full run, `presentshown` and `nograb` run again (`tests/gui-mutants.sh presentshown
+  nograb`, 2/2): the first run looked for another line of `presentshown`'s (it is caught by the pixel check before
+  the test – the script now looks for that), and `nograb`'s run hung in TLB TEST before any GUI code ran.
+- **Open:** that one hang – TLB TEST under KVM, CPU 1 did not acknowledge a shootdown (the watchdog reported the
+  Big Kernel Lock held by CPU 2 waiting for it); seen once, not explained yet, not reproduced in the other runs.
+- ABI 1.1 (2026-11-30): `tests/sdk-test.sh` 13/13, `tests/pkg-test.sh` PASS, `tests/repo-build-test.sh` 12/12.
+  Not run again after the window service; not run for this release: `tests/iommu-modes.sh`, `tests/iommu-mutants.sh`,
+  `tests/reliability-mutants.sh`.
+
+### Real hardware (test laptop, Ryzen 7 4800H, the "Wilk" stick)
+
+- `windowd: 1920x1080 desktop ready`; `services`: `gui` running; `screen`: 1920×1080 BGRX, owner a service.
+- `clock &`, Ctrl+Alt+F2: the desktop with the clock (the right colours – red cross and second hand, the time in UTC
+  matching the wall clock); the window dragged with the USB mouse (Logitech G502) – the cursor and the window moved
+  smoothly.
+- `kill gui`: `clock` ended with "the window service ended – run clock again" (code 2), init restarted `windowd` in
+  100 ms, a new `clock` came up on the clean desktop.
+
+### Performance
+
+The same as v0.85.1 within the noise (TLS hello TCG 84 ms / KVM 54 ms, DeSoFS read 8 MiB 11770 / 53542 KiB/s, 1000
+files read 3606 / 827 ms). New: a whole-screen copy (`screen_present`, 1280 × 800) 1.3–2.5 ms under KVM
+(`[RESULT-GUI] present_full_us`).
 
 ---
 

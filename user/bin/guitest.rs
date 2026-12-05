@@ -15,7 +15,8 @@
 //                     ERROR; 31 px and sides past 32767 refused by the library itself; then 16 bad
 //                     messages – the connection is closed; the first connection still works:
 //                     "guitest bad: N refusals, closed"; the library's full event queue:
-//                     "guitest queue: ok"
+//                     "guitest queue: ok"; the drawing functions on a window in memory (radius 0,
+//                     a corner, i32::MIN / i32::MAX everywhere): "guitest draw: ok"
 //   7                 (the kernel kills windowd) the connection gives ERROR_CLOSED, a new windowd
 //                     takes connections: "guitest restart: closed, windows 0 cursor X Y focus 0"
 //   8                 windowd's cursor after the kernel's huge movements: "guitest cursor X Y"
@@ -87,6 +88,25 @@ fn wait_frame(g: &mut Gui, id: u16, log: &mut Log) -> bool {
         }
     }
     false
+}
+
+/// The first FRAME for window `id`, then every further one until none comes for 300 ms – windowd
+/// is idle and its counters belong to the last damage sent (under TCG it may compose a series
+/// of damages in several frames: an early FRAME is no proof that all of them are on the screen).
+fn settle_frames(g: &mut Gui, id: u16, log: &mut Log) -> bool {
+    if !wait_frame(g, id, log) {
+        return false;
+    }
+    let mut quiet = uptime_ms() + 300;
+    while uptime_ms() < quiet {
+        match g.next(50) {
+            Ok(Some(Event::Frame { id: f })) if f == id => quiet = uptime_ms() + 300,
+            Ok(Some(e)) => log.add(&e),
+            Ok(None) => {}
+            Err(_) => return false,
+        }
+    }
+    true
 }
 
 #[derive(Default)]
@@ -328,6 +348,74 @@ fn queue_check() -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The drawing functions on a 64 × 48 window in memory: exact pixels for small cases, and any
+/// i32 – i32::MIN / i32::MAX everywhere – without a hang (each call well under a second).
+fn draw_check() -> Result<(), &'static str> {
+    const W: usize = 64;
+    const H: usize = 48;
+    let mut px = [0u32; W * H];
+    let count = |px: &[u32]| px.iter().filter(|&&p| p != 0).count();
+    let at = |px: &[u32], x: usize, y: usize| px[y * W + x] != 0;
+    let mut w = Window::in_memory(&mut px, W as u32, H as u32);
+    let (min, max) = (i32::MIN, i32::MAX);
+    let start = uptime_ms();
+
+    w.circle(10, 10, 0, 1, false);
+    let p = w.pixels();
+    if count(p) != 1 || !at(p, 10, 10) {
+        return Err("a circle of radius 0 is not one pixel");
+    }
+    w.fill(0, 0, W as i32, H as i32, 0);
+    w.fill(-10, -10, 20, 20, 1);
+    let p = w.pixels();
+    if count(p) != 100 || !at(p, 9, 9) || at(p, 10, 0) {
+        return Err("a rectangle half outside: not the 10 x 10 inside");
+    }
+    w.fill(0, 0, W as i32, H as i32, 0);
+    w.circle(0, 0, 10, 1, false);
+    let p = w.pixels();
+    if !at(p, 10, 0) || !at(p, 0, 10) || at(p, 0, 0) || at(p, 11, 0) {
+        return Err("a circle at the corner");
+    }
+    w.fill(0, 0, W as i32, H as i32, 0);
+    // Extreme numbers: nothing outside, no overflow, no hang.
+    w.fill(min, min, max, max, 1);
+    w.fill(max, max, max, max, 1);
+    w.rect(max - 1, 0, max, 10, 1);
+    w.rect(min, min, max, max, 1);
+    w.text_scaled(max, max, "far", 1, max);
+    w.text_scaled(min, 0, "far", 1, min);
+    w.circle(max, max, max, 1, false);
+    w.circle(min, min, max, 1, true);
+    w.line(max, max, max, min, 1);
+    let p = w.pixels();
+    if count(p) != 0 {
+        return Err("a drawing far outside changed pixels");
+    }
+    w.circle(32, 24, max, 1, true);
+    let p = w.pixels();
+    if count(p) != W * H {
+        return Err("a filled circle with a huge radius does not cover the window");
+    }
+    w.fill(0, 0, W as i32, H as i32, 0);
+    w.line(min, min, max, max, 1);
+    let p = w.pixels();
+    if !at(p, 0, 0) || !at(p, 20, 20) || !at(p, 47, 47) || count(p) != H {
+        return Err("a line from i32::MIN to i32::MAX: not the diagonal");
+    }
+    w.fill(0, 0, W as i32, H as i32, 0);
+    w.line(5, 7, 5, 7, 1);
+    w.text_scaled(0, 30, "AB", 1, 2);
+    let p = w.pixels();
+    if !at(p, 5, 7) || count(p) < 20 {
+        return Err("a one-point line, scaled text");
+    }
+    if uptime_ms() - start > 2000 {
+        return Err("the extreme cases took more than 2 s");
+    }
+    Ok(())
+}
+
 fn main(args: Args) -> i32 {
     if args.get(1) == Some("child") {
         return child();
@@ -411,6 +499,10 @@ fn main(args: Args) -> i32 {
                         Ok(()) => println!("guitest queue: ok"),
                         Err(what) => return fail(what, 0),
                     }
+                    match draw_check() {
+                        Ok(()) => println!("guitest draw: ok"),
+                        Err(what) => return fail(what, 0),
+                    }
                 }
                 7 => {
                     let t = uptime_ms() + 10_000;
@@ -470,13 +562,13 @@ fn main(args: Args) -> i32 {
                         d.fill(x, y, 6, 6, YELLOW);
                         g.damage(&d, x, y, 6, 6);
                     }
-                    let _ = wait_frame(&mut g, d.id, &mut log);
+                    let _ = settle_frames(&mut g, d.id, &mut log);
                     let (n, s) = status(&mut g);
                     let rects = field(&s[..n], "rects").unwrap_or(-1);
                     let small_full = field(&s[..n], "full").unwrap_or(-1);
                     // The whole window: more than half the screen – one full redraw.
                     g.damage(&d, 0, 0, 1200, 700);
-                    let _ = wait_frame(&mut g, d.id, &mut log);
+                    let _ = settle_frames(&mut g, d.id, &mut log);
                     let (n, s) = status(&mut g);
                     println!(
                         "guitest damage: D {} {} rects {} small_full {} full {}",

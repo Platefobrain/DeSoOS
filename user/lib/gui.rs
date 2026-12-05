@@ -130,20 +130,39 @@ pub struct Window {
 }
 
 impl Window {
+    /// A window that is only memory (no windowd): `px` must hold w × h pixels and outlive it.
+    /// For drawing checks (guitest) – damage, title and close are not for it.
+    pub fn in_memory(px: &mut [u32], w: u32, h: u32) -> Window {
+        assert!(px.len() >= (w as usize) * (h as usize));
+        Window { id: 0, w, h, x: 0, y: 0, shm: 0, addr: px.as_mut_ptr() as u64, bytes: 0 }
+    }
+
     pub fn pixels(&mut self) -> &mut [u32] {
         unsafe { core::slice::from_raw_parts_mut(self.addr as *mut u32, (self.w * self.h) as usize) }
     }
 
-    pub fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
-        let (x0, y0) = (x.max(0), y.max(0));
-        let (x1, y1) = ((x + w).min(self.w as i32), (y + h).min(self.h as i32));
+    // Every drawing function takes any i32 (i32::MIN … i32::MAX): the arithmetic is done in i64,
+    // everything is clipped to the window first, and the work depends on the window's size, not
+    // on the numbers (a circle with a huge radius or a line far outside costs no more than one
+    // across the window).
+
+    /// [x0, x1) × [y0, y1), clipped.
+    fn span(&mut self, x0: i64, y0: i64, x1: i64, y1: i64, c: u32) {
+        let (x0, y0) = (x0.max(0), y0.max(0));
+        let (x1, y1) = (x1.min(self.w as i64), y1.min(self.h as i64));
         if x0 >= x1 || y0 >= y1 {
             return;
         }
         let stride = self.w as usize;
         let px = self.pixels();
-        for yy in y0..y1 {
-            px[yy as usize * stride + x0 as usize..yy as usize * stride + x1 as usize].fill(c);
+        for yy in y0 as usize..y1 as usize {
+            px[yy * stride + x0 as usize..yy * stride + x1 as usize].fill(c);
+        }
+    }
+
+    pub fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
+        if w > 0 && h > 0 {
+            self.span(x as i64, y as i64, x as i64 + w as i64, y as i64 + h as i64, c);
         }
     }
 
@@ -154,24 +173,59 @@ impl Window {
         }
     }
 
-    /// A line (Bresenham).
-    pub fn line(&mut self, mut x0: i32, mut y0: i32, x1: i32, y1: i32, c: u32) {
-        let (dx, dy) = ((x1 - x0).abs(), -(y1 - y0).abs());
-        let (sx, sy) = (if x0 < x1 { 1 } else { -1 }, if y0 < y1 { 1 } else { -1 });
-        let mut err = dx + dy;
+    /// A line (Bresenham), first clipped to the window (Liang–Barsky).
+    pub fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, c: u32) {
+        let (wmax, hmax) = (self.w as f64 - 1.0, self.h as f64 - 1.0);
+        let (fx0, fy0) = (x0 as f64, y0 as f64);
+        let (dx, dy) = (x1 as f64 - fx0, y1 as f64 - fy0);
+        let (mut t0, mut t1) = (0.0f64, 1.0f64);
+        for (p, q) in [(-dx, fx0), (dx, wmax - fx0), (-dy, fy0), (dy, hmax - fy0)] {
+            if p == 0.0 {
+                if q < 0.0 {
+                    return; // parallel to this edge and outside it
+                }
+                continue;
+            }
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return;
+                }
+                if r > t0 {
+                    t0 = r;
+                }
+            } else {
+                if r < t0 {
+                    return;
+                }
+                if r < t1 {
+                    t1 = r;
+                }
+            }
+        }
+        // The clipped ends, rounded and kept inside (floating point may be off by a hair).
+        let round = |v: f64, max: f64| -> i32 {
+            let v = (v + 0.5).clamp(0.0, max + 0.49);
+            v as i32
+        };
+        let (mut x, mut y) = (round(fx0 + t0 * dx, wmax), round(fy0 + t0 * dy, hmax));
+        let (ex, ey) = (round(fx0 + t1 * dx, wmax), round(fy0 + t1 * dy, hmax));
+        let (ddx, ddy) = ((ex - x).abs(), -(ey - y).abs());
+        let (sx, sy) = (if x < ex { 1 } else { -1 }, if y < ey { 1 } else { -1 });
+        let mut err = ddx + ddy;
         loop {
-            self.pixel(x0, y0, c);
-            if x0 == x1 && y0 == y1 {
+            self.pixel(x, y, c);
+            if x == ex && y == ey {
                 break;
             }
             let e2 = 2 * err;
-            if e2 >= dy {
-                err += dy;
-                x0 += sx;
+            if e2 >= ddy {
+                err += ddy;
+                x += sx;
             }
-            if e2 <= dx {
-                err += dx;
-                y0 += sy;
+            if e2 <= ddx {
+                err += ddx;
+                y += sy;
             }
         }
     }
@@ -181,73 +235,90 @@ impl Window {
         if w <= 0 || h <= 0 {
             return;
         }
-        self.fill(x, y, w, 1, c);
-        self.fill(x, y + h - 1, w, 1, c);
-        self.fill(x, y, 1, h, c);
-        self.fill(x + w - 1, y, 1, h, c);
+        let (x0, y0) = (x as i64, y as i64);
+        let (x1, y1) = (x0 + w as i64, y0 + h as i64);
+        self.span(x0, y0, x1, y0 + 1, c);
+        self.span(x0, y1 - 1, x1, y1, c);
+        self.span(x0, y0, x0 + 1, y1, c);
+        self.span(x1 - 1, y0, x1, y1, c);
     }
 
-    /// A circle around (cx, cy) with radius r: its outline (midpoint algorithm), or filled.
+    /// A circle around (cx, cy) with radius r (0 – one pixel): its outline, or filled.  Worked
+    /// out row by row (and for the outline column by column too, so steep parts have no gaps)
+    /// only where the window is.
     pub fn circle(&mut self, cx: i32, cy: i32, r: i32, c: u32, filled: bool) {
         if r < 0 {
             return;
         }
-        let (mut x, mut y, mut err) = (r, 0, 1 - r);
-        while x >= y {
+        let (cx, cy, r) = (cx as i64, cy as i64, r as i64);
+        let (w, h) = (self.w as i64, self.h as i64);
+        let rr = r * r;
+        for row in (cy - r).max(0)..(cy + r + 1).min(h) {
+            let dy = row - cy;
+            let half = isqrt(rr - dy * dy);
             if filled {
-                self.fill(cx - x, cy + y, 2 * x + 1, 1, c);
-                self.fill(cx - x, cy - y, 2 * x + 1, 1, c);
-                self.fill(cx - y, cy + x, 2 * y + 1, 1, c);
-                self.fill(cx - y, cy - x, 2 * y + 1, 1, c);
+                self.span(cx - half, row, cx + half + 1, row + 1, c);
             } else {
-                for (px, py) in [(x, y), (y, x), (-y, x), (-x, y), (-x, -y), (-y, -x), (y, -x), (x, -y)] {
-                    self.pixel(cx + px, cy + py, c);
-                }
+                self.span(cx - half, row, cx - half + 1, row + 1, c);
+                self.span(cx + half, row, cx + half + 1, row + 1, c);
             }
-            y += 1;
-            if err < 0 {
-                err += 2 * y + 1;
-            } else {
-                x -= 1;
-                err += 2 * (y - x) + 1;
+        }
+        if !filled {
+            for col in (cx - r).max(0)..(cx + r + 1).min(w) {
+                let dx = col - cx;
+                let half = isqrt(rr - dx * dx);
+                self.span(col, cy - half, col + 1, cy - half + 1, c);
+                self.span(col, cy + half, col + 1, cy + half + 1, c);
             }
         }
     }
 
-    /// Text with every font pixel a k × k square (k = 2: 16 × 32 a character); the width drawn.
+    /// Text with every font pixel a k × k square (k = 2: 16 × 32 a character; k is kept within
+    /// 1 … 256); stops at the window's right edge.  Returns the width it takes (up to the edge).
     pub fn text_scaled(&mut self, x: i32, y: i32, s: &str, c: u32, k: i32) -> i32 {
-        let k = k.max(1);
-        let mut cx = x;
+        let k = k.clamp(1, 256) as i64;
+        let cw = font::WIDTH as i64 * k;
+        let (x0, y) = (x as i64, y as i64);
+        let mut cx = x0;
         for ch in s.chars() {
-            let g = font::glyph(ch);
-            for (dy, bits) in g.iter().enumerate() {
-                for dx in 0..font::WIDTH as i32 {
-                    if bits & (0x80 >> dx) != 0 {
-                        self.fill(cx + dx * k, y + dy as i32 * k, k, k, c);
+            if cx >= self.w as i64 {
+                break;
+            }
+            if cx + cw > 0 {
+                let g = font::glyph(ch);
+                for (dy, bits) in g.iter().enumerate() {
+                    for dx in 0..font::WIDTH as i64 {
+                        if bits & (0x80 >> dx) != 0 {
+                            let (px, py) = (cx + dx * k, y + dy as i64 * k);
+                            self.span(px, py, px + k, py + k, c);
+                        }
                     }
                 }
             }
-            cx += font::WIDTH as i32 * k;
+            cx += cw;
         }
-        cx - x
+        (cx - x0).min(i32::MAX as i64) as i32
     }
 
     /// Text in the DeSo Console font (8 × 16); returns the width drawn.
     pub fn text(&mut self, x: i32, y: i32, s: &str, c: u32) -> i32 {
-        let mut cx = x;
-        for ch in s.chars() {
-            let g = font::glyph(ch);
-            for (dy, bits) in g.iter().enumerate() {
-                for dx in 0..font::WIDTH as i32 {
-                    if bits & (0x80 >> dx) != 0 {
-                        self.pixel(cx + dx, y + dy as i32, c);
-                    }
-                }
-            }
-            cx += font::WIDTH as i32;
-        }
-        cx - x
+        self.text_scaled(x, y, s, c, 1)
     }
+}
+
+/// ⌊√v⌋ for 0 ≤ v < 2^62 (v < 0: 0).
+fn isqrt(v: i64) -> i64 {
+    if v <= 0 {
+        return 0;
+    }
+    // Newton's method from above: never overshoots below the root, ends in a few dozen steps.
+    let mut x = v;
+    let mut y = (x + 1) / 2;
+    while y < x {
+        x = y;
+        y = (x + v / x) / 2;
+    }
+    x
 }
 
 impl Gui {

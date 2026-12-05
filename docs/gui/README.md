@@ -43,7 +43,8 @@ window or each other's goods: each paints on its own sheet, and `windowd` only l
 - **A program** gets a window with `svc connect gui` (user/lib/gui.rs does it all): it makes a buffer of its own,
   draws into it, and tells `windowd` "this rectangle changed" (`damage`); `frame` comes back when it is on the screen.
   Drawing in `gui.rs`: `fill`, `pixel`, `line`, `rect`, `circle` (outline or filled), `text` and `text_scaled` (the
-  DeSo Console font, 8 × 16, or every pixel a k × k square).
+  DeSo Console font, 8 × 16, or every pixel a k × k square). They take any `i32`: everything is clipped to the window
+  first and worked out in 64 bits, so a huge circle or a line far outside costs no more than one across the window.
 
 ## Trying it
 
@@ -112,4 +113,6 @@ SCREEN TEST (the kernel's side: the handle, drawing pixel by pixel, 200 switches
 QEMU monitor, the owner killed, the input queue) and GUI TEST (`windowd` with `/bin/guitest` through `init testgui`,
 checked on the real screen, 12 parts: two windows, a click, dragging, two buttons at once, a key, a program killed,
 bad messages and the library's limits, `windowd` killed and restarted, the cursor at the edges, damage rectangles, keys
-dropped while a program does not read, `/bin/clock` drawn and closed by its cross). `tests/README.md` has the details.
+dropped while a program does not read, `/bin/clock` drawn and closed by its cross). `tests/gui-mutants.sh` switches
+eight rules off one at a time (three in the kernel, five in `windowd`) – each must make a test fail. `tests/README.md`
+has the details.
