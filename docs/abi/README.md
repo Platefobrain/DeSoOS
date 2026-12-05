@@ -13,7 +13,7 @@ later systems without being rebuilt (programs live on `/disk/bin` since v0.80; p
 | [`STARTUP.md`](STARTUP.md) | how a program starts and ends: the file, the first instruction, the stack, the slots, exit codes |
 | [`SERVICES.md`](SERVICES.md) | the service protocols with their own versions: `svc` (init), `net` (netd), `time` |
 | [`SDK.md`](SDK.md) | building a program outside the repository with `sdk/` (`deso-build.sh`, the template) and putting it on `/disk/bin` |
-| [`sdk/compat/abi-1.0`](../../sdk/compat/abi-1.0) + `.lock` | the SDK of ABI 1.0 frozen with a program written against it – built and run on every later system (SDK TEST 2/2); never edited, guarded by its lock |
+| [`sdk/compat/abi-1.0`](../../sdk/compat/abi-1.0) + `.lock` | the SDK of ABI 1.0 frozen with a program written against it – built and run on every later system (SDK TEST 2/3); never edited, guarded by its lock |
 | [`tools/abigen.py`](../../tools/abigen.py) | checks the description, generates the three files, guards the locks; Python 3 standard library only |
 
 Never edit a generated file – change `abi/abi.toml` and run `python3 tools/abigen.py`.
@@ -171,7 +171,7 @@ program, one of this system's minor and one without a note run, one of the next 
 The screen calls of ABI 1.1 have SCREEN TEST (`/bin/screentest` through the real init – the handle, drawing, the
 console / GUI switch, the input queue). The rest of ABI 1.0 has its own suites: STARTUP TEST – the start contract ([STARTUP.md](STARTUP.md)); SERVICES TEST –
 the service protocols' versions ([SERVICES.md](SERVICES.md)); `tests/sdk-test.sh` – the SDK outside the repository
-and the frozen SDK of ABI 1.0 built and run on today's system (SDK TEST 1/2 and 2/2, [SDK.md](SDK.md)).
+and the frozen SDK of ABI 1.0 built and run on today's system (SDK TEST 1/3 and 2/3, [SDK.md](SDK.md); 3/3 is the window template).
 
 ## Compared with other systems
 

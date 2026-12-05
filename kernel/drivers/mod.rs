@@ -1,4 +1,6 @@
 pub mod fbcon;
+// The console font: one copy, in the SDK (desogui draws program text with the same font).
+#[path = "../../sdk/desogui/src/font.rs"]
 pub mod font;
 pub mod keyboard;
 pub mod mouse;

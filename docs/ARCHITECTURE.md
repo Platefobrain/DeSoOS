@@ -2400,7 +2400,7 @@ Full description: [`gui/README.md`](gui/README.md) (in plain words) and [`gui/PR
   does not fit into a program's channel is followed by RELEASED once it has room;
   8 windows a connection, 64 in all, 64 MiB of buffers a connection, the 16th bad message closes the connection. A
   restarted `windowd` starts clean.
-- **Programs** use `user/lib/gui.rs` (connect, create, damage, events; drawing: fill, pixel, line, rect, circle, text
+- **Programs** use **desogui**, the SDK's window library (`sdk/desogui`; connect, create, damage, events; drawing: fill, pixel, line, rect, circle, text
   and scaled text in the DeSo Console font). The first one is `/bin/clock` (a clock in a window).
 
 Tests: SCREEN TEST (`kernel/user/test_screen.rs`, `/bin/screentest`) and GUI TEST (`kernel/user/test_gui.rs`,

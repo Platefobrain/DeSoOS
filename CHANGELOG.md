@@ -2,6 +2,29 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.87.0 — 2026-12-05 (desogui: the window library in the SDK; a program with a window built outside the repository)
+
+- **`sdk/desogui`** – the window library, next to `libdeso` in the SDK: `Gui` (connect to `windowd`, `svc connect
+  gui`), `Window` (create, damage, close; `rect`, `circle`, `line`, `pixel`, `text`, `text_scaled`), `Events` and
+  `Event`, `proto` (the "gui 1.0" numbers – `windowd` uses the same), `font` (DeSo Console). The library is 0.x and may
+  still change (`desogui::VERSION` = "0.1.0"); the protocol "gui 1.0" underneath is versioned on its own.
+- It replaces `user/lib/gui.rs` and `user/lib/guiproto.rs` (removed): `clock`, `guitest` and `windowd` link to
+  `desogui` like any other program (`build.sh` builds `build/user/libdesogui.rlib` after `libdeso`).
+- `Window::in_memory` returns `Option`: `None` for a buffer smaller than w · h (or w · h past `usize`) – before, a
+  short buffer was the caller's promise. GUI TEST 7 checks both refusals.
+- The font moved with it: `sdk/desogui/font/DeSoConsole-Regular.ttf` and the generated `sdk/desogui/src/font.rs`
+  (`tools/fontgen.py`); the kernel console includes the same file (`kernel/drivers/mod.rs`), so there is one copy
+  (`kernel/drivers/font.rs` and the `.ttf` beside it removed).
+- `sdk/deso-build.sh new DIR --window` – the window template `sdk/template/window.rs`: a 320 × 160 window with text, a
+  rectangle and a circle, counts clicks, the cross or Escape closes it, `--once` ends after the first frame;
+  `deso-build.sh` builds `desogui` next to `libdeso` (same `rustc`, offline).
+- **SDK TEST 3/3**: `tests/sdk-test.sh` makes the window template with the SDK alone, builds it (ABI 1.1 note, no build
+  path), and SDK TEST runs it from `/disk/bin` through `init testgui … --once` – a window, its first frame on the
+  screen, exit 0 (13 → 15 checks).
+- Docs: `docs/abi/SDK.md` ("A program with a window"), `docs/gui/README.md`, `docs/gui/PROTOCOL.md`,
+  `docs/ARCHITECTURE.md`, `docs/GUIDE.md`, `tests/README.md`, `user/README.md`, `kernel/README.md`,
+  `tools/README.md`.
+
 ## v0.86.1 — 2026-12-05 (gui.rs: a clipped line lights exactly the pixels of the whole line; the TLB TEST hang looked into)
 
 - `gui.rs` `line()`: the pixel at each step along the longer axis is worked out directly (the midpoint rule in 128-bit

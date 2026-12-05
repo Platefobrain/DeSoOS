@@ -21,15 +21,7 @@ use libdeso as deso;
 
 use deso::*;
 
-#[path = "../lib/guiproto.rs"]
-mod proto;
-#[path = "../../kernel/drivers/font.rs"]
-mod font;
-#[path = "../lib/gui.rs"]
-mod gui;
-
-use gui::{Gui, Window};
-use proto::Event;
+use desogui::{Event, Gui, Window};
 
 entry!(main);
 

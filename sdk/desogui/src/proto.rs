@@ -1,5 +1,5 @@
-// The protocol "gui 1.0" between programs and the window service (windowd) – the numbers both
-// sides use.  Every message is one channel message, little-endian; the byte-by-byte description
+// desogui::proto – the protocol "gui 1.0" between programs and the window service (windowd) –
+// the numbers both sides use (windowd takes them from here too).  Every message is one channel message, little-endian; the byte-by-byte description
 // is docs/gui/PROTOCOL.md.  Pure code: no system calls.
 //
 // A program connects with `svc connect gui`; "version" (text) answers "gui 1.0".  Then:
@@ -11,8 +11,6 @@
 //   CLOSE   id                               KEY, BUTTON, MOTION, WHEEL  (only to the focused /
 //                                            pointed-at window), RELEASED id (treat every key as
 //                                            released), CLOSE_REQUEST id (the cross), ERROR
-
-#![allow(dead_code)]
 
 pub const VERSION_REQUEST: &[u8] = b"version";
 pub const VERSION_ANSWER: &[u8] = b"gui 1.0";

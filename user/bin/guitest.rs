@@ -1,4 +1,4 @@
-// guitest – GUI TEST from a program: windowd through "gui 1.0" (user/lib/gui.rs).  Run by the
+// guitest – GUI TEST from a program: windowd through "gui 1.0" (desogui, the SDK's window library).  Run by the
 // kernel's GUI TEST as `init testgui /bin/guitest main` (init starts windowd too); the kernel
 // shows the GUI, moves the mouse, presses keys and reads the screen, guitest drives the windows
 // and logs every event it gets.  The two talk through files in /tmp: the kernel creates
@@ -43,15 +43,9 @@ use libdeso as deso;
 
 use deso::*;
 
-#[path = "../lib/guiproto.rs"]
-mod proto;
-#[path = "../../kernel/drivers/font.rs"]
-mod font;
-#[path = "../lib/gui.rs"]
-mod gui;
-
-use gui::{Gui, Window};
-use proto::Event;
+use desogui as gui;
+use desogui::proto;
+use desogui::{Event, Gui, Window};
 
 entry!(main);
 
@@ -356,7 +350,11 @@ fn draw_check() -> Result<(), &'static str> {
     let mut px = [0u32; W * H];
     let count = |px: &[u32]| px.iter().filter(|&&p| p != 0).count();
     let at = |px: &[u32], x: usize, y: usize| px[y * W + x] != 0;
-    let mut w = Window::in_memory(&mut px, W as u32, H as u32);
+    let Some(mut w) = Window::in_memory(&mut px, W as u32, H as u32) else { return Err("in_memory refused a buffer of the right size") };
+    let mut short = [0u32; 10];
+    if Window::in_memory(&mut short, 4, 4).is_some() || Window::in_memory(&mut short, u32::MAX, u32::MAX).is_some() {
+        return Err("in_memory took a buffer smaller than w x h");
+    }
     let (min, max) = (i32::MIN, i32::MAX);
     let start = uptime_ms();
 
@@ -436,8 +434,9 @@ fn clipped_lines_check() -> Result<(), &'static str> {
     ];
     let small_s = unsafe { &mut *core::ptr::addr_of_mut!(SMALL_PX) };
     let ref_s = unsafe { &mut *core::ptr::addr_of_mut!(REF_PX) };
-    let mut small = Window::in_memory(small_s, W as u32, H as u32);
-    let mut big = Window::in_memory(ref_s, REF_W as u32, REF_H as u32);
+    let (Some(mut small), Some(mut big)) = (Window::in_memory(small_s, W as u32, H as u32), Window::in_memory(ref_s, REF_W as u32, REF_H as u32)) else {
+        return Err("in_memory refused a buffer of the right size");
+    };
     let m = REF_M as i32;
     for i in 0..P.len() {
         for j in i + 1..P.len() {

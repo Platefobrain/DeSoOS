@@ -40,9 +40,10 @@ window or each other's goods: each paints on its own sheet, and `windowd` only l
   windows bottom to top (a frame, a title bar with the title and a close cross, the content), a software cursor on
   top. It sends the kernel only what changed – up to 16 rectangles a frame; when they cover more than half the screen,
   the whole screen once.
-- **A program** gets a window with `svc connect gui` (user/lib/gui.rs does it all): it makes a buffer of its own,
+- **A program** gets a window with `svc connect gui` (**desogui**, the SDK's window library – `sdk/desogui`, does it
+  all; `deso-build.sh new DIR --window` starts a program with a window from `sdk/template/window.rs`): it makes a buffer of its own,
   draws into it, and tells `windowd` "this rectangle changed" (`damage`); `frame` comes back when it is on the screen.
-  Drawing in `gui.rs`: `fill`, `pixel`, `line`, `rect`, `circle` (outline or filled), `text` and `text_scaled` (the
+  Drawing in desogui: `fill`, `pixel`, `line`, `rect`, `circle` (outline or filled), `text` and `text_scaled` (the
   DeSo Console font, 8 × 16, or every pixel a k × k square). They take any `i32`: everything is clipped to the window
   first and worked out in 64-bit (lines: 128-bit) integers, so a huge circle or a line far outside costs no more than
   one across the window, and a clipped line lights exactly the pixels the whole line would.

@@ -9,14 +9,17 @@
 #    CARGO_HOME, PATH only, working directory /) deso-build.sh makes a new program from the
 #    template and builds it.  The result: a static ELF, the ABI 1.1 note, no path of the
 #    repository or of the temporary directory in the file or in the build log; the refusals
-#    (an existing directory, a bad name, no such file, not a .rs file).
+#    (an existing directory, a bad name, no such file, not a .rs file); `new … --window` and the
+#    build of the window template (desogui built next to libdeso).
 # 2. The refusal of a program with an interpreter (PT_INTERP, from a linker script that adds
 #    one); the frozen SDK of ABI 1.0 (sdk/compat/abi-1.0 alone) builds programs/compat10.rs with
 #    its own deso-build.sh.
 # 3. QEMU (the self-test kernel – ./build.sh --selftest first) with a fresh DeSoFS volume on
 #    the virtio disk, a network card and the programs in the fw_cfg files opt/deso/sdkprog and
 #    opt/deso/compatprog: SDK TEST copies the first to /disk/bin through the shell and runs it
-#    by name, then runs compat10 from /disk/bin through the real init (logs/test-sdk.log).
+#    by name, then runs compat10 from /disk/bin through the real init; the window program
+#    (opt/deso/guiprog) runs through `init testgui` – a window, its first frame, exit 0
+#    (logs/test-sdk.log).
 # Ends with the self-test build in build/ (as tests/test.sh leaves it).
 set -uo pipefail
 
@@ -87,6 +90,22 @@ done
 if [ -z "$leak" ]; then ok "no path of the repository in the program or the log, no build path in the program"; else bad "paths in:$leak"; fi
 [ ! -e "$W/home/.cargo" ] && ok "nothing written to HOME (no cargo, no downloads)" || bad "something wrote $W/home/.cargo"
 
+# A program with a window: the window template, desogui built next to libdeso.
+WAPP="$W/apps/sdkwindow"
+WPROG="$WAPP/build/sdkwindow"
+if run "$W/sdk/deso-build.sh" new "$WAPP" --window > "$W/neww.log" 2>&1 && grep -q "use desogui::" "$WAPP/main.rs"; then
+  ok "new --window: $WAPP/main.rs from the window template"
+else
+  bad "new --window: $(cat "$W/neww.log")"
+fi
+if run "$W/sdk/deso-build.sh" build "$WAPP/main.rs" > "$W/buildw.log" 2>&1 \
+  && readelf -nW "$WPROG" 2>/dev/null | grep -A1 "^ *DeSo .*0x00000008" | grep -q "description data: 01 00 01 00 00 00 00 00" \
+  && grep -aq "(desogui " "$WPROG" && ! grep -aq "$ROOT" "$WPROG" && ! grep -aq "$W" "$WPROG"; then
+  ok "build of the window template: $(grep -o 'sdkwindow ([0-9]* B, DeSo OS ABI [0-9.]*)' "$W/buildw.log"), desogui in it, no build path"
+else
+  bad "build of the window template: $(tail -n 5 "$W/buildw.log")"
+fi
+
 # Refusals.
 refuse() { # $1 = what, $2... = arguments, the message must contain $MSG
   if run "$W/sdk/deso-build.sh" "${@:2}" > "$W/r.log" 2>&1; then bad "$1 accepted"
@@ -109,7 +128,7 @@ else bad "PT_INTERP: $(cat "$W/r.log")"; fi
 
 # ------------------------------------------------------------------ the frozen SDK of ABI 1.0
 # sdk/compat/abi-1.0 alone (tools/abigen.py guards it with sdk/compat/abi-1.0.lock), built with
-# its own deso-build.sh; SDK TEST 2/2 runs the program on this system.
+# its own deso-build.sh; SDK TEST 2/3 runs the program on this system.
 cp -r "$ROOT/sdk/compat/abi-1.0" "$W/compat"
 rm -rf "$W/compat/programs/build"
 COMPAT="$W/compat/programs/build/compat10"
@@ -127,7 +146,7 @@ if ! ./build.sh --selftest > "$W/selftest.log" 2>&1; then
   bad "./build.sh --selftest"
 elif ! python3 tools/mkdesofs.py "$W/disk.img" --blocks 16384 > "$W/fmt.log" 2>&1; then
   bad "tools/mkdesofs.py: $(cat "$W/fmt.log")"
-elif [ ! -f "$PROG" ] || [ ! -f "$COMPAT" ]; then
+elif [ ! -f "$PROG" ] || [ ! -f "$COMPAT" ] || [ ! -f "$WPROG" ]; then
   bad "no program to run"
 else
   timeout 600 qemu-system-x86_64 -machine q35 -m 512M -smp 2 "${ACCEL_ARGS[@]}" \
@@ -142,10 +161,11 @@ else
     -fw_cfg "name=opt/deso/phase,string=sdk sdkhello" \
     -fw_cfg "name=opt/deso/sdkprog,file=$PROG" \
     -fw_cfg "name=opt/deso/compatprog,file=$COMPAT" \
+    -fw_cfg "name=opt/deso/guiprog,file=$WPROG" \
     -serial stdio -display none -no-reboot < /dev/null > "$W/qemu.log" 2>&1
   c=$?
   tr -d '\r' < "$W/qemu.log" | grep -a "^\[SDK TEST\]" >> "$LOG"
-  if [ "$c" = 33 ]; then ok "on DeSo OS ($ACCEL): copied to /disk/bin by the shell, run by name; compat10 of the frozen SDK runs"
+  if [ "$c" = 33 ]; then ok "on DeSo OS ($ACCEL): copied to /disk/bin by the shell, run by name; compat10 of the frozen SDK runs; the window program shows its window"
   else bad "on DeSo OS: QEMU code $c"; tr -d '\r' < "$W/qemu.log" | tail -n 15 >> "$LOG"; fi
 fi
 

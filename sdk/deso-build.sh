@@ -2,7 +2,8 @@
 # deso-build.sh – build a program for DeSo OS with this SDK, outside the DeSo OS repository
 # (docs/abi/SDK.md).  This directory is the whole SDK: copy it anywhere.
 #
-#   deso-build.sh new DIR                     a new program: DIR/main.rs from template/
+#   deso-build.sh new DIR                     a new program: DIR/main.rs from template/main.rs
+#   deso-build.sh new DIR --window            a program with a window: from template/window.rs
 #   deso-build.sh build FILE.rs [-o DIR] [-n NAME]
 #                                             FILE.rs -> DIR/NAME (default: build/ next to FILE.rs;
 #                                             NAME: the file's name, or its directory's for main.rs)
@@ -10,8 +11,8 @@
 # The result is a static ELF (no interpreter) for DeSo OS ABI 1.1 with the ABI note (copy it to /disk/bin on DeSo OS);
 # NAME.full next to it keeps the symbols.  Needs rustc (edition 2024 – 1.85 or newer) with the
 # x86_64-unknown-none target, and objcopy / readelf (binutils).  No cargo, no network, nothing
-# outside this directory and the program's own: the library is compiled from libdeso/ with the
-# same rustc as the program, so any rustc that builds it fits – the kernel's ABI is the system
+# outside this directory and the program's own: the libraries are compiled from libdeso/ (the
+# system) and desogui/ (windows, docs/gui/) with the same rustc as the program, so any rustc that builds it fits – the kernel's ABI is the system
 # calls, not Rust's own ABI.  The paths of this directory and of the program do not end up in the
 # file (--remap-path-prefix).
 set -euo pipefail
@@ -22,7 +23,7 @@ TARGET=x86_64-unknown-none
 die() { echo "deso-build: $*" >&2; exit 1; }
 
 usage() {
-  echo "usage: deso-build.sh new DIR"
+  echo "usage: deso-build.sh new DIR [--window]"
   echo "       deso-build.sh build FILE.rs [-o DIR] [-n NAME]"
   exit 2
 }
@@ -44,13 +45,14 @@ need_tools() {
 }
 
 cmd_new() {
-  [ $# = 1 ] || usage
-  local dir="$1" name
+  [ $# = 1 ] || { [ $# = 2 ] && [ "$2" = --window ]; } || usage
+  local dir="$1" name template="$SDK/template/main.rs"
+  [ "${2:-}" = --window ] && template="$SDK/template/window.rs"
   name="$(basename "$dir")"
   valid_name "$name" || die "'$name': a program name is 1-32 characters a-z 0-9 _ - (starting with a letter or digit)"
   [ -e "$dir" ] && die "$dir exists - pick a new directory"
   mkdir -p "$dir"
-  cp "$SDK/template/main.rs" "$dir/main.rs"
+  cp "$template" "$dir/main.rs"
   echo "deso-build: $dir/main.rs - build it with: $0 build $dir/main.rs"
 }
 
@@ -94,10 +96,16 @@ cmd_build() {
     -C panic=abort -C relocation-model=static -C opt-level=2 -C codegen-units=1 \
     --check-cfg 'cfg(feature, values("unstable"))' "${remap[@]}" \
     -o "$out/.libdeso/liblibdeso.rlib" "$SDK/libdeso/src/lib.rs" || die "libdeso does not build with $(rustc --version)"
+  # Windows (docs/gui/): desogui on top of libdeso; a program without `use desogui` leaves it out.
+  rustc --edition=2024 --target "$TARGET" --crate-type rlib --crate-name desogui \
+    -C panic=abort -C relocation-model=static -C opt-level=2 \
+    --extern "libdeso=$out/.libdeso/liblibdeso.rlib" "${remap[@]}" \
+    -o "$out/.libdeso/libdesogui.rlib" "$SDK/desogui/src/lib.rs" || die "desogui does not build with $(rustc --version)"
   rustc --edition=2024 --target "$TARGET" \
     -C panic=abort -C relocation-model=static -C opt-level=2 \
     -C "link-arg=-T$SDK/libdeso/link.ld" \
-    --extern "libdeso=$out/.libdeso/liblibdeso.rlib" "${remap[@]}" \
+    --extern "libdeso=$out/.libdeso/liblibdeso.rlib" \
+    --extern "desogui=$out/.libdeso/libdesogui.rlib" -L "dependency=$out/.libdeso" "${remap[@]}" \
     -o "$out/$name.full" "$src" || die "$src does not build"
   readelf -h "$out/$name.full" | grep -q "EXEC" || die "$name: not a static ELF (ET_EXEC) - DeSo OS would not run it"
   # No interpreter: DeSo OS has no dynamic loader (docs/abi/STARTUP.md) - a PT_INTERP header

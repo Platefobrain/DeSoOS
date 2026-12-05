@@ -1,6 +1,6 @@
 // windowd – the window service: the desktop of the GUI, in Ring 3.  Started by init (manifest
 // gui.svc, `grant screen`); programs connect with `svc connect gui` and speak "gui 1.0"
-// (user/lib/guiproto.rs, docs/gui/PROTOCOL.md).
+// (desogui::proto – sdk/desogui/src/proto.rs, docs/gui/PROTOCOL.md).
 //
 // Handles: 1 console, 4 connection channel (a message from init = one client's channel end),
 // 9 SCREEN (its own copy – the kernel copies what windowd presents to the framebuffer, and
@@ -37,10 +37,7 @@ use libdeso as deso;
 
 use deso::*;
 
-#[path = "../lib/guiproto.rs"]
-mod proto;
-#[path = "../../kernel/drivers/font.rs"]
-mod font;
+use desogui::{font, proto};
 
 entry!(main);
 

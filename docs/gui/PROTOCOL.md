@@ -1,6 +1,7 @@
 # gui 1.0 – programs and the window service
 
-The protocol between a program and `windowd` (the constants: `user/lib/guiproto.rs`; a client: `user/lib/gui.rs`).
+The protocol between a program and `windowd` (the constants: `desogui::proto` – `sdk/desogui/src/proto.rs`; a client:
+the rest of desogui, the SDK's window library – `sdk/desogui`).
 Like every service protocol it has its own version ([`../abi/SERVICES.md`](../abi/SERVICES.md)): within 1.x
 `windowd` only adds; a changed message is 2.0.
 
@@ -20,7 +21,7 @@ request and every answer is **one channel message**; numbers are little-endian; 
 - A window's buffer is the program's own SHM object: **`w × h × 4` bytes, stride `w × 4`**, no padding; the object's
   size must be that rounded up to 4 KiB (what `shm_create` gives) – larger or smaller is refused.
 - The program sends a handle that may only be mapped for reading (`handle_dup(shm, R_MAP_READ | R_TRANSFER)` –
-  `gui.rs` does it); `windowd` maps it read-only in any case and closes the handle. The program keeps its own handle
+  desogui does it); `windowd` maps it read-only in any case and closes the handle. The program keeps its own handle
   and mapping and draws whenever it likes.
 
 ## Program → windowd
@@ -61,17 +62,21 @@ The second byte of every request is reserved and must be **0** – anything else
 - **windowd never waits for a program:** an event that does not fit into the program's channel is dropped (the
   `dropped` counter); if it was a KEY or a BUTTON, RELEASED follows to every window of the program once its channel
   has room again (`released` counts those) – no key stays "pressed" because its release was lost.
-- **gui.rs** keeps up to 64 events that arrive while it waits for an answer. When more come, the oldest MOTION goes
+- **desogui** keeps up to 64 events that arrive while it waits for an answer. When more come, the oldest MOTION goes
   first; with none, the oldest event goes and `next()` returns RELEASED for its window before the rest. `create()`
   refuses a side under 32 or over 32767 itself (`ERROR_INVALID_ARGUMENT`, nothing sent).
 - **The end:** the program's channel closes (it ended or was killed) – its windows go, the rest of the desktop is
   drawn again. `windowd` ends – the program gets `ERROR_CLOSED`; a new `windowd` starts clean (no windows are carried
   over) – a program that wants a window again connects again.
 
-## A program with a window (user/lib/gui.rs)
+## A program with a window (desogui)
+
+`sdk/template/window.rs` is a whole one (`deso-build.sh new DIR --window`).
 
 ```rust
-let mut g = gui::Gui::connect()?;               // svc connect gui + version
+use desogui::{Event, Gui, Window};
+
+let mut g = Gui::connect()?;                    // svc connect gui + version
 let mut w = g.create(320, 200, "Hello")?;       // CREATE with a read-only handle, waits for CREATED
 w.fill(0, 0, 320, 200, 0x00_20_20_20);
 w.text(8, 8, "Hello", 0x00_FF_FF_FF);           // the DeSo Console font, 8 × 16 (also pixel, line, rect, circle, text_scaled)

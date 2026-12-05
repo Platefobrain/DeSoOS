@@ -306,6 +306,35 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.87.0 — 2026-12-05
+
+**Status: the window library moves into the SDK as `desogui`; a program with a window can be built outside the
+repository. Stable on QEMU (TCG and KVM).**
+
+### What is new (details: `CHANGELOG.md`)
+
+- `sdk/desogui`: the "gui 1.0" client, drawing and the DeSo Console font, next to `libdeso`; `clock`, `guitest` and
+  `windowd` use it; `user/lib/gui.rs`, `user/lib/guiproto.rs` and the kernel's own copy of the font removed.
+- `deso-build.sh new DIR --window` (the window template); `Window::in_memory` refuses a short buffer.
+- SDK TEST 3/3: the window template built with the SDK alone runs on DeSo OS through `init testgui`.
+
+### Tests (build machine, 2026-12-05)
+
+- `tests/test.sh` (TCG, 4 CPUs): **PASS**, 590 s (restart 26 s, USB restart 6 s, one stick 12 s, soak 131 s), 48/48
+  suites, ABI host 5/5, IVRS host 9/9, pkg host 6/6, 385 tests, soak leaks 0, errors 0. (The first TCG run did not
+  start: QEMU could not open the host forwarding port 127.0.0.1:58082, held by something else on the build machine
+  at that moment; the rerun was green.)
+- `ACCEL=kvm tests/test.sh`: **PASS**, 455 s (restart 14 s, USB restart 5 s, one stick 8 s, soak 126 s), the same
+  counts, soak leaks 0, errors 0.
+- `tests/sdk-test.sh`: **PASS**, 15/15 – the window template built with the SDK alone (37384 B), SDK TEST 3/3:
+  "sdkwindow: window 1 320x160 (desogui 0.1.0)", its first frame on the screen, exit 0.
+- `ACCEL=kvm tests/gui-mutants.sh`: **8/8** caught (windowd now links to desogui).
+- Sizes: with the library a crate of its own the compiler inlines differently – `guitest` 62048 → 57952 B, `clock`
+  37392 → 41488 B, `windowd` 52584 B.
+- Not run again for this release: the package, repository-build and IOMMU suites.
+
+---
+
 ## v0.86.1 — 2026-12-05
 
 **Status: a small fix release of the GUI library, and the v0.86.0 TLB TEST hang looked into. Stable on QEMU (TCG and

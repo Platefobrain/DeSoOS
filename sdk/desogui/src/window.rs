@@ -1,5 +1,5 @@
-// gui – windows for programs: the client side of "gui 1.0" (user/lib/guiproto.rs,
-// docs/gui/PROTOCOL.md) and simple drawing into a window's own buffer.
+// The client side of "gui 1.0" (proto.rs, docs/gui/PROTOCOL.md) and simple drawing into a
+// window's own buffer.
 //
 //     let mut g = Gui::connect()?;                  // svc connect gui, version checked
 //     let mut w = g.create(320, 200, "Hello")?;     // a buffer of our own, shared read-only
@@ -15,9 +15,8 @@
 // rest (as windowd does when its channel to the program is full) – the program then treats
 // every key and button as up, so nothing stays "pressed" because its release was lost.
 
-#![allow(dead_code)]
+use libdeso::*;
 
-use crate::deso::*;
 use crate::font;
 use crate::proto::{self, Event};
 
@@ -130,11 +129,15 @@ pub struct Window {
 }
 
 impl Window {
-    /// A window that is only memory (no windowd): `px` must hold w × h pixels and outlive it.
-    /// For drawing checks (guitest) – damage, title and close are not for it.
-    pub fn in_memory(px: &mut [u32], w: u32, h: u32) -> Window {
-        assert!(px.len() >= (w as usize) * (h as usize));
-        Window { id: 0, w, h, x: 0, y: 0, shm: 0, addr: px.as_mut_ptr() as u64, bytes: 0 }
+    /// A window that is only memory (no windowd) – for drawing checks and off-screen pictures;
+    /// damage, title and close are not for it.  None when `px` holds fewer than w × h pixels.
+    /// `px` must outlive the window.
+    pub fn in_memory(px: &mut [u32], w: u32, h: u32) -> Option<Window> {
+        let need = (w as usize).checked_mul(h as usize)?;
+        if px.len() < need {
+            return None;
+        }
+        Some(Window { id: 0, w, h, x: 0, y: 0, shm: 0, addr: px.as_mut_ptr() as u64, bytes: 0 })
     }
 
     pub fn pixels(&mut self) -> &mut [u32] {

@@ -47,6 +47,9 @@ To add one, create `user/bin/<name>.rs` (see `user/bin/hello.rs`) and run `./bui
 program library `libdeso` (`sdk/libdeso`) provides `println!`, files, directories, `spawn`/`wait`/`kill`,
 `sleep_ms`, `readkey`, arguments, and `Vec`/`String` via `extern crate alloc;`. A program outside the repository:
 `sdk/deso-build.sh new DIR` and `sdk/deso-build.sh build DIR/main.rs`, then copy it to `/disk/bin` (`docs/abi/SDK.md`).
+A program with a window: `sdk/deso-build.sh new DIR --window` – the window library `desogui` (`sdk/desogui`: connect to
+the window service, make a window, draw rectangles, circles, lines and text, read clicks and keys; `docs/gui/README.md`);
+the programs in the repository (`clock`, `guitest`, `windowd`) use the same library.
 
 ## Running in QEMU
 
@@ -404,7 +407,9 @@ programs; `run <program> <n>` starts n copies (1..16), e.g. `run xmm 16 &`.
 - `user/` - user-space programs (`bin/`) and the code they share (`lib/`).
 - `sdk/` - the SDK (copy it anywhere, `docs/abi/SDK.md`): the program library `libdeso` (ABI 1.1: system calls,
   handles, files, channels, services, time, the screen, output) and the linker script with the ABI note – every program links to
-  it –, a template and `deso-build.sh` (a program built outside the repository, offline); `sdk/compat/abi-1.0` – the
+  it –, the window library `desogui` (`sdk/desogui`: the "gui 1.0" client, drawing, the DeSo Console font – the kernel
+  console takes the font from there too), two templates (a plain program, a program with a window) and `deso-build.sh`
+  (a program built outside the repository, offline); `sdk/compat/abi-1.0` – the
   SDK of ABI 1.0 frozen, built and run by `tests/sdk-test.sh` on every later system.
 - `common/` - code shared by different parts of DeSo OS: ELF parsing (boot loader, kernel), DeSoCrypto
   (`common/desocrypto/`, kernel and programs) and DeSoTLS (`common/desotls/`, programs; the kernel only in its tests).

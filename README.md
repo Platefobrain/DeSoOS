@@ -1,4 +1,4 @@
-# DeSo OS <img src="https://img.shields.io/badge/version-0.86.1-1f6feb?style=for-the-badge" alt="Version 0.86.1">
+# DeSo OS <img src="https://img.shields.io/badge/version-0.87.0-1f6feb?style=for-the-badge" alt="Version 0.87.0">
 <p>
   Written from scratch in Rust: its own boot loader, kernel, file system, TCP/IP, TLS 1.3, authenticated time and a
   graphical desktop
@@ -99,5 +99,5 @@ The desktop with `clock` in QEMU (1280 × 800) – Ctrl+Alt+F2 shows it, Ctrl+Al
 
 DeSo OS is licensed under the GNU General Public License v3 or later (`GPL-3.0-or-later`); full text in `LICENSE`.
 
-The console font, DeSo Console (`kernel/drivers/DeSoConsole-Regular.ttf`, and `kernel/drivers/font.rs` generated
+The console font, DeSo Console (`sdk/desogui/font/DeSoConsole-Regular.ttf`, and `sdk/desogui/src/font.rs` generated
 from it), is part of DeSo OS under the same license.
