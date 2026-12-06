@@ -708,6 +708,11 @@ list lock. Code: `kernel/user/waitset.rs` (`Observers`, `IrqSpinLock` at level `
   - the device has an in-kernel driver (virtio disk, NVMe, the graphics card with the framebuffer),
   - mass storage class (0x01) – **always**, even without a driver (protects disks on real hardware),
   - bridges (0x06) and the interrupt controller – changing their settings breaks the whole system.
+
+  A claimed device is woken before the service sees it (`pci::Device::wake`, as Linux's `pci_enable_device`):
+  power state D0 if the firmware left it in D3 (10 ms, then its BARs written back – leaving D3 resets them) and
+  memory decoding on. Otherwise every register of a device the firmware does not use may read as all ones. A
+  change is logged (`[PCI] … handed to a service: power state D3 -> D0, memory decoding on`).
 - **`dev_info(dev, out)`** – vendor, device, class, BAR sizes, whether MSI is present.
 - **`dev_map(dev, bar)`** → an address in the process mmap area: the registers of a memory BAR, **uncached (UC),
   never executable**. Pages containing the MSI-X table / PBA are skipped – writing there could direct an

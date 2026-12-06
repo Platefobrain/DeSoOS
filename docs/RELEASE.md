@@ -300,7 +300,7 @@ timings move by ±15% from run to run on the same build).
 - the volume is the service's (0–100 onto the converters' amplifiers), not a program's; no system volume or mute key
 - no jack detection: every analog output found plays at once (speakers and headphones together)
 - the firmware's pin configuration is trusted; codec-specific fixes (extra codec registers, GPIO) are not applied –
-  checked on QEMU only so far, not on the test laptop
+  enough for QEMU and the test laptop's codec (speaker and headphones play); other laptops may need them
 - the kernel gives Ring 3 drivers no INTx: a controller without MSI is polled every 5 ms (tested in QEMU with
   `msi=off`)
 - the position is the frames the controller has read from memory, a little ahead of what is heard
@@ -316,6 +316,40 @@ timings move by ±15% from run to run on the same build).
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
 
 ---
+
+## v0.88.3 — 2026-12-06
+
+**Status: sound on the test laptop – speaker and headphones play. A claimed device is woken (memory decoding on, D0)
+before its service touches it. Stable on QEMU (TCG and KVM) and on the Legion.**
+
+### What is new (details: `CHANGELOG.md`)
+
+- `dev_claim` wakes the device (`pci::Device::wake`): power state D0 if it was in D3, memory decoding on – the
+  firmware left both HD Audio controllers of the laptop not decoding, so every register read as all ones and both
+  audiod instances failed at the reset (`controller did not enter reset`, 5 times, then `broken`).
+- audiod says when the registers read as all ones.
+- `tests/README.md`: reserving the host test ports (a VPN client had taken one).
+
+### Tests
+
+- `tests/test.sh` (TCG, 4 CPUs): **PASS**, 572 s (audio without MSI 7 s, restart 24 s, USB restart 6 s, one stick 9 s,
+  soak 131 s), 49/49 suites, ABI host 5/5, IVRS host 9/9, pkg host 6/6, audio WAV 1/1, audio without MSI 1/1,
+  390 tests, soak leaks 0, errors 0. AUDIO WAV TEST: 1000.00 Hz, 978 ms.
+- `ACCEL=kvm tests/test.sh`: **PASS**, 463 s (audio without MSI 6 s, restart 13 s, USB restart 5 s, one stick 8 s,
+  soak 125 s), the same counts, soak leaks 0, errors 0. AUDIO WAV TEST: 1000.00 Hz, 978 ms.
+- **Legion 5 (Ryzen 7 4800H), regular build from the Wilk stick:** `[PCI] 01:00.1: handed to a service: memory decoding
+  on`, the same for 05:00.6. audio1 = 05:00.6 (1022:15e3, HD Audio 1.0, 4 / 4 streams, 64-bit DMA, MSI): codec
+  10ec:0257 (ALC257), speaker = pin 0x14 <- converter 0x02, headphones = pin 0x21 <- converter 0x02, BDL check 9 bad
+  lists refused, stream check 8 periods of 1024 frames in 170 ms, 8 interrupts (MSI). audio0 = 01:00.1 (10de:1aeb,
+  codec 10de:0099): no analog output – "no driver". `tone 440` (48000 frames) and `tone 1000 3000` (144000 frames),
+  0 underruns, heard from the speaker; with headphones in, from both at once. `kill audio1` – restarted (pid 39), the
+  same lines, `tone 440` plays. The rest as before (3 xHCI, the stick as /disk, network by DHCP in 15.7 s, time from
+  3 NTS servers).
+- Not checked on the laptop: the volume (no command sets it yet – only programs over "audio 1.0"), `play`.
+
+### Performance
+
+No change worth noting against v0.88.2 (all within the usual noise).
 
 ## v0.88.2 — 2026-12-06
 

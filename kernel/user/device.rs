@@ -44,6 +44,17 @@ impl DevClaim {
                 return Err(e);
             }
         };
+        // Awake and decoding before the service reads its first register.
+        let dev = &pci::devices()[index];
+        let (state, off) = dev.wake();
+        if state != 0 || off {
+            crate::serial_println!(
+                "[PCI] {}: handed to a service: {}{}",
+                dev.address,
+                if state != 0 { alloc::format!("power state D{} -> D0", state) } else { alloc::string::String::new() },
+                if off { if state != 0 { ", memory decoding on" } else { "memory decoding on" } } else { "" }
+            );
+        }
         Ok(DevClaim {
             index,
             dma: SpinLock::new("dma-buffers", level::PROCESS, (Vec::new(), 0, domain)),

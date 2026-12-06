@@ -39,6 +39,7 @@ pub const REG_CAPABILITIES: u8 = 0x34;
 pub const REG_INTERRUPT_LINE: u8 = 0x3C;
 pub const REG_INTERRUPT_PIN: u8 = 0x3D;
 
+pub const CAP_PM: u8 = 0x01;
 pub const CAP_MSI: u8 = 0x05;
 pub const CAP_MSIX: u8 = 0x11;
 
@@ -371,6 +372,56 @@ impl Device {
         if let Some(cap) = self.find_capability(CAP_MSIX) {
             let ctrl = read16(self.address, cap + 2);
             write16(self.address, cap + 2, ctrl & !(1 << 15));
+        }
+    }
+
+    /// A device handed to a service: power state D0 and memory decoding on (what Linux's
+    /// pci_enable_device does) – the firmware may leave a device it does not use asleep (D3)
+    /// or not decoding, and then every register reads as all ones.  Leaving D3 resets the
+    /// device's configuration, so the BARs are written back.  Returns (the power state found,
+    /// whether decoding was off).
+    pub fn wake(&self) -> (u8, bool) {
+        let mut state = 0;
+        if let Some(cap) = self.find_capability(CAP_PM) {
+            let pmcsr = read16(self.address, cap + 4);
+            state = (pmcsr & 3) as u8;
+            if state != 0 {
+                // Bits 1:0 = 0 (D0); PME_Status (bit 15) is write-1-to-clear – cleared too.
+                write16(self.address, cap + 4, pmcsr & !3);
+                // D3hot -> D0: 10 ms before the device may be touched (PCI PM 1.2, 5.6.1).
+                let start = crate::arch::x86_64::clock::stamp();
+                while crate::arch::x86_64::clock::elapsed_us(start) < 10_000 {
+                    core::hint::spin_loop();
+                }
+                self.restore_bars();
+            }
+        }
+        let cmd = self.command();
+        let off = cmd & CMD_MEMORY == 0;
+        if off {
+            self.set_command(cmd | CMD_MEMORY);
+        }
+        (state, off)
+    }
+
+    /// The memory BARs as they were found at boot (after a reset to D0 they may read 0).
+    fn restore_bars(&self) {
+        let mut i = 0;
+        while i < 6 {
+            let reg = REG_BAR0 + (i as u8) * 4;
+            match self.bars[i] {
+                Bar::Memory { base, prefetchable, is64, .. } => {
+                    let flags = if is64 { 0b100 } else { 0 } | if prefetchable { 0b1000 } else { 0 };
+                    write32(self.address, reg, (base as u32 & 0xFFFF_FFF0) | flags);
+                    if is64 && i + 1 < 6 {
+                        write32(self.address, reg + 4, (base >> 32) as u32);
+                        i += 1;
+                    }
+                }
+                Bar::Io { port, .. } => write32(self.address, reg, port as u32 | 1),
+                Bar::None => {}
+            }
+            i += 1;
         }
     }
 

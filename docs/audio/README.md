@@ -5,9 +5,9 @@ DeSo OS plays sound through `/bin/audiod`, a driver for HD Audio controllers tha
 controller (registers, an MSI interrupt, DMA buffers in the device's IOMMU domain) and takes it back when audiod ends
 – it knows nothing about sound.
 
-State (v0.88.1): the driver (controller, codecs, one output stream) and the protocol for programs – "audio 1.0",
-byte by byte in [`PROTOCOL.md`](PROTOCOL.md) – with `tone` and `play`, tested in QEMU. The test laptop's codec comes
-next (v0.88.x).
+State (v0.88.3): the driver (controller, codecs, one output stream) and the protocol for programs – "audio 1.0",
+byte by byte in [`PROTOCOL.md`](PROTOCOL.md) – with `tone` and `play`, tested in QEMU and on the test laptop (its
+codec plays through the speaker and the headphones; a graphics card's HDMI audio is "no driver").
 
 ```
 tone 440          a 440 Hz tone for 1 s
@@ -157,6 +157,6 @@ and at most 256 KiB. A list that fails is never programmed.
   other WAV files – no conversion)
 - the volume is the service's, not a program's; no system volume control or mute key
 - no jack detection: every analog output found plays (speakers and headphones together)
-- the firmware's pin configuration is trusted; codec-specific fixes (extra codec registers, GPIO) are not applied yet;
-  checked in QEMU only so far – the test laptop's codec is the next step
+- the firmware's pin configuration is trusted; codec-specific fixes (extra codec registers, GPIO) are not applied yet –
+  the test laptop's codec needs none; other machines may
 - no INTx: a controller without MSI is polled every 5 ms

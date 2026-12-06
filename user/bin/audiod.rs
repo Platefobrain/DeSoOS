@@ -398,7 +398,11 @@ impl Hda {
         self.wr16(STATESTS, 0x7FFF);
         self.wr32(GCTL, self.rd32(GCTL) & !GCTL_CRST);
         if !self.wait_for(100, |h| h.rd32(GCTL) & GCTL_CRST == 0) {
-            return Err("controller did not enter reset");
+            return Err(if self.rd32(GCTL) == u32::MAX {
+                "controller did not enter reset - its registers read as all ones (not decoding or powered down)"
+            } else {
+                "controller did not enter reset"
+            });
         }
         sleep_ms(1);
         self.wr32(GCTL, self.rd32(GCTL) | GCTL_CRST);

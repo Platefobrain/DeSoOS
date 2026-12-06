@@ -2,6 +2,26 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.88.3 — 2026-12-06 (the sound controllers on the test laptop: a claimed device is woken first)
+
+On the test laptop both HD Audio controllers (the graphics card's 01:00.1 and the chipset's 05:00.6) failed at once:
+`controller did not enter reset`, five times each, then `broken`. In QEMU the firmware turns every device on; on real
+hardware a controller the firmware does not use may be left asleep (D3) or not decoding its registers – then every
+register reads as all ones and the reset bit never clears. The kernel only turned decoding on with bus mastering
+(`dma_alloc` / `irq_bind`), and audiod resets the controller before either.
+
+- **`dev_claim` wakes the device** (`pci::Device::wake`, as Linux's `pci_enable_device`): power state D0 if it was in
+  D3 (10 ms, then the BARs written back), memory decoding on; a change is logged
+  (`[PCI] 05:00.6: handed to a service: power state D3 -> D0, memory decoding on`).
+- audiod: when the reset fails and the registers read as all ones, it says so.
+- On the test laptop the cause was memory decoding: `[PCI] 01:00.1` and `05:00.6: handed to a service: memory decoding
+  on` (both were in D0). Then audio1 (05:00.6, codec 10ec:0257): speaker pin 0x14 and headphones pin 0x21, both from
+  converter 0x02, MSI, the stream check 8 periods in 170 ms with 8 interrupts; `tone 440` and `tone 1000 3000` heard
+  (48000 / 144000 frames, 0 underruns) – with headphones in, from the speaker and the headphones at once (no jack
+  detection yet); `kill audio1` – restarted, plays again. audio0 (01:00.1, the graphics card's codec 10de:0099): no
+  analog output – "no driver", not restarted.
+- `tests/README.md`: the host test ports can be taken by another program (a VPN client held 58638) – how to reserve them.
+
 ## v0.88.2 — 2026-12-06 (handle 0 is never "no handle": usbd and timekeeper; `play` cannot underflow)
 
 From a code review of v0.88.1 – the pattern that broke audiod without MSI, looked for everywhere:

@@ -103,6 +103,18 @@ last known good time, and the ESP is unchanged byte for byte; `logs/test-onestic
 lines (services, USB, rights, crypto, random numbers, certificates, TLS, DeSoFS, soak) copied into `docs/RELEASE.md`. Logs: `logs/test.log`,
 `logs/test-audio-nomsi.log`, `logs/test-restart.log`, `logs/test-soak.log`. Exit code: 0 PASS, 1 FAIL, 2 timeout, 3 QEMU stopped otherwise or a host test server could not get its ports.
 
+The host test servers use ports 53530 and 58080–58660, inside Linux's range for temporary ports (32768–60999): another
+program (a VPN client, a browser) may take one of them by chance, and the run stops before QEMU with "host test servers
+not listening". `sudo ss -uanp | grep PORT` shows who holds it. To keep them free – until the next reboot, or for good
+in `/etc/sysctl.d/`:
+
+```
+sudo sysctl -w net.ipv4.ip_local_reserved_ports=53530,58080-58660
+echo "net.ipv4.ip_local_reserved_ports = 53530,58080-58660" | sudo tee /etc/sysctl.d/90-deso-tests.conf
+```
+
+A program already holding a port keeps it until it is restarted.
+
 `soak.sh` starts QEMU with the fw_cfg phase `soak <seconds> <seed>`: the boot tests are skipped and `/bin/soak`
 (`user/bin/soak.rs`) runs its workers (files and snapshots on DeSoFS, services killed and checked, network, processes
 and IPC) with a checkpoint every 30 minutes (leaks, `desofs check`). Log `logs/soak.log`; exit code 0 PASS, 1 FAIL, 2
