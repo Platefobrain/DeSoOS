@@ -2434,7 +2434,7 @@ byte by byte). In short:
   converters' output amplifiers, 100 = their 0 dB, never above. `tone` and `play` use `user/lib/sound.rs`.
 
 Tests: AUDIO TEST (`kernel/user/test_audio.rs`, `/bin/audiotest` through the real init; QEMU `intel-hda` +
-`hda-output`), AUDIO WAV TEST (`tests/audio-wav.py` – the tone in QEMU's recording), `tests/audio-mutants.sh`.
+`hda-output`, once more with `msi=off` – audiod polling), AUDIO WAV TEST (`tests/audio-wav.py` – the tone in QEMU's recording), `tests/audio-mutants.sh`.
 
 ## Future: graphics
 

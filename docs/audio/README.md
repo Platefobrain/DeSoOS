@@ -5,14 +5,15 @@ DeSo OS plays sound through `/bin/audiod`, a driver for HD Audio controllers tha
 controller (registers, an MSI interrupt, DMA buffers in the device's IOMMU domain) and takes it back when audiod ends
 – it knows nothing about sound.
 
-State (v0.88.0): the driver (controller, codecs, one output stream) and the protocol for programs – "audio 1.0",
+State (v0.88.1): the driver (controller, codecs, one output stream) and the protocol for programs – "audio 1.0",
 byte by byte in [`PROTOCOL.md`](PROTOCOL.md) – with `tone` and `play`, tested in QEMU. The test laptop's codec comes
 next (v0.88.x).
 
 ```
 tone 440          a 440 Hz tone for 1 s
 tone 1000 250     1000 Hz for 250 ms
-play /usb0/a.wav  a WAV file: PCM, 48000 Hz, 2 channels, 16 bits (anything else is refused, saying what it is)
+play /usb0/a.wav  a WAV file: PCM, 48000 Hz, 2 channels, 16 bits (anything else is refused, saying what it is;
+                  so is a cut file, data that is not whole frames and a chunk past the RIFF length)
 ```
 
 ## Who does what
@@ -92,7 +93,8 @@ audiod starts at 100).
 
 MSI when the controller has it (`irq_bind`); the kernel does not give Ring 3 drivers INTx (line) interrupts, so a
 controller without MSI is driven by **polling**: audiod reads the stream status every 5 ms. Which one is used is in
-the first line (`MSI` / `no MSI - polling`) and in the stream check line. Every event reads the controller's
+the first line (`MSI` / `no MSI - polling`) and in the stream check line (with polling: 0 interrupts); `tests/test.sh`
+starts QEMU once with `intel-hda,msi=off` to test it. Every event reads the controller's
 interrupt status and clears the stream's (SDnSTS); a FIFO or descriptor error stops the check with its name.
 
 ## DMA and the BDL
@@ -131,10 +133,15 @@ and at most 256 KiB. A list that fails is never programmed.
   /bin/audiotest`: init starts `audio0` – reset, the output, the BDL check, the stream check with MSI; then audiotest
   (`user/bin/audiotest.rs`) drives "audio 1.0": the version and status; every refusal of the table in PROTOCOL.md and a
   second program; the volume (100 = the amplifier's 0 dB, 50 below it, 0 muted, 101 refused); `tone 1000 1000` through
-  the shell (48000 frames played); `play` with a good file, a 44100 Hz file and a file that is not WAV; a program that
+  the shell (48000 frames played); reserved bytes not 0 and DRAIN / VOLUME / POSITION not 4 bytes refused; `play` with
+  a good file, a 44100 Hz file, a file that is not WAV, a cut file, data that is not whole frames and a chunk past the
+  RIFF length (all five refused before anything is played); a program that
   closes while it plays (the controller's RUN bit is 0 afterwards); `kill audio0` while it plays (the program gets
   `ERROR_CLOSED`, the new audiod reports and resets the stream left running); 16 bad messages close a connection
   (part 1). After init ends: the controller free, bus mastering off, the MSI vector and every DMA frame back (part 2).
+- **AUDIO TEST without MSI** (`tests/test.sh`, after the first start, `logs/test-audio-nomsi.log`): QEMU with
+  `intel-hda,msi=off` and only AUDIO TEST (phase `audio`); audiod must say `no MSI - polling`, its stream check
+  `0 interrupts (polling)`, and pass every check of audiotest the same way.
 - **AUDIO WAV TEST** (`tests/audio-wav.py`, run by `tests/test.sh` after the first start): in the recording, the
   tone is 1000 Hz ±1 % (rising zero crossings), 1000 ms ±5 %, both channels equal, no near-silent run over 1 ms inside
   it – an underrun would leave a hole.

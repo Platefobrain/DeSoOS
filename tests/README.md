@@ -38,7 +38,7 @@ tests/soak.sh              the soak test: everything at once, 1 hour with KVM (D
 QEMU runs with `-device amd-iommu,intremap=off` (first on the command line; the other PCI devices have fixed slots:
 e1000e 00:03, virtio-blk 00:04, NVMe 00:05, edu 00:06, xhci 00:07, a second edu 00:08, a third 00:09, an HD Audio
 controller `intel-hda` with an output codec `hda-output` 00:0a – MSI, its sound to `logs/test-audio.wav`; only in the
-first start, which runs the suites) – the IOMMU is on for every
+first start, which runs the suites, and in the audio start without MSI – `msi=off`) – the IOMMU is on for every
 suite and the services' devices (e1000e, xhci, edu, intel-hda) live in their own domains. IOMMU TEST (13 checks): detection,
 isolation of edu (its buffer reachable, a write and a read outside not – QEMU 8.2 logs no fault for them; the buffer
 still allocated when the domain goes), a claim ended during a transfer (the entry's and the domain's invalidations and
@@ -76,8 +76,10 @@ does not read (RELEASED once there is room), `/bin/clock` (its window on the scr
 exit 0).  AUDIO TEST checks the sound service (`docs/audio/`): `/bin/audiotest` through the real init – init
 starts `audio0` for the HD Audio controller, audiod resets it, starts CORB/RIRB, finds the codec's analog output,
 checks its own BDL check (9 bad lists) and runs one output stream with MSI; then "audio 1.0": the version and status,
-every refusal and a second program, the volume (0 dB at 100, below at 50, muted at 0, 101 refused), `tone 1000 1000`
-through the shell (48000 frames), `play` with a good file and two it must refuse, a program that closes while it
+every refusal and a second program, reserved bytes not 0 and DRAIN / VOLUME / POSITION not 4 bytes, the volume (0 dB
+at 100, below at 50, muted at 0, 101 refused), `tone 1000 1000` through the shell (48000 frames), `play` with a good
+file and five it must refuse (44100 Hz, not WAV, cut short, data not whole frames, a chunk past the RIFF length), a
+program that closes while it
 plays (the controller's RUN bit 0 afterwards), `kill audio0` while it plays (the program gets ERROR_CLOSED, init
 restarts audiod, the new one reports and resets the stream left running), 16 bad messages close a connection; after
 init ended: the controller free, bus mastering off, the MSI vector and every DMA frame back.  AUDIO WAV TEST
@@ -91,14 +93,15 @@ through the real init (`docs/abi/SERVICES.md`: `/bin/prototest` against init, ne
 program through `common/elf.rs` against the kernel loader; before QEMU, PKG HOST TEST does the same on the host
 (`tools/desopkg.py --test`, `tests/pkg/pkgfmt-host.sh`, `logs/test-pkg.log`).
 
-After a passing run QEMU starts a second time on the same test disk (RESTART TEST: DeSoFS data must survive a real
+After a passing first start QEMU starts once with only AUDIO TEST and `intel-hda,msi=off` (audiod polls, 0 interrupts,
+the same checks; `logs/test-audio-nomsi.log`).  After a passing run QEMU starts a second time on the same test disk (RESTART TEST: DeSoFS data must survive a real
 restart), a third time without the virtio and NVMe disks (USB RESTART TEST: the writable USB stick becomes /disk by
 itself, with its last known good time; `logs/test-usbrestart.log`), twice from an image made by `tools/mkusb.py` – the
 code of `make-usb.sh --with-disk` – with nothing else attached (ONE STICK TEST: UEFI boots the image's ESP, `/usb0` is
 that ESP read-only, `/disk` its "DeSo system" partition read-write; the second start finds the first one's file and
 last known good time, and the ESP is unchanged byte for byte; `logs/test-onestick.log`), then a short soak runs (2 minutes, `soak.sh` on a RAM disk). The end of the output has the summary and the `[RESULT-…]`
 lines (services, USB, rights, crypto, random numbers, certificates, TLS, DeSoFS, soak) copied into `docs/RELEASE.md`. Logs: `logs/test.log`,
-`logs/test-restart.log`, `logs/test-soak.log`. Exit code: 0 PASS, 1 FAIL, 2 timeout, 3 QEMU stopped otherwise or a host test server could not get its ports.
+`logs/test-audio-nomsi.log`, `logs/test-restart.log`, `logs/test-soak.log`. Exit code: 0 PASS, 1 FAIL, 2 timeout, 3 QEMU stopped otherwise or a host test server could not get its ports.
 
 `soak.sh` starts QEMU with the fw_cfg phase `soak <seconds> <seed>`: the boot tests are skipped and `/bin/soak`
 (`user/bin/soak.rs`) runs its workers (files and snapshots on DeSoFS, services killed and checked, network, processes

@@ -1,12 +1,15 @@
 // Test of the sound service.  The kernel runs it via `init test /bin/audiotest` (init with
 // HW_ROOT, audiotest instead of the shell, with the svc channel in slot 3).  QEMU gives one
 // HD Audio controller with an output codec (tests/test.sh), so init starts `audio0`.
-// Checks "audio 1.0" (docs/audio/PROTOCOL.md): the version and audiod's status; the refusals (a
-// wrong format, rate, channel count, a buffer not a multiple of 4 or too large, DATA before OPEN,
-// an unknown message, a second program, DATA not a multiple of 4, more DATA than the buffer);
+// Checks "audio 1.0" (docs/audio/PROTOCOL.md): the version and audiod's status (MSI, or polling
+// when the controller has no MSI – tests/test.sh starts QEMU once more with msi=off); the refusals
+// (a wrong format, rate, channel count, a buffer not a multiple of 4 or too large, DATA before
+// OPEN, an unknown message, a second program, DATA not a multiple of 4, more DATA than the
+// buffer, reserved bytes not 0, DRAIN / VOLUME / POSITION not 4 bytes);
 // the volume (100 = the amplifier's 0 dB, 50 below it, 0 = mute; what was set comes back);
 // `tone 1000 1000` through the shell (48000 frames played – tests/audio-wav.py then checks the
-// sine in the recording); `play` with a good file and two it must refuse; the stream stops when
+// sine in the recording); `play` with a good file and five it must refuse (44100 Hz, not WAV,
+// cut short, data not whole frames, a chunk past the RIFF length); the stream stops when
 // a program goes; `kill audio0` while it plays – the program gets ERROR_CLOSED, init restarts
 // audiod, the new one answers (and reports the stream the old one left running – the kernel's
 // AUDIO TEST reads that line); 16 bad messages close a connection.
@@ -137,16 +140,22 @@ fn shell_cmd(cmd: &str, out: &mut [u8]) -> (u64, usize) {
 
 /// A WAV file of `frames` silent frames with the given rate / channels / bits.
 fn write_wav(path: &str, rate: u32, ch: u16, bits: u16, frames: u32) -> bool {
+    let data = frames * (ch as u32 * bits as u32 / 8);
+    write_wav_ex(path, rate, ch, bits, 36 + data, data, data as usize)
+}
+
+/// A WAV header whose RIFF and data lengths say `riff` and `data_len`, then `bytes` bytes of
+/// silence (unequal lengths make broken files).
+fn write_wav_ex(path: &str, rate: u32, ch: u16, bits: u16, riff: u32, data_len: u32, bytes: usize) -> bool {
     let fd = open(path, O_WRITE | O_CREATE | O_TRUNC);
     if fd < 0 {
         return false;
     }
     let fd = fd as u64;
     let block = ch as u32 * bits as u32 / 8;
-    let data = frames * block;
     let mut h = [0u8; 44];
     h[0..4].copy_from_slice(b"RIFF");
-    h[4..8].copy_from_slice(&(36 + data).to_le_bytes());
+    h[4..8].copy_from_slice(&riff.to_le_bytes());
     h[8..16].copy_from_slice(b"WAVEfmt ");
     h[16..20].copy_from_slice(&16u32.to_le_bytes());
     h[20..22].copy_from_slice(&1u16.to_le_bytes());
@@ -156,10 +165,10 @@ fn write_wav(path: &str, rate: u32, ch: u16, bits: u16, frames: u32) -> bool {
     h[32..34].copy_from_slice(&(block as u16).to_le_bytes());
     h[34..36].copy_from_slice(&bits.to_le_bytes());
     h[36..40].copy_from_slice(b"data");
-    h[40..44].copy_from_slice(&data.to_le_bytes());
+    h[40..44].copy_from_slice(&data_len.to_le_bytes());
     let mut ok = write(fd, &h) == 44;
     let zeros = [0u8; 4096];
-    let mut left = data as usize;
+    let mut left = bytes;
     while ok && left > 0 {
         let k = left.min(zeros.len());
         ok = write(fd, &zeros[..k]) == k as i64;
@@ -190,11 +199,41 @@ fn main(_args: Args) -> i32 {
     let a0 = wait_running("audio0", 5000, |p, _| p != 0);
     check!(n, a0.is_some(), "audio0 not running: {:?}", svc_state("audio0"));
     let (pid0, r0) = a0.unwrap_or((0, 0));
-    let a = connect();
-    check!(n, a.is_some(), "audio0 does not answer \"version\" with \"audio 1.0\"");
+    // The first connection says exactly what went wrong (connect, the answer, how long it took).
+    let t0 = uptime_ms();
+    let a: Result<u64, (&str, i64)> = match svc_connect("audio0") {
+        Ok(c) => match version(c, 10_000) {
+            Ok(true) => Ok(c),
+            Ok(false) => {
+                close(c);
+                Err(("an answer that is not \"audio 1.x\"", 0))
+            }
+            Err(e) => {
+                close(c);
+                Err(("version", e))
+            }
+        },
+        Err(e) => Err(("svc_connect", e)),
+    };
+    let (what, e) = a.err().unwrap_or(("", 0));
+    if a.is_err() {
+        // What audiod is doing: its state, CPU time and switches, twice a second apart.
+        for _ in 0..2 {
+            let (_, k) = shell_cmd("ps", &mut out);
+            for l in core::str::from_utf8(&out[..k]).unwrap_or("").lines() {
+                if l.contains("PID") || l.contains("audiod") || l.contains("audio0") {
+                    println!("audiotest: ps: {}", l.trim_end());
+                }
+            }
+            sleep_ms(1000);
+        }
+    }
+    check!(n, a.is_ok(), "audio0 does not answer \"version\" with \"audio 1.0\": {} {} after {} ms, service {:?}", what, strerror(e), uptime_ms() - t0, svc_state("audio0"));
     let a = a.unwrap_or(0);
     let s = status(a, &mut st);
-    check!(n, field(s, "mode") == "msi" && field(s, "run") == "0" && field(s, "open") == "0", "status at start: {:?}", s);
+    // MSI, or polling (no interrupts at all) on a controller without MSI.
+    let polling = field(s, "mode") == "polling";
+    check!(n, (field(s, "mode") == "msi" || (polling && field(s, "irqs") == "0")) && field(s, "run") == "0" && field(s, "open") == "0", "status at start: {:?}", s);
 
     // 2. Refusals before OPEN: each is ERROR(-22) naming the request.
     let bad_open = [
@@ -246,6 +285,30 @@ fn main(_args: Args) -> i32 {
     check!(n, sent && refused(a, &d, ap::E_NO_SPACE, ap::DATA), "DATA past the 8 KiB buffer not refused (no room)");
     close(a);
 
+    // 5b. Reserved bytes must be 0 and the short requests exactly 4 bytes (a new connection: the
+    // refusals above count towards the 16 bad messages).
+    let a = connect().unwrap_or(0);
+    let mut open_res = ap::open_msg(ap::FORMAT_S16_LE, 48000, 2, 65536);
+    open_res[10] = 1;
+    let bad_before: [(&str, &[u8], u8); 3] = [
+        ("OPEN with bytes 10-11 not 0", &open_res, ap::OPEN),
+        ("VOLUME of 5 bytes", &[ap::VOLUME, 0, 50, 0, 0], ap::VOLUME),
+        ("VOLUME with byte 3 not 0", &[ap::VOLUME, 0, 50, 1], ap::VOLUME),
+    ];
+    for (what, m, req) in bad_before.iter() {
+        check!(n, refused(a, m, ap::E_INVALID_ARGUMENT, *req), "{} not refused", what);
+    }
+    check!(n, Client::open(a, 8192).is_ok(), "OPEN after the refused ones");
+    let bad_after: [(&str, &[u8], u8); 3] = [
+        ("DATA with header byte 2 not 0", &[ap::DATA, 0, 1, 0, 0, 0, 0, 0], ap::DATA),
+        ("DRAIN of 5 bytes", &[ap::DRAIN, 0, 0, 0, 0], ap::DRAIN),
+        ("POSITION of 8 bytes", &[ap::POSITION_REQUEST, 0, 0, 0, 0, 0, 0, 0], ap::POSITION_REQUEST),
+    ];
+    for (what, m, req) in bad_after.iter() {
+        check!(n, refused(a, m, ap::E_INVALID_ARGUMENT, *req), "{} not refused", what);
+    }
+    close(a);
+
     // 6. tone through the shell: the whole tone played (it goes to the recording).
     let (code, k) = shell_cmd("tone 1000 1000", &mut out);
     let text = core::str::from_utf8(&out[..k]).unwrap_or("").trim();
@@ -282,7 +345,25 @@ fn main(_args: Args) -> i32 {
     let (code, k) = shell_cmd("play /tmp/notwav.wav", &mut out);
     let text = core::str::from_utf8(&out[..k]).unwrap_or("").trim();
     check!(n, code == 0 && text.contains("not a WAV file") && !text.contains("frames played"), "play /tmp/notwav.wav: {:?}", text);
-    for f in ["/tmp/a48.wav", "/tmp/a44.wav", "/tmp/notwav.wav"] {
+    // Broken files: refused before anything is played, saying why.
+    check!(
+        n,
+        write_wav_ex("/tmp/cut.wav", 48000, 2, 16, 36 + 48000, 48000, 1000)
+            && write_wav_ex("/tmp/odd.wav", 48000, 2, 16, 36 + 4002, 4002, 4002)
+            && write_wav_ex("/tmp/long.wav", 48000, 2, 16, 36 + 400, 48000, 48000),
+        "writing the broken WAV files"
+    );
+    let broken = [
+        ("/tmp/cut.wav", "play /tmp/cut.wav", "the file is cut"),
+        ("/tmp/odd.wav", "play /tmp/odd.wav", "not a whole number of frames"),
+        ("/tmp/long.wav", "play /tmp/long.wav", "goes past the end of the RIFF data"),
+    ];
+    for (_, cmd, why) in broken.iter() {
+        let (code, k) = shell_cmd(cmd, &mut out);
+        let text = core::str::from_utf8(&out[..k]).unwrap_or("").trim();
+        check!(n, code == 0 && text.contains(why) && !text.contains("frames played"), "{}: must be refused with {:?}: {:?}", cmd, why, text);
+    }
+    for f in ["/tmp/a48.wav", "/tmp/a44.wav", "/tmp/notwav.wav", "/tmp/cut.wav", "/tmp/odd.wav", "/tmp/long.wav"] {
         unlink(f);
     }
 
@@ -342,8 +423,9 @@ fn main(_args: Args) -> i32 {
     close(a);
 
     println!(
-        "audiotest: {} checks OK, {}; audio0 restarted after a kill while playing (pid {} -> {})",
+        "audiotest: {} checks OK ({}), {}; audio0 restarted after a kill while playing (pid {} -> {})",
         n,
+        if polling { "polling" } else { "MSI" },
         core::str::from_utf8(&tl[..tlen]).unwrap_or(""),
         pid0,
         a1.map(|a| a.0).unwrap_or(0)

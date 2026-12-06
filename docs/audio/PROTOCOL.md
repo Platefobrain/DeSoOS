@@ -27,7 +27,9 @@ outputs has no running service – its connection is closed).
 
 ## Messages
 
-Every message is one channel message, little-endian; byte 0 is the type, byte 1 is always 0.
+Every message is one channel message, little-endian; byte 0 is the type, byte 1 is always 0. Every byte shown as 0
+(and every byte of a field not listed) must be 0, and a message must have exactly its length – anything else is
+refused, so these bytes can get a meaning later without old programs being misread.
 
 ### Program → audiod
 
@@ -35,9 +37,9 @@ Every message is one channel message, little-endian; byte 0 is the type, byte 1 
 |---|---|---|
 | OPEN 1 | 16 | 2: format u16 (1 = S16_LE), 4: rate u32, 8: channels u16, 10: 0 u16, 12: buffer u32 |
 | DATA 2 | 4 + n | n = 4 … 4092 bytes of frames (a multiple of 4), after a 4-byte header (2, 0, 0, 0) |
-| DRAIN 3 | 4 | play out everything queued; DRAINED when the last frame was taken |
-| VOLUME 4 | 4 | 2: volume u8 (0–100) – also before OPEN; it stays for the service's life |
-| POSITION 5 | 4 | asks for a POSITION |
+| DRAIN 3 | 4 | (3, 0, 0, 0): play out everything queued; DRAINED when the last frame was taken |
+| VOLUME 4 | 4 | 2: volume u8 (0–100), 3: 0 – also before OPEN; it stays for the service's life |
+| POSITION 5 | 4 | (5, 0, 0, 0): asks for a POSITION |
 
 ### audiod → program
 
@@ -70,11 +72,12 @@ silence before DRAIN is an **underrun** (the program did not send in time) – c
 
 | Request | Refused with | When |
 |---|---|---|
-| OPEN | `ERROR_INVALID_ARGUMENT` | format ≠ 1, rate ≠ 48000, channels ≠ 2, buffer not a multiple of 4 or outside 4096 … 262144, not 16 bytes, already open |
-| DATA | `ERROR_INVALID_ARGUMENT` | before OPEN, empty, not a multiple of 4, more than 4092 bytes |
+| OPEN | `ERROR_INVALID_ARGUMENT` | format ≠ 1, rate ≠ 48000, channels ≠ 2, buffer not a multiple of 4 or outside 4096 … 262144, bytes 10–11 not 0, not 16 bytes, already open |
+| DATA | `ERROR_INVALID_ARGUMENT` | before OPEN, header bytes 2–3 not 0, empty, not a multiple of 4, more than 4092 bytes |
 | DATA | `ERROR_NO_SPACE` | more than the room in the queue |
-| DRAIN | `ERROR_INVALID_ARGUMENT` | before OPEN |
-| VOLUME | `ERROR_INVALID_ARGUMENT` | more than 100 |
+| DRAIN | `ERROR_INVALID_ARGUMENT` | before OPEN, not 4 bytes, bytes 2–3 not 0 |
+| VOLUME | `ERROR_INVALID_ARGUMENT` | more than 100, not 4 bytes, byte 3 not 0 |
+| POSITION | `ERROR_INVALID_ARGUMENT` | not 4 bytes, bytes 2–3 not 0 |
 | any other type, byte 1 ≠ 0, shorter than 4 bytes | `ERROR_INVALID_ARGUMENT` | |
 | a second program | `ERROR_BUSY` (type 0), then the connection is closed | |
 | — | `ERROR_IO` (type 0) | the controller reported a FIFO or descriptor error; the stream is stopped, the program may send again |

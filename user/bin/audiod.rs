@@ -1199,7 +1199,7 @@ fn handle(hda: &mut Hda, play: &mut Play, c: u64, m: &[u8]) -> Act {
     }
     match m[0] {
         ap::OPEN => {
-            if play.open || m.len() != ap::OPEN_LEN {
+            if play.open || m.len() != ap::OPEN_LEN || m[10] != 0 || m[11] != 0 {
                 return refuse(c, ap::E_INVALID_ARGUMENT, ap::OPEN);
             }
             let (fmt, rate, ch, buf) = (ap::get_u16(m, 2), ap::get_u32(m, 4), ap::get_u16(m, 8), ap::get_u32(m, 12));
@@ -1220,7 +1220,7 @@ fn handle(hda: &mut Hda, play: &mut Play, c: u64, m: &[u8]) -> Act {
         }
         ap::DATA => {
             let d = &m[ap::DATA_HEADER..];
-            if !play.open || d.is_empty() || d.len() % 4 != 0 || d.len() > ap::DATA_MAX {
+            if !play.open || m[2] != 0 || m[3] != 0 || d.is_empty() || d.len() % 4 != 0 || d.len() > ap::DATA_MAX {
                 return refuse(c, ap::E_INVALID_ARGUMENT, ap::DATA);
             }
             if d.len() > play.free() {
@@ -1235,7 +1235,7 @@ fn handle(hda: &mut Hda, play: &mut Play, c: u64, m: &[u8]) -> Act {
             Act::Ok
         }
         ap::DRAIN => {
-            if !play.open {
+            if !play.open || m.len() != ap::REQUEST_LEN || m[2] != 0 || m[3] != 0 {
                 return refuse(c, ap::E_INVALID_ARGUMENT, ap::DRAIN);
             }
             play.drain = true;
@@ -1250,7 +1250,7 @@ fn handle(hda: &mut Hda, play: &mut Play, c: u64, m: &[u8]) -> Act {
             Act::Ok
         }
         ap::VOLUME => {
-            if m[2] > 100 {
+            if m.len() != ap::REQUEST_LEN || m[2] > 100 || m[3] != 0 {
                 return refuse(c, ap::E_INVALID_ARGUMENT, ap::VOLUME);
             }
             let actual = hda.set_volume(m[2]);
@@ -1258,6 +1258,9 @@ fn handle(hda: &mut Hda, play: &mut Play, c: u64, m: &[u8]) -> Act {
             Act::Ok
         }
         ap::POSITION_REQUEST => {
+            if m.len() != ap::REQUEST_LEN || m[2] != 0 || m[3] != 0 {
+                return refuse(c, ap::E_INVALID_ARGUMENT, ap::POSITION_REQUEST);
+            }
             position(c, ap::POSITION, play);
             Act::Ok
         }
@@ -1329,13 +1332,15 @@ fn end_client(hda: &mut Hda, play: &mut Play) {
 /// Serves programs until the connection channel closes and no program is left.
 fn serve(hda: &mut Hda, name: &str) {
     let mut play = Play::new();
-    let mut client = 0u64;
+    // The program's channel.  Handle 0 is a handle like any other (without MSI nothing else
+    // takes it, and the first program gets it) – so "no program" is None, never 0.
+    let mut client: Option<u64> = None;
     let mut bad = 0u32;
     let mut listening = true;
     let mut msg = [0u8; MSG_MAX];
     let mut info = RecvInfo::default();
     loop {
-        if !listening && client == 0 {
+        if !listening && client.is_none() {
             return;
         }
         let mut list = [(0u64, 0u64); 3];
@@ -1345,8 +1350,8 @@ fn serve(hda: &mut Hda, name: &str) {
             k += 1;
             k - 1
         });
-        let ci = (client != 0).then(|| {
-            list[k] = (client, W_READABLE);
+        let ci = client.map(|c| {
+            list[k] = (c, W_READABLE);
             k += 1;
             k - 1
         });
@@ -1372,44 +1377,46 @@ fn serve(hda: &mut Hda, name: &str) {
         if play.running {
             match hda.service(&mut play) {
                 Ok((changed, finished)) => {
-                    if client != 0 && (changed || finished) {
-                        position(client, ap::POSITION, &play);
+                    if let Some(c) = client.filter(|_| changed || finished) {
+                        position(c, ap::POSITION, &play);
                     }
-                    if client != 0 && finished && play.drain {
+                    if let Some(c) = client.filter(|_| finished && play.drain) {
                         play.drain = false;
-                        position(client, ap::DRAINED, &play);
+                        position(c, ap::DRAINED, &play);
                     }
                 }
                 Err(e) => {
                     println!("{}: {}", name, e);
-                    if client != 0 {
-                        send(client, &ap::error_msg(ap::E_IO, 0));
+                    if let Some(c) = client {
+                        send(c, &ap::error_msg(ap::E_IO, 0));
                     }
                 }
             }
         }
         // The program's messages first: a program that just closed is gone before a new one
         // is accepted (a new one is never told "busy" by a program that has already left).
-        if ci.is_some_and(|i| ready & (1 << i) != 0) {
-            // Everything waiting, at most a queue's worth at once.
-            for _ in 0..64 {
-                let r = chan_recv(client, &mut msg, CHAN_NONBLOCK, &mut info);
-                if r == ERROR_WOULD_BLOCK {
-                    break;
-                }
-                if r < 0 {
-                    end_client(hda, &mut play);
-                    close(client);
-                    client = 0;
-                    break;
-                }
-                if let Act::Bad = handle(hda, &mut play, client, &msg[..r as usize]) {
-                    bad += 1;
-                    if bad >= ap::BAD_LIMIT {
-                        end_client(hda, &mut play);
-                        close(client);
-                        client = 0;
+        if let (Some(i), Some(c)) = (ci, client) {
+            if ready & (1 << i) != 0 {
+                // Everything waiting, at most a queue's worth at once.
+                for _ in 0..64 {
+                    let r = chan_recv(c, &mut msg, CHAN_NONBLOCK, &mut info);
+                    if r == ERROR_WOULD_BLOCK {
                         break;
+                    }
+                    if r < 0 {
+                        end_client(hda, &mut play);
+                        close(c);
+                        client = None;
+                        break;
+                    }
+                    if let Act::Bad = handle(hda, &mut play, c, &msg[..r as usize]) {
+                        bad += 1;
+                        if bad >= ap::BAD_LIMIT {
+                            end_client(hda, &mut play);
+                            close(c);
+                            client = None;
+                            break;
+                        }
                     }
                 }
             }
@@ -1420,12 +1427,12 @@ fn serve(hda: &mut Hda, name: &str) {
             if r == ERROR_CLOSED {
                 listening = false;
             } else if r >= 0 && info.handles == 1 {
-                if client != 0 {
+                if client.is_some() {
                     // One program at a time: the second one is told and closed.
                     send(hs[0], &ap::error_msg(ap::E_BUSY, 0));
                     close(hs[0]);
                 } else {
-                    client = hs[0];
+                    client = Some(hs[0]);
                     bad = 0;
                     play = Play::new();
                 }

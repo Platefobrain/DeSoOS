@@ -285,7 +285,7 @@ The user-space shell (`user/bin/sh.rs`, ring 3):
   with only digital outputs, e.g. a graphics card's HDMI audio). What audiod found (codec, outputs, MSI or polling,
   the stream check) is in its lines on the console at start (`docs/audio/README.md`).
 - Sound: `tone 440` (a 440 Hz tone for 1 s; `tone 1000 250` – 250 ms), `play /usb0/a.wav` (a WAV file: PCM, 48000 Hz,
-  2 channels, 16 bits – anything else is refused, saying what it is). In QEMU the sound goes nowhere unless
+  2 channels, 16 bits – anything else is refused, saying what it is; a cut or damaged file is refused before it plays). In QEMU the sound goes nowhere unless
   `run-qemu.sh` is started with `SOUND=pa` (or `pipewire`, `alsa` – heard on the host) or `SOUND=wav` (recorded to
   `logs/sound.wav`). `kill audio0` restarts the sound service.
 - `usblist` - USB devices: port (`3.2` = controller port 3, hub port 2), VID:PID, speed, type

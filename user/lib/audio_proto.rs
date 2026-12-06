@@ -49,6 +49,8 @@ pub const DATA_MAX: usize = 4092;
 /// Bad messages after which audiod closes the connection.
 pub const BAD_LIMIT: u32 = 16;
 
+/// DRAIN, VOLUME and POSITION: exactly 4 bytes.
+pub const REQUEST_LEN: usize = 4;
 pub const OPEN_LEN: usize = 16;
 pub const OPENED_LEN: usize = 16;
 pub const POSITION_LEN: usize = 24;

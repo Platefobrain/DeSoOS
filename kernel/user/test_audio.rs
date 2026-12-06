@@ -1,7 +1,8 @@
 // Sound self-tests – the HD Audio controller and the /bin/audiod user-space service (only in
 // builds with --cfg selftest).  QEMU: `-device intel-hda` with `-device hda-output` and a
 // wav audio backend – test.sh (tests/audio-wav.py checks the tone in the recording); also the
-// audio phase alone (tests/audio-mutants.sh).  The test runs the real init (`init test /bin/audiotest`);
+// audio phase alone: tests/audio-mutants.sh, and test.sh once more with `intel-hda,msi=off` – a
+// controller without MSI, so audiod polls.  The test runs the real init (`init test /bin/audiotest`);
 // the kernel then checks that the controller and everything audiod held came back.
 
 use alloc::string::String;
@@ -45,7 +46,11 @@ pub fn self_test() {
     let hda = hda.unwrap();
     let dev = &pci::devices()[hda];
     check!(pci::owner(hda) == pci::OWNER_FREE, "HD Audio controller {} must not be owned by a kernel driver", dev.address);
-    check!(dev.find_capability(pci::CAP_MSI).is_some(), "HD Audio controller {} has no MSI (QEMU: intel-hda,msi=on)", dev.address);
+    // The full run has MSI (intel-hda,msi=on); the audio phase may run without it (msi=off) –
+    // then audiod must poll, with no interrupts at all.
+    let msi = dev.find_capability(pci::CAP_MSI).is_some();
+    check!(msi || crate::selftest::audio(), "HD Audio controller {} has no MSI (QEMU: intel-hda,msi=on)", dev.address);
+    let (mode, hello_end, check_end) = if msi { ("MSI", ", MSI", "(MSI) - OK") } else { ("polling", ", no MSI - polling", " 0 interrupts (polling) - OK") };
 
     // 1. init finds the controller by class and starts audio0; audiod resets it, starts the
     // command rings, finds the codec's analog output, checks its own BDL check and runs one
@@ -55,9 +60,12 @@ pub fn self_test() {
     // The audio start (tests/audio-mutants.sh) runs this test first thing after boot: the same
     // init run once beforehand (all services, the boot stick, files in /tmp, programs from the
     // shell, audiod killed and restarted – kernel structures used for the first time) so that the
-    // leak check below compares two settled states, as in the full run.  Its result is not used.
+    // leak check below compares two settled states, as in the full run.  Its result is only shown.
     if crate::selftest::audio() {
-        let _ = run_init("/bin/audiotest", 120_000);
+        // Only shown (a failure here explains what the counted run then sees).
+        let warm = run_init("/bin/audiotest", 120_000);
+        let wline = warm.as_ref().and_then(|(_, o)| o.lines().find(|l| l.starts_with("audiotest:")).map(String::from));
+        serial_println!("[AUDIO TEST] warm-up run: {:?} {}", warm.as_ref().map(|w| w.0), wline.as_deref().unwrap_or("(no audiotest line)"));
         let end = crate::time::ticks() + 5_000;
         while super::ublk::count() != 0 && crate::time::ticks() < end {
             crate::time::sleep_ms(5);
@@ -72,17 +80,19 @@ pub fn self_test() {
     let (kind, out) = r.unwrap();
     let line = out.lines().find(|l| l.starts_with("audiotest:")).unwrap_or("").trim();
     check!(kind == ExitKind::Exit(0) && line.contains("checks OK"), "audiotest: {:?} {:?}", kind, out.trim());
+    check!(line.contains(if msi { "checks OK (MSI)" } else { "checks OK (polling)" }), "audiotest saw the wrong interrupt mode (want {}): {:?}", mode, line);
     check!(out.contains("= sound controller") && out.contains("init: service audio0 started"), "init did not start audio0: {:?}", out.trim());
     let count = |p: &str, end: &str| out.lines().filter(|l| l.starts_with(p) && l.trim_end().ends_with(end)).count();
-    let hello = count("audio0: HD Audio ", ", MSI");
+    let hello = count("audio0: HD Audio ", hello_end);
     let outputs = count("audio0: output ", ")");
     let bdl = count("audio0: BDL check: 9 bad lists refused", "accepted");
-    let checks = count("audio0: stream check: ", "(MSI) - OK");
-    check!(hello == 2 && outputs >= 2 && bdl == 2 && checks == 2, "audiod (twice: started, then restarted after kill): {} starts with MSI, {} outputs, {} BDL checks, {} stream checks: {:?}", hello, outputs, bdl, checks, out.trim());
+    let checks = count("audio0: stream check: ", check_end);
+    check!(hello == 2 && outputs >= 2 && bdl == 2 && checks == 2, "audiod (twice: started, then restarted after kill): {} starts with {}, {} outputs, {} BDL checks, {} stream checks ({}): {:?}", hello, mode, outputs, bdl, checks, check_end, out.trim());
     check!(out.lines().any(|l| l.starts_with("audio0: ") && l.contains("stream(s) left running by the previous driver - stopped, controller reset")), "the restarted audiod did not report (and reset) the stream the killed one left running: {:?}", out.trim());
     check!(!out.lines().any(|l| l.starts_with("audio0: ") && (l.contains("FIFO error") || l.contains("descriptor error"))), "a stream error: {:?}", out.trim());
     serial_println!(
-        "[AUDIO TEST] 1/2 init finds the controller by class and starts audio0 (audiod): reset, CORB/RIRB, the codec's analog output, its BDL check (9 bad lists refused), one stream with MSI; \"audio 1.0\": refusals, volume, tone, play, a program gone while playing, killed while playing - the new audiod resets the stream left running; {} PASS",
+        "[AUDIO TEST] 1/2 init finds the controller by class and starts audio0 (audiod): reset, CORB/RIRB, the codec's analog output, its BDL check (9 bad lists refused), one stream with {}; \"audio 1.0\": refusals, reserved bytes, volume, tone, play (and broken files refused), a program gone while playing, killed while playing - the new audiod resets the stream left running; {} PASS",
+        mode,
         line
     );
 

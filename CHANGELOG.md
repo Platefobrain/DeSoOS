@@ -2,6 +2,45 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.88.1 — 2026-12-06 (sound: `play` refuses cut and damaged WAV files; "audio 1.0" checks its reserved bytes; tested without MSI)
+
+From a code review of v0.88.0:
+
+- **`play` played a cut file as if it were whole.** When the file ended before the length its data chunk gave, the
+  read loop just stopped, the program sent DRAIN and printed "frames played" with exit code 0. Now the header walk
+  checks everything before the sound service is asked: every chunk must lie inside the RIFF length (`the "data" chunk
+  (N bytes) goes past the end of the RIFF data`), the data must be whole frames of 4 bytes (`not a whole number of
+  frames`, before it was cut down to them silently) and the file must hold all of it (`the file is cut: the data chunk
+  says N bytes, the file has M`) – exit 2, nothing played. A file that still ends early while playing (changed under
+  it, a read error) ends with exit 2 and no "played" line.
+- **"audio 1.0": every reserved byte must be 0 and every short request exactly 4 bytes.** audiod accepted OPEN with
+  bytes 10–11 set, DATA with header bytes 2–3 set, and DRAIN, VOLUME (byte 3) and POSITION of any length from 4 bytes.
+  All of these are now `ERROR_INVALID_ARGUMENT` (`docs/audio/PROTOCOL.md`: the rule and the refusal table), so the bytes
+  can get a meaning later without old programs being misread. `tone`, `play` and `user/lib/sound.rs` already sent
+  zeros; ABI and protocol version unchanged.
+
+Found by the new start without MSI:
+
+- **audiod never answered its first program on a controller without MSI.** It kept "no program" as channel handle 0 –
+  but 0 is an ordinary handle number: with MSI the interrupt handle takes it first, without MSI the first program's
+  channel got it, so audiod took the program in and went on as if nobody were there (it waited on the connection
+  channel only, the program's "version" was never read – audiotest: "version timed out", `ps`: audiod blocked). The
+  program is now `Option<u64>`.
+
+Tests:
+
+- AUDIO TEST: audiotest 45 checks (34 before) – OPEN with bytes 10–11 not 0, VOLUME of 5 bytes and with byte 3 not 0,
+  DATA with header byte 2 not 0, DRAIN of 5 bytes, POSITION of 8 bytes, all refused (on a connection of their own – the
+  refusals count towards the 16 bad messages); `play` of a cut file, of data that is not whole frames and of a data
+  chunk past the RIFF length – each refused with its reason and nothing played.
+- **AUDIO TEST without MSI**: `tests/test.sh` starts QEMU once more after a passing first start, with `intel-hda,msi=off`
+  and only AUDIO TEST (phase `audio`, `logs/test-audio-nomsi.log`); audiod must say `no MSI - polling`, its stream check
+  `0 interrupts (polling)`, audiotest sees `mode=polling` with `irqs=0` and passes every check. The kernel's part
+  takes the mode from the controller (MSI capability) and accepts a controller without MSI only in the audio phase.
+  The summary shows `audio without MSI: 1/1`; 2 more tests (390). When the first connection fails, audiotest says
+  how (connect / the answer / the time, the service's state) and shows audiod in `ps`; the audio phase prints the
+  warm-up run's result (`[AUDIO TEST] warm-up run: …`).
+
 ## v0.88.0 — 2026-12-06 (sound: the HD Audio driver `audiod` in user space, "audio 1.0", `tone` and `play`)
 
 The driver – controller and codecs (QEMU):

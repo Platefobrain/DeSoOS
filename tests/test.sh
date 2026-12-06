@@ -298,6 +298,41 @@ if [ "$CODE" = 33 ] && [ -z "$LOOP" ]; then
   python3 "$T/audio-wav.py" "$ROOT/logs/test-audio.wav" > "$LOG_WAV" 2>&1 || WAV_OK=0
 fi
 
+# Audio start without MSI (only after a passing first start, not in loop mode): the same HD Audio
+# controller with msi=off and only AUDIO TEST (fw_cfg phase "audio") – audiod must poll, with no
+# interrupts, and pass the same checks.  The devices keep the first start's slots.
+LOG6="$ROOT/logs/test-audio-nomsi.log"
+: > "$LOG6"
+CODE6=33
+TIME6=0
+if [ "$CODE" = 33 ] && [ -z "$LOOP" ]; then
+  echo "Audio start without MSI (AUDIO TEST, audiod polling)..."
+  START6=$(date +%s)
+  QEMU6=(qemu-system-x86_64 -machine q35 -m 512M -smp "$SMP" "${ACCEL_ARGS[@]}"
+    -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE"
+    -device amd-iommu,intremap=off
+    -netdev user,id=net0 -device e1000e,netdev=net0,addr=03
+    -device qemu-xhci,id=xhci,addr=07
+    -drive if=none,id=usbboot,format=raw,file=fat:"$ROOT/build",readonly=on
+    -device usb-storage,bus=xhci.0,port=1,drive=usbboot,bootindex=0
+    -device edu,addr=06
+    -audiodev none,id=snd0
+    -device intel-hda,addr=0a,msi=off -device hda-output,audiodev=snd0
+    -device isa-debug-exit,iobase=0xf4,iosize=0x04
+    -fw_cfg name=opt/deso/autotest,string=1
+    -fw_cfg name=opt/deso/phase,string=audio
+    -serial stdio -display none -no-reboot)
+  rm -f "$ROOT/build/NvVars"
+  if [ "$VERBOSE" = 1 ]; then
+    timeout "$TIMEOUT" "${QEMU6[@]}" < /dev/null 2>&1 | tee "$LOG6"
+    CODE6=${PIPESTATUS[0]}
+  else
+    timeout "$TIMEOUT" "${QEMU6[@]}" < /dev/null > "$LOG6" 2>&1
+    CODE6=$?
+  fi
+  TIME6=$(( $(date +%s) - START6 ))
+fi
+
 # The first start's QEMU command, for the third start below.
 QEMU_BASE=("${QEMU[@]}")
 
@@ -413,14 +448,14 @@ if [ "$CODE" = 33 ] && [ "$CODE2" = 33 ] && [ "$CODE4" = 33 ] && [ "$CODE5" = 33
 fi
 TIME=$(( $(date +%s) - START ))
 
-PASSED=$(( ABI_HOST + PKG_HOST + $(grep -c "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV" || true) + $(grep -c " PASS" "$LOG" || true) + $(grep -c " PASS" "$LOG2" || true) + $(grep -c " PASS" "$LOG4" || true) + $(grep -c " PASS" "$LOG5" || true) + $(grep -c "^\[SOAK TEST\] .* PASS" "$LOG3" || true) ))
+PASSED=$(( ABI_HOST + PKG_HOST + $(grep -c "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV" || true) + $(grep -c " PASS" "$LOG" || true) + $(grep -c " PASS" "$LOG2" || true) + $(grep -c " PASS" "$LOG4" || true) + $(grep -c " PASS" "$LOG5" || true) + $(grep -c "^\[AUDIO TEST\] .* PASS" "$LOG6" || true) + $(grep -c "^\[SOAK TEST\] .* PASS" "$LOG3" || true) ))
 # The serial log ends lines with CR LF – the CR goes, or text printed after it overwrites the line.
 SUMMARY=$(grep -a "Self-tests:" "$LOG" | tail -n1 | tr -d '\r' | sed 's/^.*Self-tests: //')
 SUMMARY2=$(grep -a "Self-tests:" "$LOG2" | tail -n1 | tr -d '\r' | sed 's/^.*Self-tests: //')
 SUMMARY4=$(grep -a "Self-tests:" "$LOG4" | tail -n1 | tr -d '\r' | sed 's/^.*Self-tests: //')
 ONE_PASS=$(grep -ac "^\[ONE STICK TEST\] .* PASS" "$LOG5" || true)
 grep -a "^\[AUDIO WAV TEST\]" "$LOG_WAV" || true
-echo "Log: logs/test-abi.log + logs/test.log + logs/test-restart.log + logs/test-usbrestart.log + logs/test-onestick.log + logs/test-soak.log (${TIME} s, restart ${TIME2} s, USB restart ${TIME4} s, one stick ${TIME5} s, soak ${TIME3} s, ${PASSED} tests PASS)"
+echo "Log: logs/test-abi.log + logs/test.log + logs/test-audio-nomsi.log + logs/test-restart.log + logs/test-usbrestart.log + logs/test-onestick.log + logs/test-soak.log (${TIME} s, audio without MSI ${TIME6} s, restart ${TIME2} s, USB restart ${TIME4} s, one stick ${TIME5} s, soak ${TIME3} s, ${PASSED} tests PASS)"
 # Service benchmark (kernel vs user space) – the [RESULT-SVC] line from the SVC self-test.
 grep -a "^\[RESULT-SVC\]" "$LOG" | tail -n1 || true
 # USB controller (xHCI) and usbd – the [RESULT-USB] line from the USB self-test.
@@ -498,6 +533,20 @@ if [ "$CODE" = 33 ] && [ "$CODE2" = 33 ] && [ -z "$LOOP" ] && { [ -z "$RNG1" ] |
   exit 1
 fi
 
+if [ "$CODE" = 33 ] && [ "$CODE6" != 33 ]; then
+  case "$CODE6" in
+    35) echo "FAIL - audio without MSI (logs/test-audio-nomsi.log):"
+        grep -a -E "FAIL|PANIC|\[EXC\]" "$LOG6" | head -n 20
+        exit 1 ;;
+    124) echo "TIMEOUT - the audio start without MSI did not finish within ${TIMEOUT} s. Last lines:"
+        tail -n 15 "$LOG6"
+        exit 2 ;;
+    *) echo "ERROR - audio without MSI: QEMU exited with code $CODE6. Last lines:"
+        tail -n 15 "$LOG6"
+        exit 3 ;;
+  esac
+fi
+
 if [ "$CODE" = 33 ] && [ "$WAV_OK" != 1 ]; then
   echo "FAIL - AUDIO WAV TEST (logs/test-audio.wav, tests/audio-wav.py):"
   cat "$LOG_WAV"
@@ -513,7 +562,7 @@ fi
 case "$CODE" in
   33)
     if [ -n "$SUMMARY2" ]; then
-      echo "PASS - ${SUMMARY}; ABI host: ${ABI_HOST}/5; IVRS host: ${IOMMU_HOST}/9; pkg host: ${PKG_HOST}/6; audio WAV: $(grep -ac "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV")/1; restart: ${SUMMARY2}; USB restart: ${SUMMARY4}; one stick: ${ONE_PASS}/2 starts PASSED${SOAK_OK}"
+      echo "PASS - ${SUMMARY}; ABI host: ${ABI_HOST}/5; IVRS host: ${IOMMU_HOST}/9; pkg host: ${PKG_HOST}/6; audio WAV: $(grep -ac "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV")/1; audio without MSI: $(grep -ac "^\[AUDIO TEST\] 2/2 .* PASS" "$LOG6")/1; restart: ${SUMMARY2}; USB restart: ${SUMMARY4}; one stick: ${ONE_PASS}/2 starts PASSED${SOAK_OK}"
     else
       echo "PASS - ${SUMMARY}"
     fi

@@ -296,12 +296,13 @@ timings move by ±15% from run to run on the same build).
 
 **Sound (v0.88)**
 - output only (no microphones), one program at a time (no mixing), 48 kHz / 16 bits / stereo only; `play` takes only
-  such WAV files (no conversion)
+  such WAV files, whole (no conversion; a cut file is refused, not played up to the cut)
 - the volume is the service's (0–100 onto the converters' amplifiers), not a program's; no system volume or mute key
 - no jack detection: every analog output found plays at once (speakers and headphones together)
 - the firmware's pin configuration is trusted; codec-specific fixes (extra codec registers, GPIO) are not applied –
   checked on QEMU only so far, not on the test laptop
-- the kernel gives Ring 3 drivers no INTx: a controller without MSI is polled every 5 ms
+- the kernel gives Ring 3 drivers no INTx: a controller without MSI is polled every 5 ms (tested in QEMU with
+  `msi=off`)
 - the position is the frames the controller has read from memory, a little ahead of what is heard
 
 **Tests**
@@ -315,6 +316,40 @@ timings move by ±15% from run to run on the same build).
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
 
 ---
+
+## v0.88.1 — 2026-12-06
+
+**Status: sound – fixes from a code review of v0.88.0, and the controller without MSI tested (it found a real bug).
+Stable on QEMU (TCG and KVM); not yet on the Legion.**
+
+### What is new (details: `CHANGELOG.md`)
+
+- `play` refuses a cut WAV file, data that is not whole frames and a chunk past the RIFF length – before anything is
+  played (before, a cut file played up to the cut and said "frames played", exit 0).
+- "audio 1.0": reserved bytes must be 0, DRAIN / VOLUME / POSITION exactly 4 bytes – otherwise `ERROR_INVALID_ARGUMENT`.
+- **Fixed:** on a controller without MSI audiod never answered its first program – it kept "no program" as handle 0,
+  and without an interrupt handle the program's channel got handle 0. Found by the new start with `intel-hda,msi=off`.
+- ABI 1.0 / 1.1 and the protocol version unchanged.
+
+### Tests (build machine)
+
+- `tests/test.sh` (TCG, 4 CPUs): **PASS**, 572 s (audio without MSI 6 s, restart 25 s, USB restart 6 s, one stick 9 s,
+  soak 131 s), 49/49 suites, ABI host 5/5, IVRS host 9/9, pkg host 6/6, audio WAV 1/1, audio without MSI 1/1,
+  390 tests, soak leaks 0, errors 0. AUDIO WAV TEST: 1000.06 Hz (+0.01 %), 980 ms.
+- `ACCEL=kvm tests/test.sh`: **PASS**, 462 s (audio without MSI 5 s, restart 13 s, USB restart 5 s, one stick 8 s,
+  soak 125 s), the same counts, soak leaks 0, errors 0. AUDIO WAV TEST: 1000.49 Hz (+0.05 %), 980 ms.
+- AUDIO TEST: audiotest 45 checks (34 in v0.88.0); without MSI: `45 checks OK (polling)`, the stream check 8 periods in
+  156–158 ms with 0 interrupts, frames 109847 → 109847 (no leak).
+- `ACCEL=kvm tests/audio-mutants.sh`: **5/5** caught; the control start passes. `nostop` and `rawvolume` now show their
+  line already in the warm-up run (`[AUDIO TEST] warm-up run: …`).
+- On the way: the first runs of the start without MSI failed (`version timed out after 10000 ms`, `ps`: audiod blocked,
+  31 switches); temporary prints in audiod showed the connection taken in with handle 0 and `client` still 0.
+- Still to look at: the same "handle 0 = none" pattern in `usbd` (`st.chan != 0`) and `timekeeper` (`x.chan != 0`) –
+  init gives services no slot 0.
+
+### Performance
+
+No change worth noting against v0.88.0 (all within the usual noise).
 
 ## v0.88.0 — 2026-12-06
 
