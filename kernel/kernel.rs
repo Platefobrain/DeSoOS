@@ -234,6 +234,12 @@ pub extern "sysv64" fn kernel_main(
         iommu::self_test();
     }
 
+    // A device put to sleep and woken, before any service has claimed the network card.
+    #[cfg(selftest)]
+    if !selftest::skip_boot() {
+        drivers::pci::wake_self_test();
+    }
+
     // Syscalls (they need the VFS – file test); ELF programs from /bin.
     #[cfg(selftest)]
     if !selftest::skip_boot() {

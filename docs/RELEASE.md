@@ -297,7 +297,7 @@ timings move by ±15% from run to run on the same build).
 **Sound (v0.88)**
 - output only (no microphones), one program at a time (no mixing), 48 kHz / 16 bits / stereo only; `play` takes only
   such WAV files, whole (no conversion; a cut file is refused, not played up to the cut)
-- the volume is the service's (0–100 onto the converters' amplifiers), not a program's; no system volume or mute key
+- the volume is the service's (0–100 onto the converters' amplifiers, `volume` from the shell), not a program's; no mute key
 - no jack detection: every analog output found plays at once (speakers and headphones together)
 - the firmware's pin configuration is trusted; codec-specific fixes (extra codec registers, GPIO) are not applied –
   enough for QEMU and the test laptop's codec (speaker and headphones play); other laptops may need them
@@ -316,6 +316,35 @@ timings move by ±15% from run to run on the same build).
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
 
 ---
+
+## v0.88.4 — 2026-12-06
+
+**Status: sound – the `volume` command; `play` and the volume checked on the Legion; PCI WAKE TEST runs `wake`'s D3
+path. Stable on QEMU (TCG and KVM) and on the Legion.**
+
+### What is new (details: `CHANGELOG.md`)
+
+- `/bin/volume`: `volume` shows the sound service's volume, `volume N` (0–100) sets it.
+- PCI WAKE TEST (suite 50): the e1000e put in D3hot with decoding off, `wake` brings it back (D0 after 10 ms, BARs
+  unchanged, decoding on, registers answer).
+- audiotest 49 checks (the `volume` command through the shell).
+
+### Tests
+
+- `tests/test.sh` (TCG, 4 CPUs): **PASS**, 574 s (audio without MSI 6 s, restart 25 s, USB restart 5 s, one stick 10 s,
+  soak 130 s), **50/50 suites**, ABI host 5/5, IVRS host 9/9, pkg host 6/6, audio WAV 1/1, audio without MSI 1/1,
+  **391 tests**, 95 programs, soak leaks 0, errors 0. AUDIO WAV TEST: 1000.00 Hz, 978 ms, peak 16384 (full volume).
+- `ACCEL=kvm tests/test.sh`: **PASS**, 465 s (audio without MSI 5 s, restart 12 s, USB restart 5 s, one stick 8 s,
+  soak 125 s), the same counts, soak leaks 0, errors 0. AUDIO WAV TEST: 1000.00 Hz, 979 ms.
+- **Legion 5, regular build from the Wilk stick** (a 2 s 660 Hz WAV, 48 kHz stereo 16-bit, written to the stick's
+  FAT32 partition on the host): `volume` – `volume: audio1 100`; `play /usb0/a.wav` – 96000 frames, 0 underruns,
+  heard; `volume 30` – `set to 30`, `play` clearly quieter; `volume 0` – `set to 0`, `play` silent (96000 frames
+  played); `volume 100`, `tone 440` – loud again. Start as in v0.88.3 (`[PCI] … memory decoding on`, ALC257 speaker
+  and headphones, audio0 "no driver").
+
+### Performance
+
+No change worth noting against v0.88.3 (all within the usual noise).
 
 ## v0.88.3 — 2026-12-06
 

@@ -735,3 +735,79 @@ pub fn is_level_triggered(irq: u8) -> bool {
     let port = if irq < 8 { 0x4D0 } else { 0x4D1 };
     unsafe { inb(port) & (1 << (irq % 8)) != 0 }
 }
+
+// ------------------------------------------------------------
+// TEST (only in builds with --cfg selftest)
+// ------------------------------------------------------------
+
+/// PCI WAKE TEST: what `dev_claim` does to a device the firmware left asleep and not decoding
+/// (the test laptop's sound controllers were not decoding).  The e1000e of tests/test.sh
+/// (00:03.0) has a PM capability whose power state the guest may write; it is put in D3hot with
+/// decoding off before any service has claimed it, then `wake` must bring it to D0 (10 ms),
+/// write its BARs back unchanged, turn decoding on – and its registers must answer.
+#[cfg(selftest)]
+pub fn wake_self_test() {
+    macro_rules! check {
+        ($cond:expr, $($msg:tt)*) => {
+            if !$cond {
+                serial_println!("[PCI WAKE TEST] FAIL: {}", format_args!($($msg)*));
+                return;
+            }
+        };
+    }
+    serial_println!("[PCI WAKE TEST] Starting the device wake test...");
+    crate::selftest::begin();
+    let a = Address { bus: 0, device: 3, function: 0 };
+    let Some(d) = devices().iter().find(|d| d.address == a) else {
+        serial_println!("[PCI WAKE TEST] FAIL: no device at 00:03.0 (tests/test.sh puts the e1000e there)");
+        return;
+    };
+    let Some(cap) = d.find_capability(CAP_PM) else {
+        serial_println!("[PCI WAKE TEST] FAIL: 00:03.0 ({:04x}:{:04x}) has no PM capability", d.vendor, d.device);
+        return;
+    };
+    let Bar::Memory { base, size, .. } = d.bars[0] else {
+        serial_println!("[PCI WAKE TEST] FAIL: 00:03.0 BAR0 is not memory: {:?}", d.bars[0]);
+        return;
+    };
+    let mut bars = [0u32; 6];
+    for (i, b) in bars.iter_mut().enumerate() {
+        *b = read32(a, REG_BAR0 + i as u8 * 4);
+    }
+    // Asleep and not decoding, as a firmware may leave a device it does not use.
+    let pmcsr = read16(a, cap + 4);
+    write16(a, cap + 4, (pmcsr & !3) | 3);
+    let asleep = read16(a, cap + 4) & 3;
+    check!(asleep == 3, "power state field not writable: PMCSR {:#06x} after writing D3", read16(a, cap + 4));
+    d.set_command(d.command() & !CMD_MEMORY);
+    check!(d.command() & CMD_MEMORY == 0, "memory decoding did not go off: command {:#06x}", d.command());
+
+    let start = crate::arch::x86_64::clock::stamp();
+    let (state, off) = d.wake();
+    let us = crate::arch::x86_64::clock::elapsed_us(start);
+    check!(state == 3 && off, "wake found state D{}, decoding off {} (want D3, true)", state, off);
+    check!(read16(a, cap + 4) & 3 == 0, "still not in D0: PMCSR {:#06x}", read16(a, cap + 4));
+    check!(us >= 10_000, "wake took {} us - less than the 10 ms a device needs after D3hot", us);
+    check!(d.command() & CMD_MEMORY != 0, "memory decoding not on: command {:#06x}", d.command());
+    let mut after = [0u32; 6];
+    for (i, b) in after.iter_mut().enumerate() {
+        *b = read32(a, REG_BAR0 + i as u8 * 4);
+    }
+    check!(after == bars, "BARs changed: {:x?} -> {:x?}", bars, after);
+    let Some(regs) = crate::memory::map_mmio(base, size.min(0x1000)) else {
+        serial_println!("[PCI WAKE TEST] FAIL: BAR0 {:#x} not mapped", base);
+        return;
+    };
+    // SAFETY: offset 8 (the e1000e's STATUS register) inside the uncached mapping of BAR0.
+    let status = unsafe { core::ptr::read_volatile((regs + 8) as *const u32) };
+    check!(status != u32::MAX, "registers still read as all ones (STATUS {:#x})", status);
+    serial_println!(
+        "[PCI WAKE TEST] 1/1 00:03.0 ({:04x}:{:04x}) in D3hot with memory decoding off: wake -> D0 in {} us, BARs as before, decoding on, STATUS {:#010x} PASS",
+        d.vendor,
+        d.device,
+        us,
+        status
+    );
+    serial_println!("[PCI WAKE TEST] All PCI wake tests passed!");
+    crate::selftest::pass();
+}

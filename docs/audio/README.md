@@ -23,7 +23,7 @@ play /usb0/a.wav  a WAV file: PCM, 48000 Hz, 2 channels, 16 bits (anything else 
 | kernel | `kernel/user/device.rs` | gives a service the claimed controller (`dev_map`, `irq_bind` – MSI only, `dma_alloc`); when the service ends: MSI off, bus mastering off, the IOMMU domain blocked, only then the buffers freed |
 | init | `user/etc/services/audio.svc` | every PCI device of class 040300 (HD Audio) gets its own audiod, at most 2 (`audio0`, `audio1`); restarts it after a crash; exit code 78 – "no driver", not restarted |
 | audiod | `user/bin/audiod.rs` | the controller and its codecs: reset, command rings, the analog outputs, the output stream, the programs ("audio 1.0"), the volume |
-| programs | `user/bin/tone.rs`, `user/bin/play.rs`, `user/lib/sound.rs` | connect to the first service that answers `audio 1.0`, OPEN, DATA with flow control, DRAIN |
+| programs | `user/bin/tone.rs`, `user/bin/play.rs`, `user/bin/volume.rs`, `user/lib/sound.rs` | connect to the first service that answers `audio 1.0`, OPEN, DATA with flow control, DRAIN; `volume` sends only VOLUME (or asks for the status) |
 
 ## What audiod does at start
 
@@ -87,7 +87,8 @@ VOLUME 0–100 goes onto the output amplifier of every converter in use: the amp
 which one is 0 dB (its offset); 100 is that 0 dB step, 1–99 the steps below it in proportion (rounded, never louder
 for a smaller number), 0 mutes (or, without a mute bit, the lowest step). Never above 0 dB. VOLUME_SET answers what was
 really set (on an amplifier with only on / off it is 0 or 100). The volume stays for the service's life (a new
-audiod starts at 100).
+audiod starts at 100). From the shell: `volume` shows it, `volume N` sets it – one program at a time, so not while
+another one plays.
 
 ## Interrupts
 
@@ -132,7 +133,8 @@ and at most 256 KiB. A list that fails is never programmed.
   hda-output` (00:0a.0, MSI) and a wav backend (`logs/test-audio.wav`, 48 kHz stereo). The kernel runs `init test
   /bin/audiotest`: init starts `audio0` – reset, the output, the BDL check, the stream check with MSI; then audiotest
   (`user/bin/audiotest.rs`) drives "audio 1.0": the version and status; every refusal of the table in PROTOCOL.md and a
-  second program; the volume (100 = the amplifier's 0 dB, 50 below it, 0 muted, 101 refused); `tone 1000 1000` through
+  second program; the volume (100 = the amplifier's 0 dB, 50 below it, 0 muted, 101 refused) and the `volume` command
+  through the shell (`volume 40`, shown back, `volume 101` refused, `volume 100`); `tone 1000 1000` through
   the shell (48000 frames played); reserved bytes not 0 and DRAIN / VOLUME / POSITION not 4 bytes refused; `play` with
   a good file, a 44100 Hz file, a file that is not WAV, a cut file, data that is not whole frames and a chunk past the
   RIFF length (all five refused before anything is played); a program that
@@ -155,7 +157,7 @@ and at most 256 KiB. A list that fails is never programmed.
 
 - output only (no microphones), one program at a time (no mixing), 48 kHz / 16 bits / stereo only (`play` refuses
   other WAV files – no conversion)
-- the volume is the service's, not a program's; no system volume control or mute key
+- the volume is the service's, not a program's (`volume` sets it); no mute key
 - no jack detection: every analog output found plays (speakers and headphones together)
 - the firmware's pin configuration is trusted; codec-specific fixes (extra codec registers, GPIO) are not applied yet –
   the test laptop's codec needs none; other machines may

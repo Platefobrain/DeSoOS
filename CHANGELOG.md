@@ -2,6 +2,23 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.88.4 — 2026-12-06 (sound: the `volume` command; PCI WAKE TEST – the D3 -> D0 path tested)
+
+From a code review of v0.88.3:
+
+- **`/bin/volume`** – `volume` shows the sound service's volume (0–100, "(muted)" at 0), `volume N` sets it; it sends
+  only VOLUME (or asks for the status) to the first service that answers "audio 1.0", so it works without playing
+  anything – not while another program plays (busy). Exit 0 done, 1 no service or busy, 2 a bad argument, 3 refused.
+  AUDIO TEST: audiotest 49 checks (45 before) – `volume 40` through the shell, the same number shown by `volume`,
+  `volume 101` refused, `volume 100` (the recorded tone stays at full volume).
+- **PCI WAKE TEST** (new suite, right after IOMMU TEST): on the laptop both sound controllers were in D0 with decoding
+  off, so `wake`'s D3 path – D0, 10 ms, the BARs written back – had never run. The test puts the e1000e 00:03.0 (its
+  power state is writable in QEMU 8.2) in D3hot with memory decoding off before any service claims it; `wake` must
+  report D3 and decoding off, leave it in D0 after at least 10 ms with the BARs unchanged and decoding on, and its
+  STATUS register must answer. QEMU 8.2 keeps BARs mapped in D3 (newer QEMU unmaps them) – decoding off is what makes
+  the registers vanish here.
+- 50 suites, 391 tests.
+
 ## v0.88.3 — 2026-12-06 (the sound controllers on the test laptop: a claimed device is woken first)
 
 On the test laptop both HD Audio controllers (the graphics card's 01:00.1 and the chipset's 05:00.6) failed at once:

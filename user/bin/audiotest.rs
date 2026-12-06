@@ -6,7 +6,8 @@
 // (a wrong format, rate, channel count, a buffer not a multiple of 4 or too large, DATA before
 // OPEN, an unknown message, a second program, DATA not a multiple of 4, more DATA than the
 // buffer, reserved bytes not 0, DRAIN / VOLUME / POSITION not 4 bytes);
-// the volume (100 = the amplifier's 0 dB, 50 below it, 0 = mute; what was set comes back);
+// the volume (100 = the amplifier's 0 dB, 50 below it, 0 = mute; what was set comes back) and
+// the `volume` command (set, shown, 101 refused);
 // `tone 1000 1000` through the shell (48000 frames played – tests/audio-wav.py then checks the
 // sine in the recording); `play` with a good file and five it must refuse (44100 Hz, not WAV,
 // cut short, data not whole frames, a chunk past the RIFF length); the stream stops when
@@ -308,6 +309,23 @@ fn main(_args: Args) -> i32 {
         check!(n, refused(a, m, ap::E_INVALID_ARGUMENT, *req), "{} not refused", what);
     }
     close(a);
+
+    // 5c. `volume` through the shell: set, shown, 101 refused, back to 100 (the tone below goes to
+    // the recording at full volume).
+    let (_, k) = shell_cmd("volume 40", &mut out);
+    let text = core::str::from_utf8(&out[..k]).unwrap_or("").trim();
+    let set = text.lines().find_map(|l| l.strip_prefix("volume: audio0 set to ")).and_then(|v| v.trim().parse::<u8>().ok());
+    check!(n, matches!(set, Some(30..=50)), "volume 40: {:?}", text);
+    let (_, k) = shell_cmd("volume", &mut out);
+    let text = core::str::from_utf8(&out[..k]).unwrap_or("").trim();
+    let shown = text.lines().find_map(|l| l.strip_prefix("volume: audio0 ")).and_then(|v| v.split_whitespace().next()).and_then(|v| v.parse::<u8>().ok());
+    check!(n, shown.is_some() && shown == set, "volume (shown {:?}, set {:?}): {:?}", shown, set, text);
+    let (_, k) = shell_cmd("volume 101", &mut out);
+    let text = core::str::from_utf8(&out[..k]).unwrap_or("").trim();
+    check!(n, text.contains("usage: volume") && !text.contains("set to"), "volume 101 not refused: {:?}", text);
+    let (_, k) = shell_cmd("volume 100", &mut out);
+    let text = core::str::from_utf8(&out[..k]).unwrap_or("").trim();
+    check!(n, text.contains("volume: audio0 set to 100"), "volume 100: {:?}", text);
 
     // 6. tone through the shell: the whole tone played (it goes to the recording).
     let (code, k) = shell_cmd("tone 1000 1000", &mut out);

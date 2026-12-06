@@ -53,6 +53,12 @@ that both are still failed after init ended twice. The modes test.sh never build
 IVRS HOST TEST (`tests/iommu/ivrs-host.sh`, `logs/test-iommu.log`) runs `kernel/iommu/ivrs.rs` compiled for the host on
 built tables: 9 parts – good shapes, groups, ambiguous answers, every refusal, 40000 randomly damaged tables.
 
+PCI WAKE TEST (right after IOMMU TEST, before any service claims the network card): what `dev_claim` does to a device
+the firmware left asleep – the e1000e 00:03.0 is put in D3hot with memory decoding off, then `pci::Device::wake` must
+bring it to D0 (at least 10 ms), write its BARs back unchanged, turn decoding on, and its STATUS register must answer
+(not all ones). QEMU 8.2 lets the power state of its e1000e be written but keeps the BARs mapped in D3 (newer QEMU
+unmaps them); decoding off is what unmaps them here, as the test laptop's firmware left its sound controllers.
+
 Before anything is built, `test.sh` runs the ABI host test – `python3 tools/abigen.py --test`: the locks, the
 description `abi/abi.toml`, the generator, the kernel's syscall numbers and argument registers, `libdeso` taking its
 constants only from the generated `abi.rs`, every test and argument-order reference in `abi.toml` pointing at something
