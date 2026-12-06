@@ -13,6 +13,9 @@
 #   rawvolume    volume 0-100 sent to the amplifier as it is (above 0 dB) -> "volume 100"
 #   nocrst       a controller already out of reset is trusted as it is -> the stream the killed
 #                audiod left running is not reported and reset
+#   nojackmute   the speakers play with headphones plugged in -> audiod's own jack check fails
+#   unsolanswer  a codec's announcement (unsolicited response) is taken for a command's answer
+#                -> audiod's own jack check fails
 # Logs: logs/audio-mutant-NAME.log (QEMU) and logs/audio-mutants.out (the builds).
 # Ends with a self-test build without a mutant in build/ (as tests/test.sh leaves it).
 # Exit code: 0 every mutant caught, 1 one was not caught (or a build / the control failed).
@@ -75,8 +78,10 @@ declare -A WANT=(
   [nowrap]="tone 1000 1000: sh exit"
   [rawvolume]="volume 100: "
   [nocrst]="the restarted audiod did not report (and reset) the stream the killed one left running"
+  [nojackmute]="jack check FAILED: route"
+  [unsolanswer]="jack check FAILED: RIRB"
 )
-MUTANTS="nobdlcheck nostop nowrap rawvolume nocrst"
+MUTANTS="nobdlcheck nostop nowrap rawvolume nocrst nojackmute unsolanswer"
 
 echo "control: self-test build without a mutant, AUDIO TEST alone ($ACCEL)..."
 if ! env -u DESO_AUDIO_MUTANT ./build.sh --selftest >> "$OUT" 2>&1; then
@@ -122,9 +127,9 @@ if ! env -u DESO_AUDIO_MUTANT ./build.sh --selftest >> "$OUT" 2>&1; then
   echo "FAIL - ./build.sh --selftest without a mutant"
   exit 1
 fi
-if [ "$FAILED" = 0 ] && [ "$CAUGHT" = 5 ]; then
-  echo "PASS - 5/5 mutants caught"
+if [ "$FAILED" = 0 ] && [ "$CAUGHT" = 7 ]; then
+  echo "PASS - 7/7 mutants caught"
   exit 0
 fi
-echo "FAIL - $CAUGHT/5 mutants caught (logs/audio-mutant-*.log)"
+echo "FAIL - $CAUGHT/7 mutants caught (logs/audio-mutant-*.log)"
 exit 1

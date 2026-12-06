@@ -756,8 +756,11 @@ pub fn wake_self_test() {
         return;
     };
     let result = wake_checks(d);
-    // Back to D0 and decoding on in every case (nothing to do when the checks passed).
+    // Back to D0 and decoding on in every case (nothing to do when the checks passed) – and
+    // checked: the network tests after this one need the card awake.
     d.wake();
+    let awake = d.find_capability(CAP_PM).is_none_or(|c| read16(a, c + 4) & 3 == 0) && d.command() & CMD_MEMORY != 0;
+    let result = result.and_then(|line| if awake { Ok(line) } else { Err(alloc::format!("00:03.0 not back in D0 with decoding on after the test: command {:#06x}", d.command())) });
     match result {
         Ok(line) => {
             serial_println!("[PCI WAKE TEST] 1/1 {} PASS", line);

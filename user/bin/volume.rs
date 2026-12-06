@@ -1,6 +1,9 @@
 // volume – the volume of the first sound service that answers ("audio 1.0", audiod):
 //   volume            shows it (0-100; 100 = the amplifier's 0 dB, 0 = muted)
 //   volume N          sets it, 0-100 – the service keeps it until it is restarted
+//   volume -v         the service's whole status line (diagnostics: jack, output, pins …)
+// With a headphone jack that detects plugs the output that plays is shown too: (speaker) or
+// (headphones) – the service switches the speakers off while headphones are plugged in.
 // One program at a time talks to the service: while another one plays, it is busy.
 // Exit 0 done, 1 no sound service or busy, 2 a bad argument, 3 the service refused or did not answer.
 #![no_std]
@@ -28,18 +31,26 @@ fn field<'a>(line: &'a str, key: &str) -> &'a str {
     line.split_whitespace().find_map(|w| w.strip_prefix(key).and_then(|r| r.strip_prefix('='))).unwrap_or("")
 }
 
+/// What was asked: show, show everything, or set.
+enum Want {
+    Show,
+    Status,
+    Set(u8),
+}
+
 fn main(args: Args) -> i32 {
     let want = match (args.get(1), args.get(2)) {
-        (None, _) => None,
+        (None, _) => Want::Show,
+        (Some("-v"), None) => Want::Status,
         (Some(a), None) => match a.parse::<u8>().ok().filter(|v| *v <= 100) {
-            Some(v) => Some(v),
+            Some(v) => Want::Set(v),
             None => {
-                eprintln!("usage: volume [0-100]   (100 = full, 0 = muted)");
+                eprintln!("usage: volume [0-100 | -v]   (100 = full, 0 = muted; -v: the service's status)");
                 return 2;
             }
         },
         _ => {
-            eprintln!("usage: volume [0-100]   (100 = full, 0 = muted)");
+            eprintln!("usage: volume [0-100 | -v]   (100 = full, 0 = muted; -v: the service's status)");
             return 2;
         }
     };
@@ -55,7 +66,7 @@ fn main(args: Args) -> i32 {
         }
     };
     let code = match want {
-        Some(v) => match Client::new(chan).set_volume(v) {
+        Want::Set(v) => match Client::new(chan).set_volume(v) {
             Ok(actual) => {
                 println!("volume: audio{} set to {}", n, actual);
                 0
@@ -65,8 +76,8 @@ fn main(args: Args) -> i32 {
                 3
             }
         },
-        None => {
-            let mut b = [0u8; 256];
+        Want::Show | Want::Status => {
+            let mut b = [0u8; 512];
             let line = if chan_send(chan, audio_proto::STATUS_REQUEST, 0) == 0 {
                 match recv(chan, &mut b, 3000) {
                     Ok(k) => core::str::from_utf8(&b[..k]).unwrap_or("").trim_end(),
@@ -76,11 +87,19 @@ fn main(args: Args) -> i32 {
                 ""
             };
             let v = field(line, "volume");
+            let output = match field(line, "output") {
+                "speaker" => " (speaker)",
+                "headphones" => " (headphones)",
+                _ => "",
+            };
             if v.is_empty() {
                 eprintln!("volume: audio{} did not say", n);
                 3
+            } else if matches!(want, Want::Status) {
+                println!("volume: audio{} {}", n, line);
+                0
             } else {
-                println!("volume: audio{} {}{}", n, v, if field(line, "muted") == "1" { " (muted)" } else { "" });
+                println!("volume: audio{} {}{}{}", n, v, if field(line, "muted") == "1" { " (muted)" } else { "" }, output);
                 0
             }
         }

@@ -2434,6 +2434,12 @@ byte by byte). In short:
   is programmed (1–32 entries, inside the 256 KiB stream buffer, 128-byte aligned, adding up to the stream size).
   At start one stream runs over silence until 8 periods are done – the DMA, the position and the interrupt checked.
 - **Interrupts:** MSI; the kernel gives Ring 3 drivers no INTx, so without MSI audiod polls every 5 ms.
+- **Headphones (v0.89):** a headphone jack that detects plugs (pin capability, a jack in the default configuration)
+  switches the speakers off while something is plugged in – only the pins' output bits change. The codec announces
+  a change with an unsolicited response in the RIRB (GCTL.UNSOL, SET_UNSOLICITED_ENABLE on the pin, INTCTL.CIE – the
+  RIRB interrupt wakes audiod, also when nothing plays); the jack is read (GET_PIN_SENSE) 100 ms after the last one,
+  and again at every OPEN. Without MSI the RIRB is looked at every 250 ms. An announcement is never taken for a
+  command's answer (one function, `rirb_entry`, decides for both paths).
 - **Programs** talk "audio 1.0" (`connect audio0`): OPEN (S16_LE, Hz, 2 channels, a buffer in bytes), DATA (frames in
   channel messages – a program never gets the controller's memory), DRAIN, VOLUME 0–100, POSITION (frames u64 in a
   message, never through shared memory), ERROR; one program at a time. audiod keeps the program's queue and a ring of

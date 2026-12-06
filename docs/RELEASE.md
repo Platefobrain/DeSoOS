@@ -298,7 +298,10 @@ timings move by ±15% from run to run on the same build).
 - output only (no microphones), one program at a time (no mixing), 48 kHz / 16 bits / stereo only; `play` takes only
   such WAV files, whole (no conversion; a cut file is refused, not played up to the cut)
 - the volume is the service's (0–100 onto the converters' amplifiers, `volume` from the shell), not a program's; no mute key
-- no jack detection: every analog output found plays at once (speakers and headphones together)
+- headphones (v0.89): only the speakers are switched off while headphones are plugged in (no choice, line outputs
+  not switched); QEMU's codec has no jack and sends no announcements, so AUDIO TEST checks only the logic – that the
+  codec's announcements arrive and the speaker goes off is checked on the test laptop only; a headset microphone is not
+  looked at
 - the firmware's pin configuration is trusted; codec-specific fixes (extra codec registers, GPIO) are not applied –
   enough for QEMU and the test laptop's codec (speaker and headphones play); other laptops may need them
 - the kernel gives Ring 3 drivers no INTx: a controller without MSI is polled every 5 ms (tested in QEMU with
@@ -316,6 +319,35 @@ timings move by ±15% from run to run on the same build).
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
 
 ---
+
+## v0.89.0 — 2026-12-06
+
+**Status: headphone jack detection – the speakers go off while headphones are plugged in, noticed through the codec's
+announcements (MSI). Stable on QEMU (TCG and KVM); works on the test laptop.**
+
+### What is new (details: `CHANGELOG.md`)
+
+- audiod: headphone jack (presence detect), `route` / `apply` (only the pin's output bits), codec announcements
+  (GCTL.UNSOL, SET_UNSOLICITED_ENABLE, INTCTL.CIE), the jack read 100 ms after the last one and at every OPEN;
+  without MSI the RIRB every 250 ms; cleanup of every pin noted; the jack check at start (9 cases); status fields.
+- `volume` shows the output, `volume -v` the status line.
+- Mutants `nojackmute`, `unsolanswer` (7 in all).
+- PCI WAKE TEST: the card checked after the final `wake`.
+
+### Tests
+
+- `tests/test.sh` (TCG, 4 CPUs): **PASS**, 553 s, 50/50 suites, ABI host 5/5, IVRS host 9/9, pkg host 6/6, audio WAV
+  1/1 (1000.13 Hz, 986 ms), audio without MSI 1/1, 391 tests, soak leaks 0, errors 0.
+- `ACCEL=kvm tests/test.sh`: **PASS**, 457 s, the same counts, audio WAV 1000.00 Hz (977 ms), soak leaks 0, errors 0.
+- `ACCEL=kvm tests/audio-mutants.sh`: **7/7** caught (`nojackmute` and `unsolanswer` by audiod's own jack check),
+  control PASS.
+- Test laptop (codec 10ec:0257, audio1): `jack check: 9 cases OK`, `headphones jack 0x21: empty - output: speaker
+  (events)`; `volume` – `(speaker)`, headphones in – `headphones plugged in - output: headphones`, `(headphones)`, the
+  tone heard only in them; `volume -v`: `jackmode=events jackevents=3 unsol=1 rirbover=0 pins=14:00,21:c0` – the
+  announcements arrive and the speaker pin's output is off. During `tone 1000 5000 &` headphones out / in / out / in:
+  the sound moved at once each time, 240000 frames played, 0 underruns. `play /usb0/a.wav` twice (96000 frames,
+  0 underruns; more than 5 in a row, all whole); `tone 440 &` then `play` – "busy". A start with headphones already
+  in: `(headphones)` at once.
 
 ## v0.88.5 — 2026-12-06
 

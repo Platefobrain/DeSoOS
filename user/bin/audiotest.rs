@@ -92,7 +92,7 @@ fn connect() -> Option<u64> {
 }
 
 /// audiod's "status" line.
-fn status(c: u64, out: &mut [u8; 256]) -> &str {
+fn status(c: u64, out: &mut [u8; 512]) -> &str {
     if chan_send(c, ap::STATUS_REQUEST, 0) != 0 {
         return "";
     }
@@ -193,7 +193,7 @@ fn play_until_running(c: &mut Client) -> bool {
 
 fn main(_args: Args) -> i32 {
     let mut n = 0u32;
-    let mut st = [0u8; 256];
+    let mut st = [0u8; 512];
     let mut out = [0u8; 2048];
 
     // 1. audio0 runs; "version" -> "audio 1.0"; the status: MSI, no stream.
@@ -235,6 +235,12 @@ fn main(_args: Args) -> i32 {
     // MSI, or polling (no interrupts at all) on a controller without MSI.
     let polling = field(s, "mode") == "polling";
     check!(n, (field(s, "mode") == "msi" || (polling && field(s, "irqs") == "0")) && field(s, "run") == "0" && field(s, "open") == "0", "status at start: {:?}", s);
+    // 1b. Headphones: QEMU's codec has no jack that detects plugs – nothing is followed, no
+    // announcements are on (GCTL.UNSOL off), every output plays; each pin read back from the
+    // codec has its output bit (0x40).
+    let pins = field(s, "pins");
+    let pins_out = !pins.is_empty() && pins.split(',').all(|p| p.split_once(':').and_then(|(_, c)| u8::from_str_radix(c, 16).ok()).is_some_and(|c| c & 0x40 != 0));
+    check!(n, field(s, "jack") == "none" && field(s, "jackmode") == "none" && field(s, "output") == "all" && field(s, "jackevents") == "0" && field(s, "unsol") == "0" && field(s, "rirbover") == "0" && pins_out, "headphones at start (no jack expected): {:?}", s);
 
     // 2. Refusals before OPEN: each is ERROR(-22) naming the request.
     let bad_open = [
@@ -319,7 +325,10 @@ fn main(_args: Args) -> i32 {
     let (_, k) = shell_cmd("volume", &mut out);
     let text = core::str::from_utf8(&out[..k]).unwrap_or("").trim();
     let shown = text.lines().find_map(|l| l.strip_prefix("volume: audio0 ")).and_then(|v| v.split_whitespace().next()).and_then(|v| v.parse::<u8>().ok());
-    check!(n, shown.is_some() && shown == set, "volume (shown {:?}, set {:?}): {:?}", shown, set, text);
+    check!(n, shown.is_some() && shown == set && !text.contains("(speaker)") && !text.contains("(headphones)"), "volume (shown {:?}, set {:?}, no output without a jack): {:?}", shown, set, text);
+    let (_, k) = shell_cmd("volume -v", &mut out);
+    let text = core::str::from_utf8(&out[..k]).unwrap_or("").trim();
+    check!(n, text.contains("volume: audio0 audiod-status ") && text.contains(" jackmode=none ") && text.contains(" pins="), "volume -v: {:?}", text);
     let (_, k) = shell_cmd("volume 101", &mut out);
     let text = core::str::from_utf8(&out[..k]).unwrap_or("").trim();
     check!(n, text.contains("usage: volume") && !text.contains("set to"), "volume 101 not refused: {:?}", text);

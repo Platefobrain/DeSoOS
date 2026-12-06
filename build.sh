@@ -88,7 +88,7 @@ GUI_MUTANT_CHECK='cfg(gui_mutant, values("presentshown", "nosizecheck", "noconso
 # DESO_AUDIO_MUTANT (tests/audio-mutants.sh): one rule of the sound service switched off – only
 # with --selftest, only a known name; audiod gets it.
 AUDIO_MUTANT_CFG=()
-AUDIO_MUTANTS="nobdlcheck nostop nowrap rawvolume nocrst"
+AUDIO_MUTANTS="nobdlcheck nostop nowrap rawvolume nocrst nojackmute unsolanswer"
 if [ -n "${DESO_AUDIO_MUTANT:-}" ]; then
   case " $AUDIO_MUTANTS " in
     *" $DESO_AUDIO_MUTANT "*) ;;
@@ -97,7 +97,7 @@ if [ -n "${DESO_AUDIO_MUTANT:-}" ]; then
   [ "$MODE" = "selftest" ] || { echo "DESO_AUDIO_MUTANT only with --selftest"; exit 1; }
   AUDIO_MUTANT_CFG=(--cfg "audio_mutant=\"$DESO_AUDIO_MUTANT\"")
 fi
-AUDIO_MUTANT_CHECK='cfg(audio_mutant, values("nobdlcheck", "nostop", "nowrap", "rawvolume", "nocrst"))'
+AUDIO_MUTANT_CHECK='cfg(audio_mutant, values("nobdlcheck", "nostop", "nowrap", "rawvolume", "nocrst", "nojackmute", "unsolanswer"))'
 # The random number generator's trust policy (kernel/random.rs): 0 = the source is still
 # mixed into the pool, but its entropy is not counted.  DESO_TRUST_CPU – RDSEED;
 # DESO_TRUST_BOOTLOADER – the firmware's RNG (RAW algorithm).  Default 1 (counted).

@@ -1,4 +1,4 @@
-# DeSo OS <img src="https://img.shields.io/badge/version-0.88.5-1f6feb?style=for-the-badge" alt="Version 0.88.5">
+# DeSo OS <img src="https://img.shields.io/badge/version-0.89.0-1f6feb?style=for-the-badge" alt="Version 0.89.0">
 <p>
   Written from scratch in Rust: its own boot loader, kernel, file system, TCP/IP, TLS 1.3, authenticated time and a
   graphical desktop
@@ -48,7 +48,7 @@ It has been tested in QEMU and on a real 16-thread AMD laptop with xHCI USB, an 
 | Permissions (DCP) | a process may do exactly what its handles allow; file and network sandboxes | [ARCHITECTURE](docs/ARCHITECTURE.md#syscalls-and-handles) |
 | ABI | ABI 1.1 – every system call and constant written down and frozen; an SDK for programs outside the repository | [abi/](docs/abi/README.md) |
 | GUI | a desktop with windows: the window service `windowd` in user space, Ctrl+Alt+F2 / F1 | [gui/](docs/gui/README.md) |
-| Sound | HD Audio driver `audiod` in user space (QEMU and Realtek ALC257 on real hardware); `tone`, `play`, the "audio 1.0" protocol | [audio/](docs/audio/README.md) |
+| Sound | HD Audio driver `audiod` in user space (QEMU and Realtek ALC257 on real hardware); `tone`, `play`, `volume`, headphone jack detection, the "audio 1.0" protocol | [audio/](docs/audio/README.md) |
 | Files | VFS, ramfs, FAT32 and DeSoFS – its own copy-on-write file system with SHA-256 over every block and snapshots | [desofs/](docs/desofs/README.md) |
 | Hardware | ACPI, PCI, NVMe, virtio-blk, GPT, USB xHCI (keyboard, mouse, sticks, hubs) | [ARCHITECTURE](docs/ARCHITECTURE.md#usb) |
 | DMA isolation | AMD-Vi IOMMU: a service's device reaches only its own buffers | [iommu/](docs/iommu/README.md) |

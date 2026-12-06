@@ -287,7 +287,9 @@ The user-space shell (`user/bin/sh.rs`, ring 3):
 - Sound: `tone 440` (a 440 Hz tone for 1 s; `tone 1000 250` – 250 ms), `play /usb0/a.wav` (a WAV file: PCM, 48000 Hz,
   2 channels, 16 bits – anything else is refused, saying what it is; a cut or damaged file is refused before it plays),
   `volume` (shows the volume, 0–100) and `volume 30` (sets it; 100 = full, 0 = muted – kept until the sound service
-  restarts; while another program plays, the service is busy). In QEMU the sound goes nowhere unless
+  restarts; while another program plays, the service is busy). Headphones plugged into a jack that detects them
+  switch the speakers off, pulled out – back on; `volume` then shows the output too (`volume: audio1 70 (headphones)`),
+  `volume -v` the sound service's whole status line. In QEMU the sound goes nowhere unless
   `run-qemu.sh` is started with `SOUND=pa` (or `pipewire`, `alsa` – heard on the host) or `SOUND=wav` (recorded to
   `logs/sound.wav`). `kill audio0` restarts the sound service.
 - `usblist` - USB devices: port (`3.2` = controller port 3, hub port 2), VID:PID, speed, type

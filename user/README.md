@@ -13,8 +13,8 @@ Start reading at `bin/init.rs` (the first process: starts the services and the s
 | `bin/sh.rs` | the user shell (programs by name from `/bin`, then – never instead of a system name – from `/disk/bin`) |
 | `bin/netd.rs`, `bin/usbd.rs`, `bin/edud.rs`, `bin/echod.rs` | services: network card driver + TCP/IP, xHCI USB driver, the QEMU `edu` device, an echo test service |
 | tools | `ls`, `cat`, `cp`, `mv`, `rm`, `mkdir`, `touch`, `stat`, `ps`, `sleep`, `sha256sum`, `random`, `certcheck`, `services`, `usblist`, `netconfig`, `netget` (http / https), `udpsend`, `nettime` (NTP, read only), `netweb`, `ping`, `host`, `netarp`, ... |
-| `bin/audiod.rs` | the sound service (init's `audio0`, `audio1`, v0.88): HD Audio controller driver – reset, CORB/RIRB, the codecs' analog outputs, one output stream with a checked BDL, MSI or polling; programs over "audio 1.0", the volume (`docs/audio/`) |
-| `bin/tone.rs`, `bin/play.rs`, `bin/volume.rs` | sound programs: a sine tone, a WAV file (PCM 48000 Hz stereo 16-bit), the volume (show / set 0–100) – through `lib/sound.rs` |
+| `bin/audiod.rs` | the sound service (init's `audio0`, `audio1`, v0.88): HD Audio controller driver – reset, CORB/RIRB, the codecs' analog outputs, one output stream with a checked BDL, MSI or polling; headphone jack (codec announcements, the speakers off while headphones are in); programs over "audio 1.0", the volume (`docs/audio/`) |
+| `bin/tone.rs`, `bin/play.rs`, `bin/volume.rs` | sound programs: a sine tone, a WAV file (PCM 48000 Hz stereo 16-bit), the volume (show / set 0–100, the output that plays, `-v` the service's status) – through `lib/sound.rs` |
 | `bin/windowd.rs` | the window service (init's `gui`, v0.86): the desktop, windows, focus, the cursor, "gui 1.0" (`docs/gui/`) |
 | `bin/clock.rs` | a clock in a window – the first GUI program (`clock &`, then Ctrl+Alt+F2) |
 | (the GUI programs) | `clock`, `guitest`, `windowd` use **desogui** – the SDK's window library (`sdk/desogui`: `Gui`, `Window`, `Event`, `proto`, `font`), as a program built outside the repository does |

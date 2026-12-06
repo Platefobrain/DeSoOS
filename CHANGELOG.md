@@ -2,6 +2,39 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.89.0 — 2026-12-06 (sound: headphones plugged in switch the speakers off – the codec's announcements)
+
+On the test laptop the speaker and the headphones played at once. Now a headphone jack that detects plugs is followed
+as Linux and Windows do it:
+
+- **Which jack:** a headphone pin with "presence detect" in its capabilities, "jack" in its default configuration and
+  no "no presence detect" (the laptop's 0x21; its speaker 0x14 is fixed). QEMU's codec has none – nothing changes there.
+- **Switching:** while something is plugged in, the speakers' pins have their output off (only the OUT / HP bits of
+  the pin control change, the rest is read and kept); pulled out – on again. Line outputs and headphones stay on.
+  The decision is one function without hardware (`route`).
+- **Codec announcements (unsolicited responses):** GCTL.UNSOL on (read back), SET_UNSOLICITED_ENABLE on the jack pin,
+  INTCTL.CIE – the RIRB interrupt (MSI) wakes audiod also when nothing plays, otherwise it sleeps. The jack is read
+  (GET_PIN_SENSE) 100 ms after the last announcement. An announcement that arrives while a command waits is kept,
+  never taken for its answer – one function (`rirb_entry`) decides for both paths. After waking, RIRBSTS is cleared
+  before the entries are read (at most 4 rounds); a RIRB overflow is counted once and the jack read again. INTCTL is
+  set in one place (`set_intctl`), so starting and stopping a stream keeps the RIRB interrupt.
+- **Without MSI** the RIRB is looked at every 250 ms (one register); when the controller does not keep GCTL.UNSOL or
+  the pin cannot announce, the jack is read every 250 ms. Every OPEN reads the jack again.
+- **Cleanup:** a pin is noted before its SET_UNSOLICITED_ENABLE goes out; at the end (also after a failure) every noted
+  pin has announcements switched off, then GCTL.UNSOL, then the reset as before.
+- **Jack check at start** (like the BDL check): `route` on 5 made-up sets of outputs and `rirb_entry` on 4 made-up RIRB
+  entries – `jack check: 9 cases OK`, otherwise `jack check FAILED` and exit 10. Two new mutants, `nojackmute` (the
+  speakers always play) and `unsolanswer` (an announcement taken for an answer) – `tests/audio-mutants.sh` 7.
+- **Status** (internal): `jack=`, `output=`, `jackmode=none|events|polling|sense`, `jackevents=`, `unsol=`, `rirbover=`,
+  `pins=` (each output pin's control read from the codec); the status buffer 512 bytes (in `volume` and audiotest too –
+  the line could already be longer than their 256).
+- **`volume`** shows the output that plays (`(speaker)`, `(headphones)`); `volume -v` prints the whole status line.
+- AUDIO TEST: the jack check line on both audiod starts; audiotest 51 checks (49 before) – no jack followed in QEMU and
+  every pin's output on, `volume -v`.
+- PCI WAKE TEST: after the final `wake` the card must be in D0 with decoding on, otherwise FAIL (the network tests
+  after it need it).
+- "audio 1.0" unchanged, ABI unchanged.
+
 ## v0.88.5 — 2026-12-06 (PCI WAKE TEST wakes the card again when it fails; the volume answered is the lowest)
 
 From a code review of v0.88.4:
