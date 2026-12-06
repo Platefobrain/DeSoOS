@@ -281,7 +281,13 @@ The user-space shell (`user/bin/sh.rs`, ring 3):
   back to the console; `screen` - the screen's size, what is shown and the input queue's counters; `kill gui`
   restarts the window service.
 - `services` - state of services started by `init`, including USB controllers (`usb0`,
-  `usb1`, ...).
+  `usb1`, ...) and sound controllers (`audio0`, `audio1`: `running` – audiod drives it; `no driver` – a controller
+  with only digital outputs, e.g. a graphics card's HDMI audio). What audiod found (codec, outputs, MSI or polling,
+  the stream check) is in its lines on the console at start (`docs/audio/README.md`).
+- Sound: `tone 440` (a 440 Hz tone for 1 s; `tone 1000 250` – 250 ms), `play /usb0/a.wav` (a WAV file: PCM, 48000 Hz,
+  2 channels, 16 bits – anything else is refused, saying what it is). In QEMU the sound goes nowhere unless
+  `run-qemu.sh` is started with `SOUND=pa` (or `pipewire`, `alsa` – heard on the host) or `SOUND=wav` (recorded to
+  `logs/sound.wav`). `kill audio0` restarts the sound service.
 - `usblist` - USB devices: port (`3.2` = controller port 3, hub port 2), VID:PID, speed, type
   (keyboard, mouse, mass storage, hub, ...), interface classes, manufacturer and product.
   `usblist -v` also prints each controller (version, ports, BIOS handoff and its timing).

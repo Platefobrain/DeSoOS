@@ -2,6 +2,68 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.88.0 — 2026-12-06 (sound: the HD Audio driver `audiod` in user space, "audio 1.0", `tone` and `play`)
+
+The driver – controller and codecs (QEMU):
+
+- **`/bin/audiod`** – the sound service, one per HD Audio controller (`user/etc/services/audio.svc`: PCI class 040300,
+  up to 2 – `audio0`, `audio1`), in Ring 3 like netd and usbd. At start: the controller reset first (streams and command
+  rings a previous driver left running are stopped and reported, CRST 0 → 1), CORB / RIRB with 256 entries (one
+  command at a time, RIRBCTL's response bit on, RIRBSTS cleared after every answer), the codecs' audio function groups
+  walked for analog outputs (speaker, line out, headphones – the pin's firmware configuration – and the converter
+  behind it, through mixers / selectors), every node of each output powered up, unmuted at 0 dB, routed, the pin
+  enabled (EAPD where it has one), the converter on stream 1 at 48 kHz / 16 bits / stereo; its own BDL check on 9 lists
+  it must refuse; then one output stream over silence until 8 periods are done – the BDL, the DMA through the IOMMU,
+  the position and the interrupt checked.
+- Digital-only controllers (a graphics card's HDMI / DisplayPort audio): `no analog output ... - no driver`, exit 78
+  – init shows "no driver" and does not restart it. Codecs that do not answer commands: an error (exit 8), restarted.
+- Interrupts: MSI (`irq_bind`); the kernel gives Ring 3 drivers no INTx, so a controller without MSI is polled every
+  5 ms – the start line says which.
+- DMA: every buffer the controller touches comes from `dma_alloc` (one page for CORB, BDL and RIRB, 256 KiB of stream
+  data); every BDL is checked before it is programmed (`bdl_check`: 1–32 entries, inside the stream buffer, 128-byte
+  aligned, adding up to the stream size, a multiple of 4 bytes, at most 256 KiB).
+- An ordinary end stops every output stream (RUN = 0, read back), the rings and puts the controller into reset; a
+  killed audiod is cleaned up by the kernel in the existing order (MSI off, bus mastering off, the IOMMU domain
+  blocked and confirmed, only then the pages) and the next audiod resets the controller first.
+
+The protocol and the programs:
+
+- **"audio 1.0"** (`docs/audio/PROTOCOL.md`, `user/lib/audio_proto.rs`): `version` → `audio 1.0`; OPEN (format S16_LE,
+  rate in Hz – only 48000, 2 channels, buffer in bytes – a multiple of 4, 4096 … 256 KiB) → OPENED; DATA (frames in the
+  message, at most 4092 bytes – the program never gets the controller's memory); DRAIN → DRAINED; VOLUME 0–100 →
+  VOLUME_SET with what was really set; POSITION (frames of the program's data taken since OPEN, u64, in a message, never
+  through shared memory, never going back; underruns; bytes taken – the program's flow control); ERROR with the ABI's
+  code and the refused request. One program at a time (a second one: ERROR(busy) and closed); 16 refused messages
+  close a connection; a program that goes stops its stream at once.
+- Inside audiod: the program's queue (its buffer) and a ring of 8 periods of 512 frames in the DMA buffer; each
+  finished period is counted and refilled (MSI, a 50 ms look as well; without MSI every 5 ms); the stream starts at
+  16 KiB queued or DRAIN and stops when everything is played.
+- Volume: onto every converter's output amplifier – 100 = its 0 dB step, 1–99 below it in proportion, 0 = mute; never
+  above 0 dB.
+- **`tone HZ [ms]`** (a sine, half of full scale) and **`play FILE.wav`** (PCM 48000 Hz, 2 channels, 16 bits; anything
+  else refused, saying what the file has) – both through `user/lib/sound.rs` (connect to the first `audio0` …
+  `audio3` that answers, flow control, DRAIN).
+- `run-qemu.sh`: an HD Audio controller always; `SOUND=pa` / `pipewire` / `alsa` to hear it on the host, `SOUND=wav` to
+  record `logs/sound.wav` (default `none` – silent).
+
+Tests:
+
+- **AUDIO TEST** (2 parts): QEMU's first start in `tests/test.sh` gets `-device intel-hda` (00:0a.0, MSI) with
+  `-device hda-output` and a wav backend (`logs/test-audio.wav`, 48 kHz stereo); `/bin/audiotest` through the real init:
+  the version and status, every refusal of "audio 1.0" and a second program, the volume (0 dB at 100, below at 50,
+  muted at 0, 101 refused), `tone 1000 1000` through the shell (48000 frames), `play` with a good file and two it must
+  refuse, a program that closes while it plays (the controller's RUN bit 0 afterwards), `kill audio0` while it plays
+  (ERROR_CLOSED; the new audiod reports and resets the stream left running), 16 bad messages; afterwards the
+  controller is free, bus mastering off, the MSI vector and every DMA frame back.
+- **AUDIO WAV TEST** (`tests/audio-wav.py`, on the host after the first start): the tone in the recording – 1000 Hz
+  ±1 %, 1000 ms ±5 %, both channels equal, no gap over 1 ms.
+- **`tests/audio-mutants.sh`** (`DESO_AUDIO_MUTANT`, opt/deso/phase = "audio" – AUDIO TEST alone in a short start):
+  `nobdlcheck`, `nostop`, `nowrap`, `rawvolume`, `nocrst` – each must fail with its own line.
+- ABI 1.0 / 1.1: unchanged, no new syscall. A new service protocol: "audio 1.0" (`docs/abi/SERVICES.md`).
+- Docs: `docs/audio/README.md` and `docs/audio/PROTOCOL.md` (new), `docs/abi/SERVICES.md`, `docs/ARCHITECTURE.md`
+  ("Sound"), `docs/RELEASE.md` (limits), `docs/GUIDE.md`, `docs/README.md`, `tests/README.md`, `user/README.md`,
+  `kernel/README.md`.
+
 ## v0.87.2 — 2026-12-05 (the look of decodesoft.pl; the close cross lights up under the cursor)
 
 - **The look of decodesoft.pl** (its forum headings): a title bar #1B1B1B with a 5 px mark on its left – #007FD0 on

@@ -294,6 +294,16 @@ timings move by ±15% from run to run on the same build).
 - no clipboard, no drag and drop between programs, no keyboard shortcuts of the desktop besides Ctrl+Alt+F1 / F2
 - GUI TEST reads the real framebuffer in QEMU (1280 × 800); the Legion (1920 × 1080 BGR) is checked by hand only
 
+**Sound (v0.88)**
+- output only (no microphones), one program at a time (no mixing), 48 kHz / 16 bits / stereo only; `play` takes only
+  such WAV files (no conversion)
+- the volume is the service's (0–100 onto the converters' amplifiers), not a program's; no system volume or mute key
+- no jack detection: every analog output found plays at once (speakers and headphones together)
+- the firmware's pin configuration is trusted; codec-specific fixes (extra codec registers, GPIO) are not applied –
+  checked on QEMU only so far, not on the test laptop
+- the kernel gives Ring 3 drivers no INTx: a controller without MSI is polled every 5 ms
+- the position is the frames the controller has read from memory, a little ahead of what is heard
+
 **Tests**
 - recovery procedure in `exceptions.rs` (`RESUME_RIP`, `probe_read`) only for tests
 - the soak test on real hardware (`DESO_AUTOSOAK`) runs before init and only on a RAM disk; its network check
@@ -303,6 +313,49 @@ timings move by ±15% from run to run on the same build).
 - soak leak checks compare kernel counters and handle counts at checkpoints (with tolerances: free frames 1 MiB,
   kernel heap 512 KiB, the console scrollback counted apart) – no per-allocation tracking like kmemleak; a slow leak
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
+
+---
+
+## v0.88.0 — 2026-12-06
+
+**Status: sound – the HD Audio driver `audiod` in user space, the protocol "audio 1.0", `tone` and `play`. Stable on
+QEMU (TCG and KVM); not yet on the Legion.**
+
+### What is new (details: `CHANGELOG.md`, `docs/audio/`)
+
+- `/bin/audiod` – one service per HD Audio controller (`audio0`, `audio1`): the controller reset first (a stream a
+  killed driver left running is reported and stopped), CORB / RIRB, the codecs' analog outputs (speaker, line out,
+  headphones) found and turned on, digital-only controllers "no driver"; MSI, or polling every 5 ms without it; every
+  DMA buffer from the kernel in the device's IOMMU domain, every BDL checked (its own check on 9 bad lists at start).
+- "audio 1.0" (`docs/audio/PROTOCOL.md`): OPEN (S16_LE, 48000 Hz, 2 channels, a buffer in bytes), DATA in messages –
+  a program never gets the controller's memory –, DRAIN, VOLUME 0–100 (onto the amplifiers, 100 = 0 dB, the answer is
+  what was set), POSITION (frames u64 in a message), ERROR; one program at a time.
+- `tone HZ [ms]`, `play FILE.wav` (PCM 48000 Hz, 2 channels, 16 bits); `run-qemu.sh` with `SOUND=pa` / `pipewire` /
+  `alsa` / `wav`.
+- ABI 1.0 / 1.1 unchanged, no new syscall.
+
+### Tests (build machine)
+
+- `tests/test.sh` (TCG, 4 CPUs, 2026-12-05 – before the last small changes: `audio_client.rs` renamed `sound.rs`,
+  audiotest removing its files in `/tmp`, the warm-up in the audio start): **PASS**, 565 s (restart 26 s, USB restart
+  5 s, one stick 10 s, soak 130 s), 49/49 suites, ABI host 5/5, IVRS host 9/9, pkg host 6/6, audio WAV 1/1, 388 tests,
+  soak leaks 0, errors 0. AUDIO WAV TEST: 1000.43 Hz (+0.04 %), 977 ms, longest quiet run 0.02 ms, both channels equal.
+- `ACCEL=kvm tests/test.sh` (2026-12-06, everything): **PASS**, 455 s (restart 13 s, USB restart 5 s, one stick 8 s,
+  soak 125 s), the same counts, soak leaks 0, errors 0. AUDIO WAV TEST: 1000.41 Hz (+0.04 %), 979 ms.
+- AUDIO TEST: 34 checks of audiotest, `tone 1000 1000` – 48000 frames played, 0 underruns; the stream check 8 periods
+  of 1024 frames in about 155 ms with 8 MSI.
+- `ACCEL=kvm tests/audio-mutants.sh`: **5/5** caught (`nobdlcheck`, `nostop`, `nowrap`, `rawvolume`, `nocrst`); the
+  control start without a mutant passes.
+- On the way: the codec answered zeros (RIRBCTL without its response bit – QEMU then never sets RIRBSTS and stops after
+  the first answer); QEMU leaves LPIB at 0 (periods are counted by BCIS until LPIB moves); the client waited past each
+  POSITION; the audio start's leak check right after boot (a warm-up run first). All fixed before these runs.
+- **Observation (the build machine):** one KVM run on 2026-12-05 failed USB TEST ("HID reports: 4 in 400 ms") and
+  SCREEN TEST (no mouse movement from the QEMU monitor) with the host loaded (a kernel factorial 2.58 ms instead of
+  about 0.055 ms); the next KVM run passed everything.
+
+### On the Legion
+
+- Not yet: the codec (Realtek ALC257 on the AMD controller 05:00.6) is the next step (v0.88.x).
 
 ---
 

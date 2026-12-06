@@ -277,6 +277,16 @@ pub extern "sysv64" fn kernel_main(
         selftest::exit_if_autotest(ok);
     }
     arch::x86_64::smp::init();
+    // tests/audio-mutants.sh: AUDIO TEST alone (every core, as in the full run).
+    #[cfg(selftest)]
+    if selftest::audio() {
+        // usbd registers the boot stick: the usb-disks task frees its disk when usbd ends.
+        input::start_repeat_task();
+        user::ublk::start_monitor();
+        user::audio_self_test();
+        let ok = selftest::finish();
+        selftest::exit_if_autotest(ok);
+    }
     // tests/pkg-test.sh: desopkg against the test repository (every core: TLS and SHA-256).
     #[cfg(selftest)]
     if let Some(part) = selftest::pkg() {
@@ -384,6 +394,11 @@ pub extern "sysv64" fn kernel_main(
     #[cfg(selftest)]
     if !selftest::looping() {
         user::net_self_test();
+    }
+    // Sound – audiod on the HD Audio controller.
+    #[cfg(selftest)]
+    if !selftest::looping() {
+        user::audio_self_test();
     }
     // The service protocols' versions (docs/abi/SERVICES.md) – init's manager and netd.
     #[cfg(selftest)]

@@ -37,8 +37,8 @@ syscalls + handles ────────── boundary ───────
   ┌─────┼────────────┬───────────┬─────────────┐                │
  MM Scheduler       IPC         VFS         drivers         services
   │  + locks     channels,  ramfs, DeSoFS  (console,       ┌────┴────┐
-  │            shared memory   FAT32       serial, fb,    USB       NET    (audio, GUI
-  │                  │           │         PS/2, PCI,                │      – later)
+  │            shared memory   FAT32       serial, fb,    USB       NET    (GUI,
+  │                  │           │         PS/2, PCI,                │       sound)
   │                  │      block cache    NVMe, virtio,             │
   │                  │           │         RTC)                      │
   │                  │           │             │                     │
@@ -65,7 +65,9 @@ syscalls + handles ────────── boundary ───────
 | init, shell, tools | user space | |
 | networking | user space (`/bin/netd`, one per card) | card driver + ARP/IPv4/ICMP/UDP/TCP/DHCP/DNS in one process; programs talk to it over channels |
 | USB + HID + USB storage | user space (`/bin/usbd`) | keyboard events go to the kernel via `input_inject`, disk sectors via `ublk`; a crashed usbd is restarted by init |
-| audio, GUI, exotic filesystems | user space (future) | ring buffers / surfaces in shared memory; FS through the VFS (like FUSE) |
+| GUI | user space (`/bin/windowd`, v0.86) | the kernel copies a rectangle of the service's buffer to the screen; programs' windows are shared memory |
+| sound (HD Audio) | user space (`/bin/audiod`, one per controller, v0.88) | controller and codec driver in one process; the kernel gives it registers, MSI and DMA buffers in the device's IOMMU domain |
+| exotic filesystems | user space (future) | FS through the VFS (like FUSE) |
 
 **The file system stays in the kernel.** A user-space FS means process → kernel → FS server → kernel →
 disk on every call – that is what slowed down early microkernels. Linux, Windows and macOS keep the VFS in
@@ -2405,6 +2407,34 @@ Full description: [`gui/README.md`](gui/README.md) (in plain words) and [`gui/PR
 
 Tests: SCREEN TEST (`kernel/user/test_screen.rs`, `/bin/screentest`) and GUI TEST (`kernel/user/test_gui.rs`,
 `/bin/guitest` through `init testgui`, checked on the real framebuffer).
+
+## Sound (`user/bin/audiod.rs`, v0.88)
+
+Full description: [`audio/README.md`](audio/README.md) and [`audio/PROTOCOL.md`](audio/PROTOCOL.md) ("audio 1.0"
+byte by byte). In short:
+
+- **audiod is the driver**, in Ring 3, one per HD Audio controller (`audio.svc`: class 040300, up to 2 – `audio0`,
+  `audio1`), like netd and usbd. The kernel has no sound code: it gives the claimed controller as any PCI device –
+  register pages (`dev_map`), an MSI vector (`irq_bind`), DMA buffers mapped in the device's IOMMU domain
+  (`dma_alloc`) – and takes it back when audiod ends (MSI off, bus mastering off and read back, the domain blocked
+  and the stop confirmed, only then the pages; "Cleanup after a service" above).
+- **Start:** the controller reset first (streams and rings a previous driver left are stopped, CRST 0 → 1), CORB /
+  RIRB with 256 entries, the codecs' audio function groups walked: analog output pins (speaker, line out, headphones
+  – the firmware's default configuration) and the converter behind each, through mixers / selectors; digital pins
+  (HDMI / DisplayPort) skipped. A controller with no analog output (a graphics card's display audio) ends with exit
+  code 78 – "no driver", not restarted.
+- **One output stream**, 48 kHz / 16 bits / stereo, stream tag 1 for every output found. Every BDL is checked before it
+  is programmed (1–32 entries, inside the 256 KiB stream buffer, 128-byte aligned, adding up to the stream size).
+  At start one stream runs over silence until 8 periods are done – the DMA, the position and the interrupt checked.
+- **Interrupts:** MSI; the kernel gives Ring 3 drivers no INTx, so without MSI audiod polls every 5 ms.
+- **Programs** talk "audio 1.0" (`connect audio0`): OPEN (S16_LE, Hz, 2 channels, a buffer in bytes), DATA (frames in
+  channel messages – a program never gets the controller's memory), DRAIN, VOLUME 0–100, POSITION (frames u64 in a
+  message, never through shared memory), ERROR; one program at a time. audiod keeps the program's queue and a ring of
+  8 periods of 512 frames in the DMA buffer; finished periods are counted and refilled. Volume goes onto the
+  converters' output amplifiers, 100 = their 0 dB, never above. `tone` and `play` use `user/lib/sound.rs`.
+
+Tests: AUDIO TEST (`kernel/user/test_audio.rs`, `/bin/audiotest` through the real init; QEMU `intel-hda` +
+`hda-output`), AUDIO WAV TEST (`tests/audio-wav.py` – the tone in QEMU's recording), `tests/audio-mutants.sh`.
 
 ## Future: graphics
 

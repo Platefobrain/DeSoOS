@@ -85,6 +85,19 @@ if [ -n "${DESO_GUI_MUTANT:-}" ]; then
   GUI_MUTANT_CFG=(--cfg "gui_mutant=\"$DESO_GUI_MUTANT\"")
 fi
 GUI_MUTANT_CHECK='cfg(gui_mutant, values("presentshown", "nosizecheck", "noconsole", "keysall", "noclamp", "rwmap", "nograb", "nolost", "nohover"))'
+# DESO_AUDIO_MUTANT (tests/audio-mutants.sh): one rule of the sound service switched off – only
+# with --selftest, only a known name; audiod gets it.
+AUDIO_MUTANT_CFG=()
+AUDIO_MUTANTS="nobdlcheck nostop nowrap rawvolume nocrst"
+if [ -n "${DESO_AUDIO_MUTANT:-}" ]; then
+  case " $AUDIO_MUTANTS " in
+    *" $DESO_AUDIO_MUTANT "*) ;;
+    *) echo "DESO_AUDIO_MUTANT: one of $AUDIO_MUTANTS (got: $DESO_AUDIO_MUTANT)"; exit 1 ;;
+  esac
+  [ "$MODE" = "selftest" ] || { echo "DESO_AUDIO_MUTANT only with --selftest"; exit 1; }
+  AUDIO_MUTANT_CFG=(--cfg "audio_mutant=\"$DESO_AUDIO_MUTANT\"")
+fi
+AUDIO_MUTANT_CHECK='cfg(audio_mutant, values("nobdlcheck", "nostop", "nowrap", "rawvolume", "nocrst"))'
 # The random number generator's trust policy (kernel/random.rs): 0 = the source is still
 # mixed into the pool, but its entropy is not counted.  DESO_TRUST_CPU – RDSEED;
 # DESO_TRUST_BOOTLOADER – the firmware's RNG (RAW algorithm).  Default 1 (counted).
@@ -235,6 +248,8 @@ for src in user/bin/*.rs; do
   [ "$name" = sh ] && [ "$MODE" = "selftest" ] && EXTRA_CFG=(--cfg selftest)
   # DESO_GUI_MUTANT (tests/gui-mutants.sh only): one of windowd's rules switched off.
   [ "$name" = windowd ] && EXTRA_CFG=("${GUI_MUTANT_CFG[@]}")
+  # DESO_AUDIO_MUTANT (tests/audio-mutants.sh only): one of audiod's rules switched off.
+  [ "$name" = audiod ] && EXTRA_CFG=("${AUDIO_MUTANT_CFG[@]}")
   rustc \
     --edition=2024 \
     --target x86_64-unknown-none \
@@ -248,6 +263,7 @@ for src in user/bin/*.rs; do
     --check-cfg 'cfg(selftest, desocrypto_test, desotls_test, desocrypto_no_simd)' \
     --check-cfg 'cfg(pkg_mutant, values("sig", "serial", "expires", "paths", "order", "hash"))' \
     --check-cfg "$GUI_MUTANT_CHECK" \
+    --check-cfg "$AUDIO_MUTANT_CHECK" \
     "${EXTRA_CFG[@]}" \
     -o "build/user/$name.full" \
     "$src"

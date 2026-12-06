@@ -200,6 +200,10 @@ QEMU=(qemu-system-x86_64
   -device isa-debug-exit,iobase=0xf4,iosize=0x04
   -fw_cfg name=opt/deso/autotest,string=1
   -serial stdio -display none -no-reboot)
+# The first start only: 00:0a.0 an HD Audio controller with an output codec (AUDIO TEST: audiod);
+# what it plays goes to logs/test-audio.wav (the later starts do not need it and would overwrite it).
+AUDIO_ARGS=(-audiodev wav,id=snd0,path="$ROOT/logs/test-audio.wav",out.frequency=48000,out.channels=2,out.format=s16
+  -device intel-hda,addr=0a,msi=on -device hda-output,audiodev=snd0)
 if [ -n "$LOOP" ]; then
   case "$LOOP" in
     *[!a-z0-9:]*|"") echo "LOOP: suite:rounds, e.g. LOOP=nobkl:400 (got: $LOOP)"; exit 3 ;;
@@ -277,14 +281,22 @@ unset STUB_READY   # tests/soak.sh (the short soak below) makes its own
 
 echo "Running self-tests in QEMU ($ACCEL, $SMP CPU, timeout ${TIMEOUT} s${LOOP:+, loop $LOOP})..."
 if [ "$VERBOSE" = 1 ]; then
-  timeout "$TIMEOUT" "${QEMU[@]}" < /dev/null 2>&1 | tee "$LOG"
+  timeout "$TIMEOUT" "${QEMU[@]}" "${AUDIO_ARGS[@]}" < /dev/null 2>&1 | tee "$LOG"
   CODE=${PIPESTATUS[0]}
 else
-  timeout "$TIMEOUT" "${QEMU[@]}" < /dev/null > "$LOG" 2>&1
+  timeout "$TIMEOUT" "${QEMU[@]}" "${AUDIO_ARGS[@]}" < /dev/null > "$LOG" 2>&1
   CODE=$?
 fi
 kill "${SERVER_PIDS[@]}" 2>/dev/null
 wait "${SERVER_PIDS[@]}" 2>/dev/null
+
+# AUDIO WAV TEST: the tone AUDIO TEST played, from QEMU's recording (only after a passing first start).
+LOG_WAV="$ROOT/logs/test-audio-wav.log"
+: > "$LOG_WAV"
+WAV_OK=1
+if [ "$CODE" = 33 ] && [ -z "$LOOP" ]; then
+  python3 "$T/audio-wav.py" "$ROOT/logs/test-audio.wav" > "$LOG_WAV" 2>&1 || WAV_OK=0
+fi
 
 # The first start's QEMU command, for the third start below.
 QEMU_BASE=("${QEMU[@]}")
@@ -401,12 +413,13 @@ if [ "$CODE" = 33 ] && [ "$CODE2" = 33 ] && [ "$CODE4" = 33 ] && [ "$CODE5" = 33
 fi
 TIME=$(( $(date +%s) - START ))
 
-PASSED=$(( ABI_HOST + PKG_HOST + $(grep -c " PASS" "$LOG" || true) + $(grep -c " PASS" "$LOG2" || true) + $(grep -c " PASS" "$LOG4" || true) + $(grep -c " PASS" "$LOG5" || true) + $(grep -c "^\[SOAK TEST\] .* PASS" "$LOG3" || true) ))
+PASSED=$(( ABI_HOST + PKG_HOST + $(grep -c "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV" || true) + $(grep -c " PASS" "$LOG" || true) + $(grep -c " PASS" "$LOG2" || true) + $(grep -c " PASS" "$LOG4" || true) + $(grep -c " PASS" "$LOG5" || true) + $(grep -c "^\[SOAK TEST\] .* PASS" "$LOG3" || true) ))
 # The serial log ends lines with CR LF – the CR goes, or text printed after it overwrites the line.
 SUMMARY=$(grep -a "Self-tests:" "$LOG" | tail -n1 | tr -d '\r' | sed 's/^.*Self-tests: //')
 SUMMARY2=$(grep -a "Self-tests:" "$LOG2" | tail -n1 | tr -d '\r' | sed 's/^.*Self-tests: //')
 SUMMARY4=$(grep -a "Self-tests:" "$LOG4" | tail -n1 | tr -d '\r' | sed 's/^.*Self-tests: //')
 ONE_PASS=$(grep -ac "^\[ONE STICK TEST\] .* PASS" "$LOG5" || true)
+grep -a "^\[AUDIO WAV TEST\]" "$LOG_WAV" || true
 echo "Log: logs/test-abi.log + logs/test.log + logs/test-restart.log + logs/test-usbrestart.log + logs/test-onestick.log + logs/test-soak.log (${TIME} s, restart ${TIME2} s, USB restart ${TIME4} s, one stick ${TIME5} s, soak ${TIME3} s, ${PASSED} tests PASS)"
 # Service benchmark (kernel vs user space) – the [RESULT-SVC] line from the SVC self-test.
 grep -a "^\[RESULT-SVC\]" "$LOG" | tail -n1 || true
@@ -485,6 +498,12 @@ if [ "$CODE" = 33 ] && [ "$CODE2" = 33 ] && [ -z "$LOOP" ] && { [ -z "$RNG1" ] |
   exit 1
 fi
 
+if [ "$CODE" = 33 ] && [ "$WAV_OK" != 1 ]; then
+  echo "FAIL - AUDIO WAV TEST (logs/test-audio.wav, tests/audio-wav.py):"
+  cat "$LOG_WAV"
+  exit 1
+fi
+
 if [ "$CODE" = 33 ] && [ "$CODE2" = 33 ] && [ "$CODE3" != 0 ]; then
   echo "FAIL - short soak: tests/soak.sh ended with code $CODE3 (1 FAIL, 2 HANG, 3 QEMU, 4 timeout). Its summary:"
   tail -n 25 "$ROOT/logs/test-soak.out"
@@ -494,7 +513,7 @@ fi
 case "$CODE" in
   33)
     if [ -n "$SUMMARY2" ]; then
-      echo "PASS - ${SUMMARY}; ABI host: ${ABI_HOST}/5; IVRS host: ${IOMMU_HOST}/9; pkg host: ${PKG_HOST}/6; restart: ${SUMMARY2}; USB restart: ${SUMMARY4}; one stick: ${ONE_PASS}/2 starts PASSED${SOAK_OK}"
+      echo "PASS - ${SUMMARY}; ABI host: ${ABI_HOST}/5; IVRS host: ${IOMMU_HOST}/9; pkg host: ${PKG_HOST}/6; audio WAV: $(grep -ac "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV")/1; restart: ${SUMMARY2}; USB restart: ${SUMMARY4}; one stick: ${ONE_PASS}/2 starts PASSED${SOAK_OK}"
     else
       echo "PASS - ${SUMMARY}"
     fi

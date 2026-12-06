@@ -28,6 +28,8 @@
 // * IOMMU phase (tests/iommu-modes.sh, tests/iommu-mutants.sh): `opt/deso/phase` = "iommu CASE" –
 //   only IOMMU TEST ("only") or one case of IOMMU MODES TEST ("off", "require-absent",
 //   "require-failed" – the last makes the IOMMU's enabling fail at startup).
+// * Audio phase (tests/audio-mutants.sh): `opt/deso/phase` = "audio" – only AUDIO TEST (audiod on
+//   QEMU's HD Audio controller), then QEMU is powered off.
 // * Soak phase (tests/soak.sh): `opt/deso/phase` = "soak <seconds> <seed> [ram]"; the boot
 //   tests are skipped and `init test /bin/soak <seconds>:<seed>[:ram]` runs instead – all workers
 //   at once for hours, checkpoints for leaks and DeSoFS (user/bin/soak.rs).
@@ -62,6 +64,8 @@ static SOAK_SEED: AtomicU64 = AtomicU64::new(0);
 static SOAK_RAM: AtomicBool = AtomicBool::new(false);
 /// IOMMU phase: an index into IOMMU_CASES + 1 (0 = not an IOMMU start, u32::MAX = bad).
 static IOMMU_PHASE: AtomicU32 = AtomicU32::new(0);
+/// Audio phase: only AUDIO TEST.
+static AUDIO_PHASE: AtomicBool = AtomicBool::new(false);
 
 /// The cases an IOMMU start can run.
 pub const IOMMU_CASES: &[&str] = &["only", "off", "require-absent", "require-failed"];
@@ -296,6 +300,11 @@ fn detect_phase() {
         serial_println!("[TEST] Restart phase: only RESTART TEST part 2 (the disk from the first start)");
         return;
     }
+    if text == "audio" {
+        AUDIO_PHASE.store(true, Ordering::SeqCst);
+        serial_println!("[TEST] Audio phase: only AUDIO TEST (audiod on the HD Audio controller)");
+        return;
+    }
     if text == "usbrestart" {
         USB_RESTART.store(true, Ordering::SeqCst);
         serial_println!("[TEST] USB restart phase: only USB RESTART TEST (the writable stick from the first start, no virtio / NVMe)");
@@ -459,9 +468,14 @@ pub fn iommu() -> Option<&'static str> {
     }
 }
 
-/// Restart, SDK, PKG, IOMMU or soak start: the boot self-tests are skipped.
+/// The audio start (tests/audio-mutants.sh): only AUDIO TEST.
+pub fn audio() -> bool {
+    AUDIO_PHASE.load(Ordering::SeqCst)
+}
+
+/// Restart, SDK, PKG, IOMMU, audio or soak start: the boot self-tests are skipped.
 pub fn skip_boot() -> bool {
-    restart() || usb_restart() || one_stick().is_some() || soak().is_some() || sdk().is_some() || pkg().is_some() || iommu().is_some()
+    restart() || usb_restart() || one_stick().is_some() || soak().is_some() || sdk().is_some() || pkg().is_some() || iommu().is_some() || audio()
 }
 
 pub fn autotest() -> bool {

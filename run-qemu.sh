@@ -84,6 +84,16 @@ if [ -f "$ROOT/usb.img" ]; then
   USB_ARGS+=(-drive if=none,id=usbimg,format=raw,file="$ROOT/usb.img",readonly=on -device "usb-storage,drive=usbimg${AT[2]}")
 fi
 
+# SOUND – where the HD Audio controller's output goes (audiod, e.g. `tone 440` in DeSo OS):
+#   none (default – silent), pa / pipewire / alsa (heard on the host; QEMU must be built with that
+#   backend), wav (recorded to logs/sound.wav).
+SOUND="${SOUND:-none}"
+case "$SOUND" in
+  none|pa|pipewire|alsa) AUDIODEV="$SOUND,id=snd0" ;;
+  wav) mkdir -p "$ROOT/logs"; AUDIODEV="wav,id=snd0,path=$ROOT/logs/sound.wav,out.frequency=48000,out.channels=2,out.format=s16" ;;
+  *) echo "SOUND: none, pa, pipewire, alsa or wav (got: $SOUND)"; exit 1 ;;
+esac
+
 exec qemu-system-x86_64 \
   -machine "$MACHINE" \
   -smp "$SMP" "${ACCEL_ARGS[@]}" \
@@ -99,4 +109,5 @@ exec qemu-system-x86_64 \
   -drive file="$NVME",format=raw,if=none,id=nv0 \
   -device nvme,serial=deso,drive=nv0 \
   -device edu,addr=06 \
+  -audiodev "$AUDIODEV" -device intel-hda,addr=0a,msi=on -device hda-output,audiodev=snd0 \
   -serial stdio

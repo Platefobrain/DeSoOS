@@ -124,6 +124,9 @@ mod test_sdk;
 mod test_pkgb;
 #[cfg(selftest)]
 mod test_net;
+// The sound service: audiod on an HD Audio controller (QEMU's intel-hda).
+#[cfg(selftest)]
+mod test_audio;
 // The long test (tests/soak.sh): init + /bin/soak instead of the self-tests.
 #[cfg(selftest)]
 mod test_soak;
@@ -1098,6 +1101,8 @@ pub use test_sdk::sdk as sdk_test;
 pub use test_pkgb::run as pkg_b_test;
 #[cfg(selftest)]
 pub use test_net::self_test as net_self_test;
+#[cfg(selftest)]
+pub use test_audio::self_test as audio_self_test;
 #[cfg(selftest)]
 pub use test_tls::self_test as tls_self_test;
 #[cfg(selftest)]

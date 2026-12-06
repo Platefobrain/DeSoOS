@@ -10,6 +10,7 @@ services. SERVICES TEST checks the versions and the rules below in QEMU (`[SERVI
 | `svc` – the service manager | 1.0 | init | the channel in slot 3 (`SVC`), when the starter gave one |
 | `net` – the network | 1.0 | netd, one per card (`net0`, `net1`, …) | `connect net0` on the `svc` channel |
 | `gui` – windows | 1.0 | windowd (v0.86) | `connect gui` on the `svc` channel – byte by byte in [`../gui/PROTOCOL.md`](../gui/PROTOCOL.md) |
+| `audio` – sound | 1.0 | audiod, one per HD Audio controller (`audio0`, `audio1`, v0.88) | `connect audio0` on the `svc` channel – byte by byte in [`../audio/PROTOCOL.md`](../audio/PROTOCOL.md) |
 | `time` – the clock | 1.0 | the kernel | system calls `SYS_TIME` / `SYS_TIME_BOUND` – no channel |
 
 Internal, without a promise (they may change in any version): the shell's program channel and administration
@@ -102,6 +103,14 @@ program relies on the forms in the table. netd from before `version` answers it 
 netd closing the connection (it ended – init restarts it) is `ERROR_CLOSED` on the next operation; a client
 reconnects with `connect net0`.
 
+## audio 1.0 – sound (audiod)
+
+A binary protocol like `gui`: OPEN (S16_LE, 48000 Hz, 2 channels, a buffer in bytes) → OPENED; DATA (frames in the
+message); DRAIN → DRAINED; VOLUME 0–100 → VOLUME_SET; POSITION (frames u64); ERROR (the ABI's code). The text request
+`version` answers `audio 1.0` (no `\n`); `status` is internal. One program at a time per controller – a second
+connection gets ERROR(`ERROR_BUSY`) and is closed. Everything, byte by byte, with the refusals and the flow control:
+[`../audio/PROTOCOL.md`](../audio/PROTOCOL.md). Tested by AUDIO TEST (`/bin/audiotest`), not SERVICES TEST.
+
 ## time 1.0 – the clock
 
 Not a channel: `SYS_TIME` (`time_unix()` – the seconds since 1970 and whether the clock is trusted) and
@@ -134,4 +143,4 @@ SERVICES TEST runs `/bin/prototest` through the real init (`init test /bin/proto
 | Linux | D-Bus interfaces, sockets with their own formats | per interface (`org.foo.Bar1`), none on most sockets |
 | Windows | RPC / COM interfaces | interface GUIDs; a new version = a new interface |
 | Redox | schemes (`tcp:`, `udp:`) – paths and `read` / `write` | none |
-| **DeSo OS** | channels + text requests, handles in messages | `version` per protocol; only additions within a major; old service = 1.0 |
+| **DeSo OS** | channels + text requests (svc, net), binary messages (gui, audio), handles in messages | `version` per protocol; only additions within a major; old service = 1.0 |

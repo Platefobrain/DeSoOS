@@ -1,0 +1,9 @@
+# Sound: one service per HD Audio controller (audio0, audio1).  A controller with only digital
+# outputs (the audio of a graphics card's display ports) ends with "no driver" and is not
+# restarted (docs/audio/README.md).
+name       audio
+title      sound controller
+program    /bin/audiod
+device     class 040300
+instances  2
+files      none

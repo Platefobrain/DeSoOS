@@ -27,13 +27,19 @@ tests/reliability-mutants.sh  the reliability rules switched off one at a time (
                            KVM by default, about 20 min
 tests/gui-mutants.sh       the rules of the screen and windowd switched off one at a time (DESO_GUI_MUTANT, 8)
                            – each full tests/test.sh run must fail with its line; KVM by default, about 45 min
+tests/audio-mutants.sh     the rules of the sound service switched off one at a time (DESO_AUDIO_MUTANT, 5:
+                           nobdlcheck, nostop, nowrap, rawvolume, nocrst) – each short QEMU start with only
+                           AUDIO TEST must fail with its line; a control start first; ACCEL=kvm faster
+tests/audio-wav.py FILE    the tone AUDIO TEST played, in QEMU's recording (test.sh runs it after the first start)
 tests/soak.sh              the soak test: everything at once, 1 hour with KVM (DURATION=8h, SEED=, ACCEL=tcg,
                            SOAK_DISK=ram – on a RAM disk as on real hardware)
 ```
 
 QEMU runs with `-device amd-iommu,intremap=off` (first on the command line; the other PCI devices have fixed slots:
-e1000e 00:03, virtio-blk 00:04, NVMe 00:05, edu 00:06, xhci 00:07, a second edu 00:08, a third 00:09) – the IOMMU is on for every
-suite and the services' devices (e1000e, xhci, edu) live in their own domains. IOMMU TEST (13 checks): detection,
+e1000e 00:03, virtio-blk 00:04, NVMe 00:05, edu 00:06, xhci 00:07, a second edu 00:08, a third 00:09, an HD Audio
+controller `intel-hda` with an output codec `hda-output` 00:0a – MSI, its sound to `logs/test-audio.wav`; only in the
+first start, which runs the suites) – the IOMMU is on for every
+suite and the services' devices (e1000e, xhci, edu, intel-hda) live in their own domains. IOMMU TEST (13 checks): detection,
 isolation of edu (its buffer reachable, a write and a read outside not – QEMU 8.2 logs no fault for them; the buffer
 still allocated when the domain goes), a claim ended during a transfer (the entry's and the domain's invalidations and
 COMPLETION_WAIT, read from a command log), two domains, wrong table answers (test hook: an ambiguous mapping refused, a
@@ -67,7 +73,16 @@ the first press), a key only to the focused window, a program killed while drawi
 numbers on a window in memory, 91 clipped lines against the same lines drawn whole), `windowd` killed (the
 console back, a clean new `windowd`), the cursor at the edges, damage rectangles, 200 key events while the program
 does not read (RELEASED once there is room), `/bin/clock` (its window on the screen, a click on its cross ends it with
-exit 0).  STARTUP TEST checks
+exit 0).  AUDIO TEST checks the sound service (`docs/audio/`): `/bin/audiotest` through the real init – init
+starts `audio0` for the HD Audio controller, audiod resets it, starts CORB/RIRB, finds the codec's analog output,
+checks its own BDL check (9 bad lists) and runs one output stream with MSI; then "audio 1.0": the version and status,
+every refusal and a second program, the volume (0 dB at 100, below at 50, muted at 0, 101 refused), `tone 1000 1000`
+through the shell (48000 frames), `play` with a good file and two it must refuse, a program that closes while it
+plays (the controller's RUN bit 0 afterwards), `kill audio0` while it plays (the program gets ERROR_CLOSED, init
+restarts audiod, the new one reports and resets the stream left running), 16 bad messages close a connection; after
+init ended: the controller free, bus mastering off, the MSI vector and every DMA frame back.  AUDIO WAV TEST
+(`tests/audio-wav.py`, on the host, `logs/test-audio-wav.log`): the tone in `logs/test-audio.wav` – 1000 Hz ±1 %,
+1000 ms ±5 %, both channels equal, no gap over 1 ms.  STARTUP TEST checks
 the start contract from the program's side (`docs/abi/STARTUP.md`: `/bin/starttest` and a program in plain machine
 code at the edges of the load range, the argument and file limits); SERVICES TEST the service protocols' versions
 through the real init (`docs/abi/SERVICES.md`: `/bin/prototest` against init, netd and fake services, and the client limits of libdeso: a silent or closed fake manager / netd).  PKG FORMAT TEST checks desopkg's formats
