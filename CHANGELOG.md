@@ -2,6 +2,18 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.88.5 — 2026-12-06 (PCI WAKE TEST wakes the card again when it fails; the volume answered is the lowest)
+
+From a code review of v0.88.4:
+
+- **PCI WAKE TEST cleans up after a failure.** It put the e1000e in D3hot with decoding off and returned on the first
+  failed check – leaving the network card asleep for every network test after it (a dozen failures hiding the one
+  that mattered). The checks are now a function of their own (`wake_checks`); `wake` is called once more afterwards in
+  every case – nothing to do when they passed.
+- **audiod: VOLUME_SET answers the lowest volume really set.** The answer came from the first amplifier only; with
+  several converters whose amplifiers have different step counts it could say louder than one of them plays. Now the
+  lowest of all (the test laptop has one converter for both outputs – no change there).
+
 ## v0.88.4 — 2026-12-06 (sound: the `volume` command; PCI WAKE TEST – the D3 -> D0 path tested)
 
 From a code review of v0.88.3:

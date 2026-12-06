@@ -1135,9 +1135,11 @@ impl Hda {
         Ok((changed, false))
     }
 
-    /// Volume 0-100 onto every converter's output amplifier; returns what was actually set.
+    /// Volume 0-100 onto every converter's output amplifier; returns what was actually set – the
+    /// lowest of them, so the answer is never louder than any output (amplifiers may have
+    /// different step counts).
     fn set_volume(&mut self, v: u8) -> u8 {
-        let mut actual = 100;
+        let mut actual = 100u8;
         for k in 0..self.namps {
             let a = self.amps[k];
             let gain = if v == 0 {
@@ -1154,14 +1156,15 @@ impl Hda {
             if k == 0 {
                 self.gain = gain;
                 self.muted = mute;
-                actual = if v == 0 {
-                    0
-                } else if a.offset == 0 {
-                    100
-                } else {
-                    ((gain * 100 + a.offset / 2) / a.offset).clamp(1, 100) as u8
-                };
             }
+            let this = if v == 0 {
+                0
+            } else if a.offset == 0 {
+                100
+            } else {
+                ((gain * 100 + a.offset / 2) / a.offset).clamp(1, 100) as u8
+            };
+            actual = actual.min(this);
         }
         self.volume = actual;
         actual

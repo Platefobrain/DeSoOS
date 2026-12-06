@@ -744,17 +744,10 @@ pub fn is_level_triggered(irq: u8) -> bool {
 /// (the test laptop's sound controllers were not decoding).  The e1000e of tests/test.sh
 /// (00:03.0) has a PM capability whose power state the guest may write; it is put in D3hot with
 /// decoding off before any service has claimed it, then `wake` must bring it to D0 (10 ms),
-/// write its BARs back unchanged, turn decoding on – and its registers must answer.
+/// write its BARs back unchanged, turn decoding on – and its registers must answer.  Whatever
+/// fails, the card is woken again at the end, so the network tests after it are not hit too.
 #[cfg(selftest)]
 pub fn wake_self_test() {
-    macro_rules! check {
-        ($cond:expr, $($msg:tt)*) => {
-            if !$cond {
-                serial_println!("[PCI WAKE TEST] FAIL: {}", format_args!($($msg)*));
-                return;
-            }
-        };
-    }
     serial_println!("[PCI WAKE TEST] Starting the device wake test...");
     crate::selftest::begin();
     let a = Address { bus: 0, device: 3, function: 0 };
@@ -762,13 +755,28 @@ pub fn wake_self_test() {
         serial_println!("[PCI WAKE TEST] FAIL: no device at 00:03.0 (tests/test.sh puts the e1000e there)");
         return;
     };
-    let Some(cap) = d.find_capability(CAP_PM) else {
-        serial_println!("[PCI WAKE TEST] FAIL: 00:03.0 ({:04x}:{:04x}) has no PM capability", d.vendor, d.device);
-        return;
-    };
+    let result = wake_checks(d);
+    // Back to D0 and decoding on in every case (nothing to do when the checks passed).
+    d.wake();
+    match result {
+        Ok(line) => {
+            serial_println!("[PCI WAKE TEST] 1/1 {} PASS", line);
+            serial_println!("[PCI WAKE TEST] All PCI wake tests passed!");
+            crate::selftest::pass();
+        }
+        Err(e) => serial_println!("[PCI WAKE TEST] FAIL: {}", e),
+    }
+}
+
+/// The checks of PCI WAKE TEST: Ok(the result line) or Err(why).  The device may be left asleep
+/// or not decoding on an error – the caller wakes it.
+#[cfg(selftest)]
+fn wake_checks(d: &Device) -> Result<alloc::string::String, alloc::string::String> {
+    use alloc::format;
+    let a = d.address;
+    let cap = d.find_capability(CAP_PM).ok_or_else(|| format!("00:03.0 ({:04x}:{:04x}) has no PM capability", d.vendor, d.device))?;
     let Bar::Memory { base, size, .. } = d.bars[0] else {
-        serial_println!("[PCI WAKE TEST] FAIL: 00:03.0 BAR0 is not memory: {:?}", d.bars[0]);
-        return;
+        return Err(format!("00:03.0 BAR0 is not memory: {:?}", d.bars[0]));
     };
     let mut bars = [0u32; 6];
     for (i, b) in bars.iter_mut().enumerate() {
@@ -777,37 +785,44 @@ pub fn wake_self_test() {
     // Asleep and not decoding, as a firmware may leave a device it does not use.
     let pmcsr = read16(a, cap + 4);
     write16(a, cap + 4, (pmcsr & !3) | 3);
-    let asleep = read16(a, cap + 4) & 3;
-    check!(asleep == 3, "power state field not writable: PMCSR {:#06x} after writing D3", read16(a, cap + 4));
+    if read16(a, cap + 4) & 3 != 3 {
+        return Err(format!("power state field not writable: PMCSR {:#06x} after writing D3", read16(a, cap + 4)));
+    }
     d.set_command(d.command() & !CMD_MEMORY);
-    check!(d.command() & CMD_MEMORY == 0, "memory decoding did not go off: command {:#06x}", d.command());
+    if d.command() & CMD_MEMORY != 0 {
+        return Err(format!("memory decoding did not go off: command {:#06x}", d.command()));
+    }
 
     let start = crate::arch::x86_64::clock::stamp();
     let (state, off) = d.wake();
     let us = crate::arch::x86_64::clock::elapsed_us(start);
-    check!(state == 3 && off, "wake found state D{}, decoding off {} (want D3, true)", state, off);
-    check!(read16(a, cap + 4) & 3 == 0, "still not in D0: PMCSR {:#06x}", read16(a, cap + 4));
-    check!(us >= 10_000, "wake took {} us - less than the 10 ms a device needs after D3hot", us);
-    check!(d.command() & CMD_MEMORY != 0, "memory decoding not on: command {:#06x}", d.command());
+    if state != 3 || !off {
+        return Err(format!("wake found state D{}, decoding off {} (want D3, true)", state, off));
+    }
+    if read16(a, cap + 4) & 3 != 0 {
+        return Err(format!("still not in D0: PMCSR {:#06x}", read16(a, cap + 4)));
+    }
+    if us < 10_000 {
+        return Err(format!("wake took {} us - less than the 10 ms a device needs after D3hot", us));
+    }
+    if d.command() & CMD_MEMORY == 0 {
+        return Err(format!("memory decoding not on: command {:#06x}", d.command()));
+    }
     let mut after = [0u32; 6];
     for (i, b) in after.iter_mut().enumerate() {
         *b = read32(a, REG_BAR0 + i as u8 * 4);
     }
-    check!(after == bars, "BARs changed: {:x?} -> {:x?}", bars, after);
-    let Some(regs) = crate::memory::map_mmio(base, size.min(0x1000)) else {
-        serial_println!("[PCI WAKE TEST] FAIL: BAR0 {:#x} not mapped", base);
-        return;
-    };
+    if after != bars {
+        return Err(format!("BARs changed: {:x?} -> {:x?}", bars, after));
+    }
+    let regs = crate::memory::map_mmio(base, size.min(0x1000)).ok_or_else(|| format!("BAR0 {:#x} not mapped", base))?;
     // SAFETY: offset 8 (the e1000e's STATUS register) inside the uncached mapping of BAR0.
     let status = unsafe { core::ptr::read_volatile((regs + 8) as *const u32) };
-    check!(status != u32::MAX, "registers still read as all ones (STATUS {:#x})", status);
-    serial_println!(
-        "[PCI WAKE TEST] 1/1 00:03.0 ({:04x}:{:04x}) in D3hot with memory decoding off: wake -> D0 in {} us, BARs as before, decoding on, STATUS {:#010x} PASS",
-        d.vendor,
-        d.device,
-        us,
-        status
-    );
-    serial_println!("[PCI WAKE TEST] All PCI wake tests passed!");
-    crate::selftest::pass();
+    if status == u32::MAX {
+        return Err(format!("registers still read as all ones (STATUS {:#x})", status));
+    }
+    Ok(format!(
+        "00:03.0 ({:04x}:{:04x}) in D3hot with memory decoding off: wake -> D0 in {} us, BARs as before, decoding on, STATUS {:#010x}",
+        d.vendor, d.device, us, status
+    ))
 }

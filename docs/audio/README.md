@@ -86,7 +86,8 @@ it at once.
 VOLUME 0–100 goes onto the output amplifier of every converter in use: the amplifier says how many steps it has and
 which one is 0 dB (its offset); 100 is that 0 dB step, 1–99 the steps below it in proportion (rounded, never louder
 for a smaller number), 0 mutes (or, without a mute bit, the lowest step). Never above 0 dB. VOLUME_SET answers what was
-really set (on an amplifier with only on / off it is 0 or 100). The volume stays for the service's life (a new
+really set – with several converters the lowest of them, never louder than any output (on an amplifier with only on /
+off it is 0 or 100). The volume stays for the service's life (a new
 audiod starts at 100). From the shell: `volume` shows it, `volume N` sets it – one program at a time, so not while
 another one plays.
 

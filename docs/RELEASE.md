@@ -317,6 +317,31 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.88.5 — 2026-12-06
+
+**Status: two fixes from a code review of v0.88.4 – PCI WAKE TEST wakes the card again when it fails; audiod answers
+the lowest volume it set. Stable on QEMU (TCG and KVM).**
+
+### What is new (details: `CHANGELOG.md`)
+
+- PCI WAKE TEST: the checks in `wake_checks`, `wake` once more afterwards in every case.
+- audiod: VOLUME_SET = the lowest volume over all amplifiers in use (the Legion has one – no change there).
+
+### Tests
+
+- `tests/test.sh` (TCG, 4 CPUs): **PASS**, 568 s, 50/50 suites, ABI host 5/5, IVRS host 9/9, pkg host 6/6, audio WAV
+  1/1 (1000.36 Hz, 978 ms), audio without MSI 1/1, 391 tests, soak leaks 0, errors 0.
+- `ACCEL=kvm tests/test.sh`: the first run **FAIL** – NTP TEST case 121: `nettime` ignored 3 unauthenticated
+  kiss-o'-death answers where the test wants exactly 1 (then took the NTS answer and the time correctly). Neither
+  nettime nor the NTP test servers changed in this version; the count depends on timing (a query sent again gets
+  more answers). The second run: **PASS**, 463 s, the same counts, AUDIO WAV 1000.45 Hz, soak leaks 0, errors 0.
+  Watched: if case 121 fails again, the test's "exactly 1" is too strict.
+- `ACCEL=kvm tests/audio-mutants.sh`: **5/5** caught (`rawvolume` still caught at check 12), control PASS.
+
+### Performance
+
+No change worth noting against v0.88.4 (all within the usual noise).
+
 ## v0.88.4 — 2026-12-06
 
 **Status: sound – the `volume` command; `play` and the volume checked on the Legion; PCI WAKE TEST runs `wake`'s D3
