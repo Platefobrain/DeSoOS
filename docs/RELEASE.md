@@ -320,6 +320,25 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.89.1 — 2026-12-06
+
+**Status: two fixes from a code review of v0.89.0 – a jack that does not answer switches nothing; a pin that does not
+confirm announcements makes audiod read the jack instead. Stable on QEMU (TCG and KVM).**
+
+### What is new (details: `CHANGELOG.md`)
+
+- audiod: `jack_state` (plugged / empty / not read), 3 retries, `jackunread=`; SET_UNSOLICITED_ENABLE checked, the
+  fallback `jackmode=sense`; the unused pending mask removed.
+- Jack check 13 cases; mutant `timeoutempty` (8 in all).
+
+### Tests
+
+- `tests/test.sh` (TCG, 4 CPUs): **PASS**, 571 s, 50/50 suites, ABI host 5/5, IVRS host 9/9, pkg host 6/6, audio WAV
+  1/1 (1000.34 Hz, 979 ms), audio without MSI 1/1, 391 tests, soak leaks 0, errors 0.
+- `ACCEL=kvm tests/test.sh`: **PASS**, 462 s, the same counts, audio WAV 1000.32 Hz (978 ms), soak leaks 0, errors 0.
+- `ACCEL=kvm tests/audio-mutants.sh`: **8/8** caught (`timeoutempty` by audiod's own jack check), control PASS.
+- The test laptop: not needed (its codec answers – `jackevents=3`, nothing it does changes); not run.
+
 ## v0.89.0 — 2026-12-06
 
 **Status: headphone jack detection – the speakers go off while headphones are plugged in, noticed through the codec's

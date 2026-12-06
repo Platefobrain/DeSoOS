@@ -102,11 +102,12 @@ close(c)
 
 `status` (text) answers one line for tests and diagnostics: `audiod-status mode=msi|polling open= running= run=
 frames= underruns= volume= gain=G/O muted= amps= irqs= pos=lpib|bcis lpib= periods= queued= jack=none|plugged|empty
-output=all|speaker|headphones jackmode=none|events|polling|sense jackevents= unsol= rirbover= pins=NN:CC,...` (`run`
+output=all|speaker|headphones jackmode=none|events|polling|sense jackevents= jackunread= unsol= rirbover= pins=NN:CC,...` (`run`
 is the controller's own RUN bit of the output stream, `gain=G/O` the first converter's amplifier step and its 0 dB
 step, `pos` how finished periods are found, `lpib` the position register's last value, `queued` bytes in the queue;
 `jack` – a headphone jack that detects plugs, and its state; `output` – what plays (`all` without such a jack);
 `jackmode` – how the jack is followed: codec announcements woken by MSI, the RIRB looked at every 250 ms without MSI,
-or the jack read every 250 ms when announcements are not possible; `jackevents` – announcements received; `unsol` –
+or the jack read every 250 ms when announcements are not possible; `jackevents` – announcements received; `jackunread` – jack reads the codec did not answer (nothing is switched
+then); `unsol` –
 GCTL.UNSOL read back; `rirbover` – RIRB overflows; `pins` – each output pin and its pin control as read from the
 codec, in hex). `volume -v` prints it. It may change in any version.

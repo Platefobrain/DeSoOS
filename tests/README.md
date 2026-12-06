@@ -27,8 +27,8 @@ tests/reliability-mutants.sh  the reliability rules switched off one at a time (
                            KVM by default, about 20 min
 tests/gui-mutants.sh       the rules of the screen and windowd switched off one at a time (DESO_GUI_MUTANT, 8)
                            – each full tests/test.sh run must fail with its line; KVM by default, about 45 min
-tests/audio-mutants.sh     the rules of the sound service switched off one at a time (DESO_AUDIO_MUTANT, 7:
-                           nobdlcheck, nostop, nowrap, rawvolume, nocrst, nojackmute, unsolanswer) – each short QEMU start with only
+tests/audio-mutants.sh     the rules of the sound service switched off one at a time (DESO_AUDIO_MUTANT, 8:
+                           nobdlcheck, nostop, nowrap, rawvolume, nocrst, nojackmute, unsolanswer, timeoutempty) – each short QEMU start with only
                            AUDIO TEST must fail with its line; a control start first; ACCEL=kvm faster
 tests/audio-wav.py FILE    the tone AUDIO TEST played, in QEMU's recording (test.sh runs it after the first start)
 tests/soak.sh              the soak test: everything at once, 1 hour with KVM (DURATION=8h, SEED=, ACCEL=tcg,
@@ -81,8 +81,8 @@ console back, a clean new `windowd`), the cursor at the edges, damage rectangles
 does not read (RELEASED once there is room), `/bin/clock` (its window on the screen, a click on its cross ends it with
 exit 0).  AUDIO TEST checks the sound service (`docs/audio/`): `/bin/audiotest` through the real init – init
 starts `audio0` for the HD Audio controller, audiod resets it, starts CORB/RIRB, finds the codec's analog output,
-checks its own BDL check (9 bad lists) and its jack logic (9 cases: which outputs play with headphones in, RIRB
-announcements never taken for answers) and runs one output stream with MSI; then "audio 1.0": the version and status
+checks its own BDL check (9 bad lists) and its jack logic (13 cases: which outputs play with headphones in, RIRB
+announcements never taken for answers, a jack that does not answer never taken as empty) and runs one output stream with MSI; then "audio 1.0": the version and status
 (QEMU's codec has no headphone jack – nothing followed, every pin's output on), `volume -v`,
 every refusal and a second program, reserved bytes not 0 and DRAIN / VOLUME / POSITION not 4 bytes, the volume (0 dB
 at 100, below at 50, muted at 0, 101 refused), `tone 1000 1000` through the shell (48000 frames), `play` with a good

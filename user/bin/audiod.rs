@@ -215,6 +215,8 @@ const PLAY_TICK_MS: u64 = 50;
 
 /// The jack is read this long after the last announcement (a plug going in slowly).
 const JACK_SETTLE_MS: u64 = 100;
+/// A jack read without an answer is tried again this many times in a row.
+const JACK_RETRIES: u32 = 3;
 /// Without MSI (or without announcements): how often the RIRB / the jack is looked at.
 const JACK_POLL_MS: u64 = 250;
 /// Rounds of reading the RIRB after one wake-up; what still arrives waits for the next one.
@@ -363,6 +365,21 @@ fn rirb_entry(resp: u32, ext: u32) -> Rirb {
     }
 }
 
+/// What the jack reads say: Some(true) – something is plugged into one, Some(false) – every one
+/// answered "empty", None – one did not answer and none said "plugged" (nothing is switched).
+fn jack_state(reads: &[Option<u32>]) -> Option<bool> {
+    // Mutant (tests/audio-mutants.sh): a jack that did not answer is taken as empty.
+    #[cfg(audio_mutant = "timeoutempty")]
+    let reads: &[Option<u32>] = &[reads.first().copied().flatten().or(Some(0))];
+    if reads.iter().any(|r| r.is_some_and(|v| v & SENSE_PRESENT != 0)) {
+        Some(true)
+    } else if reads.iter().all(|r| r.is_some()) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// How a headphone jack is followed.
 #[derive(Clone, Copy, PartialEq)]
 enum JackMode {
@@ -421,10 +438,12 @@ struct Hda {
     unsol_pins: u8,
     /// GCTL.UNSOL on and INTCTL.CIE wanted.
     unsol_on: bool,
-    /// Announcements received, by tag (bit 0: an unknown tag), and when the jack is read next.
+    /// Announcements received, and when the jack is read next.
     jack_events: u64,
-    jack_pending: u32,
     jack_due: Option<u64>,
+    /// Jack reads that got no answer: in all, and in a row (retried JACK_RETRIES times).
+    jack_unread: u64,
+    jack_row: u32,
     last_poll: u64,
     /// RIRB overflows seen (each one counted once – the flag is cleared when seen).
     rirbover: u64,
@@ -599,7 +618,7 @@ impl Hda {
                 match rirb_entry(resp, ext) {
                     Rirb::Answer(c) if c == codec => return Some(resp),
                     Rirb::Answer(_) => {}
-                    Rirb::Event { codec: c, tag } => self.note_event(c, tag),
+                    Rirb::Event { .. } => self.note_event(),
                 }
             }
             if uptime_ms() >= end {
@@ -964,7 +983,7 @@ fn main(args: Args) -> i32 {
         println!("{}: cannot map the controller registers", name);
         return 3;
     };
-    let mut hda = Hda { name, regs, irq: None, ctl: 0, ctl_phys: 0, data: 0, data_phys: 0, corb_wp: 0, rirb_rp: 0, out_first: 0, outs: 0, irqs: 0, timeouts: 0, amps: [Amp { codec: 0, nid: 0, offset: 0, mute: false }; MAX_PATHS], namps: 0, volume: 100, gain: 0, muted: false, paths: [Path::EMPTY; MAX_PATHS], npaths: 0, jack_mode: JackMode::None, plugged: false, unsol_pins: 0, unsol_on: false, jack_events: 0, jack_pending: 0, jack_due: None, last_poll: 0, rirbover: 0 };
+    let mut hda = Hda { name, regs, irq: None, ctl: 0, ctl_phys: 0, data: 0, data_phys: 0, corb_wp: 0, rirb_rp: 0, out_first: 0, outs: 0, irqs: 0, timeouts: 0, amps: [Amp { codec: 0, nid: 0, offset: 0, mute: false }; MAX_PATHS], namps: 0, volume: 100, gain: 0, muted: false, paths: [Path::EMPTY; MAX_PATHS], npaths: 0, jack_mode: JackMode::None, plugged: false, unsol_pins: 0, unsol_on: false, jack_events: 0, jack_due: None, jack_unread: 0, jack_row: 0, last_poll: 0, rirbover: 0 };
     let gcap = hda.rd16(GCAP) as u64;
     let (iss, oss, bss) = ((gcap >> 8) & 0xF, (gcap >> 12) & 0xF, (gcap >> 3) & 0x1F);
     hda.out_first = iss;
@@ -1085,7 +1104,8 @@ fn main(args: Args) -> i32 {
     0
 }
 
-/// Checks `route` and `rirb_entry` themselves on made-up outputs and RIRB entries.  Ok(cases).
+/// Checks `route`, `rirb_entry` and `jack_state` themselves on made-up outputs, RIRB entries and
+/// jack reads.  Ok(cases).
 fn jack_selfcheck() -> Result<usize, &'static str> {
     let routes: [(&[u32], bool, &[bool]); 5] = [
         (&[DEV_SPEAKER, DEV_HP_OUT], true, &[false, true]),
@@ -1111,7 +1131,19 @@ fn jack_selfcheck() -> Result<usize, &'static str> {
             return Err("RIRB entry taken wrongly");
         }
     }
-    Ok(routes.len() + entries.len())
+    let states: [(&[Option<u32>], Option<bool>); 4] = [
+        (&[Some(SENSE_PRESENT)], Some(true)),
+        (&[Some(0)], Some(false)),
+        // No answer is not "unplugged": nothing may be switched.
+        (&[None], None),
+        (&[None, Some(SENSE_PRESENT)], Some(true)),
+    ];
+    for (reads, want) in states {
+        if jack_state(reads) != want {
+            return Err("jack state: an unanswered read taken wrongly");
+        }
+    }
+    Ok(routes.len() + entries.len() + states.len())
 }
 
 /// Checks `bdl_check` itself: lists it must refuse, and one it must accept.  Ok(refused).
@@ -1358,18 +1390,16 @@ impl Hda {
         if self.rd8(RIRBSTS) & RIRBSTS_OVERRUN != 0 {
             self.rirbover += 1;
             if self.jack_mode != JackMode::None {
-                self.jack_pending |= 1;
                 self.jack_due = Some(uptime_ms() + JACK_SETTLE_MS);
             }
         }
         self.wr8(RIRBSTS, RIRBSTS_CLEAR);
     }
 
-    /// An announcement: counted, and the jacks are read JACK_SETTLE_MS after the last one.
-    fn note_event(&mut self, codec: u8, tag: u8) {
+    /// An announcement (from any pin – every jack is read anyway): counted, and the jacks are
+    /// read JACK_SETTLE_MS after the last one.
+    fn note_event(&mut self) {
         self.jack_events += 1;
-        let known = (tag as usize).wrapping_sub(1) < self.npaths && self.paths[tag as usize - 1].codec == codec;
-        self.jack_pending |= if known { 1 << tag } else { 1 };
         self.jack_due = Some(uptime_ms() + JACK_SETTLE_MS);
     }
 
@@ -1388,28 +1418,26 @@ impl Hda {
                 let e = self.ctl + RIRB_OFF as u64 + self.rirb_rp as u64 * 8;
                 let resp = unsafe { core::ptr::read_volatile(e as *const u32) };
                 let ext = unsafe { core::ptr::read_volatile((e + 4) as *const u32) };
-                if let Rirb::Event { codec, tag } = rirb_entry(resp, ext) {
-                    self.note_event(codec, tag);
+                if let Rirb::Event { .. } = rirb_entry(resp, ext) {
+                    self.note_event();
                 }
             }
         }
     }
 
-    /// Reads every headphone jack: Some(something plugged in), None – no jack detects plugs.
-    fn sense(&mut self) -> Option<bool> {
-        let mut jacks = false;
-        let mut plugged = false;
+    /// Reads every headphone jack: None – no jack detects plugs; Some(what `jack_state` makes
+    /// of the answers – None when a jack did not answer).
+    fn sense(&mut self) -> Option<Option<bool>> {
+        let mut reads = [None; MAX_PATHS];
+        let mut n = 0;
         for k in 0..self.npaths {
             let p = self.paths[k];
-            if !p.jack {
-                continue;
-            }
-            jacks = true;
-            if self.cmd(p.codec, p.pin(), V_GET_SENSE << 8).is_some_and(|r| r & SENSE_PRESENT != 0) {
-                plugged = true;
+            if p.jack {
+                reads[n] = self.cmd(p.codec, p.pin(), V_GET_SENSE << 8);
+                n += 1;
             }
         }
-        jacks.then_some(plugged)
+        (n > 0).then(|| jack_state(&reads[..n]))
     }
 
     /// Switches the pins as `route` says; only the output bits (OUT, HP) of each pin change.
@@ -1448,15 +1476,27 @@ impl Hda {
         }
     }
 
-    /// Reads the jacks and switches the outputs if the state changed.
+    /// Reads the jacks and switches the outputs if the state changed.  A jack that does not
+    /// answer changes nothing – the last state read stays; it is read again JACK_SETTLE_MS later,
+    /// JACK_RETRIES times in a row at most (then at the next announcement, poll or OPEN).
     fn jack_check(&mut self) {
         self.jack_due = None;
-        self.jack_pending = 0;
-        if let Some(p) = self.sense() {
-            if p != self.plugged {
-                self.apply(p);
-                println!("{}: headphones {} - output: {}", self.name, if p { "plugged in" } else { "unplugged" }, self.output());
+        match self.sense() {
+            Some(Some(p)) => {
+                self.jack_row = 0;
+                if p != self.plugged {
+                    self.apply(p);
+                    println!("{}: headphones {} - output: {}", self.name, if p { "plugged in" } else { "unplugged" }, self.output());
+                }
             }
+            Some(None) => {
+                self.jack_unread += 1;
+                self.jack_row += 1;
+                if self.jack_row <= JACK_RETRIES {
+                    self.jack_due = Some(uptime_ms() + JACK_SETTLE_MS);
+                }
+            }
+            None => {}
         }
     }
 
@@ -1464,23 +1504,36 @@ impl Hda {
     /// SET_UNSOLICITED_ENABLE on each jack pin, INTCTL.CIE with MSI) – and the jacks read once
     /// more, for a plug that went in meanwhile.
     fn jack_start(&mut self) {
-        let Some(plugged) = self.sense() else { return };
+        let Some(state) = self.sense() else { return };
         self.jack_mode = JackMode::Sense;
-        self.apply(plugged);
+        // Not read: taken as empty (every output plays, as without a jack) and read again soon.
+        if state.is_none() {
+            self.jack_unread += 1;
+            self.jack_row = 1;
+            self.jack_due = Some(uptime_ms() + JACK_SETTLE_MS);
+        }
+        self.apply(state.unwrap_or(false));
         let can = (0..self.npaths).any(|k| self.paths[k].jack && self.paths[k].unsol);
         if can {
             self.wr32(GCTL, self.rd32(GCTL) | GCTL_UNSOL);
             if self.rd32(GCTL) & GCTL_UNSOL != 0 {
+                let mut answered = true;
                 for k in 0..self.npaths {
                     let p = self.paths[k];
                     if p.jack && p.unsol {
                         self.unsol_pins |= 1 << k;
-                        self.cmd(p.codec, p.pin(), V_SET_UNSOL << 8 | 0x80 | (k as u32 + 1));
+                        answered &= self.cmd(p.codec, p.pin(), V_SET_UNSOL << 8 | 0x80 | (k as u32 + 1)).is_some();
                     }
                 }
-                self.unsol_on = true;
-                self.jack_mode = if self.irq.is_some() { JackMode::Events } else { JackMode::Polling };
-                self.set_intctl(None);
+                if answered {
+                    self.unsol_on = true;
+                    self.jack_mode = if self.irq.is_some() { JackMode::Events } else { JackMode::Polling };
+                    self.set_intctl(None);
+                } else {
+                    // Announcements might never come: off again everywhere, the jack is read instead.
+                    println!("{}: a jack pin did not answer SET_UNSOLICITED_ENABLE - the jack is read every {} ms", self.name, JACK_POLL_MS);
+                    self.jack_stop();
+                }
             } else {
                 println!("{}: the controller does not keep GCTL.UNSOL - the jack is read every {} ms", self.name, JACK_POLL_MS);
             }
@@ -1491,7 +1544,11 @@ impl Hda {
             "{}: headphones jack {:#04x}: {} - output: {} ({})",
             self.name,
             pin,
-            if self.plugged { "plugged in" } else { "empty" },
+            match state {
+                Some(true) => "plugged in",
+                Some(false) => "empty",
+                None => "not read (taken as empty)",
+            },
             self.output(),
             self.jack_mode.name()
         );
@@ -1670,7 +1727,7 @@ fn status(hda: &mut Hda, play: &Play, c: u64) {
     let _ = core::fmt::write(
         &mut o,
         format_args!(
-            "audiod-status mode={} open={} running={} run={} frames={} underruns={} volume={} gain={}/{} muted={} amps={} irqs={} pos={} lpib={} periods={} queued={} jack={} output={} jackmode={} jackevents={} unsol={} rirbover={} pins={}\n",
+            "audiod-status mode={} open={} running={} run={} frames={} underruns={} volume={} gain={}/{} muted={} amps={} irqs={} pos={} lpib={} periods={} queued={} jack={} output={} jackmode={} jackevents={} jackunread={} unsol={} rirbover={} pins={}\n",
             if hda.irq.is_some() { "msi" } else { "polling" },
             play.open as u8,
             play.running as u8,
@@ -1691,6 +1748,7 @@ fn status(hda: &mut Hda, play: &Play, c: u64) {
             hda.output(),
             hda.jack_mode.name(),
             hda.jack_events,
+            hda.jack_unread,
             (hda.rd32(GCTL) & GCTL_UNSOL != 0) as u8,
             hda.rirbover,
             pins

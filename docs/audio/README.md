@@ -55,9 +55,9 @@ bit 4 of the entry's extended word) that arrives meanwhile is kept for the jack,
 7. **Stream check:** one output stream over silence, 4 periods of 4 KiB (1024 frames, ~21 ms each), until 8 periods
    are done (3 s at most) – the BDL, the DMA through the IOMMU, the position and the interrupt all work, or audiod
    says which did not and exits.
-8. **Jack check of its own** (before the stream check): `route` (which outputs play) on 5 made-up sets of outputs and
-   `rirb_entry` (an answer or an announcement) on 4 made-up RIRB entries – `jack check: 9 cases OK`, or `jack check
-   FAILED` and exit 10. Then, after the stream check, the headphone jack (next section).
+8. **Jack check of its own** (before the stream check): `route` (which outputs play) on 5 made-up sets of outputs,
+   `rirb_entry` (an answer or an announcement) on 4 made-up RIRB entries and `jack_state` (plugged, empty or not
+   read) on 4 made-up sets of jack reads – `jack check: 13 cases OK`, or `jack check FAILED` and exit 10. Then, after the stream check, the headphone jack (next section).
 
 What it prints – from the test run in QEMU (TCG, 2026-12-05); the codec and output lines are not in the test log,
 so those two show only their shape (the IDs and node numbers depend on the codec):
@@ -67,7 +67,7 @@ audio0: HD Audio 8086:2668 version 1.0, 4 output / 4 input streams, codecs 0b000
 audio0: codec 0 VVVV:DDDD, 1 analog output(s)
 audio0: output line out = pin 0xNN <- converter 0xNN (2 nodes)
 audio0: BDL check: 9 bad lists refused, a good one accepted
-audio0: jack check: 9 cases OK
+audio0: jack check: 13 cases OK
 audio0: stream check: 8 periods of 1024 frames in 155 ms, 8 interrupts (MSI) - OK
 ```
 
@@ -113,11 +113,13 @@ happens and every output plays, as before.
   GCTL.UNSOL on (read back), SET_UNSOLICITED_ENABLE on the jack pin with a tag, INTCTL.CIE – the RIRB interrupt (MSI)
   wakes audiod also when nothing plays; otherwise it sleeps. An announcement says only that something changed: the jack
   is read (GET_PIN_SENSE) 100 ms after the last one (a plug going in slowly), and the pins are switched if the state is
-  new. After waking, RIRBSTS is cleared first and then the entries up to the write pointer are read – a new one either
+  new. A jack that does not answer (100 ms) is not "unplugged": nothing is switched, the last state stays, and it is
+  read again 100 ms later, 3 times in a row at most (`jackunread=` counts them); not read at start – taken as empty. After waking, RIRBSTS is cleared first and then the entries up to the write pointer are read – a new one either
   is read or raises the interrupt again; at most 4 rounds per wake-up. A RIRB overflow is counted (once) and the jack
   is read again.
 - **Without MSI** the RIRB is looked at every 250 ms (one register, no command to the codec); when the controller does
-  not keep GCTL.UNSOL or the pin cannot announce, the jack itself is read every 250 ms. Every OPEN reads the jack once
+  not keep GCTL.UNSOL, the pin cannot announce or does not answer SET_UNSOLICITED_ENABLE (announcements are then
+  switched off again), the jack itself is read every 250 ms. Every OPEN reads the jack once
   more, so a lost announcement never outlives the next playback.
 - **At start:** the jack read and the pins switched, then announcements on, then the jack read once more:
   `audio1: headphones jack 0x21: empty - output: speaker (events)`; a change: `audio1: headphones plugged in - output:
@@ -193,7 +195,7 @@ and at most 256 KiB. A list that fails is never programmed.
   (every BDL accepted), `nostop` (the stream runs on when its program goes), `nowrap` (the position does not follow the
   ring's wrap), `rawvolume` (the volume sent to the amplifier as it is, above 0 dB), `nocrst` (a controller out of
   reset trusted as it is), `nojackmute` (the speakers play with headphones in), `unsolanswer` (an announcement taken
-  for a command's answer) – each must fail AUDIO TEST with its own line. In these starts audiotest runs twice: once to
+  for a command's answer), `timeoutempty` (a jack that does not answer taken as empty) – each must fail AUDIO TEST with its own line. In these starts audiotest runs twice: once to
   warm up (kernel structures used for the first time right after boot), then the counted run with the leak check.
 
 ## Limits

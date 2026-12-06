@@ -54,7 +54,8 @@ pub fn self_test() {
 
     // 1. init finds the controller by class and starts audio0; audiod resets it, starts the
     // command rings, finds the codec's analog output, checks its own BDL check and its jack
-    // logic (which outputs play with headphones plugged in, announcements in the RIRB), runs one
+    // logic (which outputs play with headphones plugged in, announcements in the RIRB, a jack that
+    // does not answer), runs one
     // stream with MSI; then audiotest drives "audio 1.0": refusals, volume, `tone`, `play`, a
     // program that goes while it plays, `kill audio0` while it plays (the new audiod reports and
     // resets the stream the old one left running), 16 bad messages.
@@ -88,12 +89,12 @@ pub fn self_test() {
     let outputs = count("audio0: output ", ")");
     let bdl = count("audio0: BDL check: 9 bad lists refused", "accepted");
     let checks = count("audio0: stream check: ", check_end);
-    let jack = count("audio0: jack check: 9 cases", "OK");
+    let jack = count("audio0: jack check: 13 cases", "OK");
     check!(hello == 2 && outputs >= 2 && bdl == 2 && jack == 2 && checks == 2, "audiod (twice: started, then restarted after kill): {} starts with {}, {} outputs, {} BDL checks, {} jack checks, {} stream checks ({}): {:?}", hello, mode, outputs, bdl, jack, checks, check_end, out.trim());
     check!(out.lines().any(|l| l.starts_with("audio0: ") && l.contains("stream(s) left running by the previous driver - stopped, controller reset")), "the restarted audiod did not report (and reset) the stream the killed one left running: {:?}", out.trim());
     check!(!out.lines().any(|l| l.starts_with("audio0: ") && (l.contains("FIFO error") || l.contains("descriptor error"))), "a stream error: {:?}", out.trim());
     serial_println!(
-        "[AUDIO TEST] 1/2 init finds the controller by class and starts audio0 (audiod): reset, CORB/RIRB, the codec's analog output, its BDL check (9 bad lists refused), its jack check (9 cases), one stream with {}; \"audio 1.0\": refusals, reserved bytes, volume, tone, play (and broken files refused), a program gone while playing, killed while playing - the new audiod resets the stream left running; {} PASS",
+        "[AUDIO TEST] 1/2 init finds the controller by class and starts audio0 (audiod): reset, CORB/RIRB, the codec's analog output, its BDL check (9 bad lists refused), its jack check (13 cases), one stream with {}; \"audio 1.0\": refusals, reserved bytes, volume, tone, play (and broken files refused), a program gone while playing, killed while playing - the new audiod resets the stream left running; {} PASS",
         mode,
         line
     );

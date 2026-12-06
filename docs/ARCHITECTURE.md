@@ -2439,7 +2439,8 @@ byte by byte). In short:
   a change with an unsolicited response in the RIRB (GCTL.UNSOL, SET_UNSOLICITED_ENABLE on the pin, INTCTL.CIE – the
   RIRB interrupt wakes audiod, also when nothing plays); the jack is read (GET_PIN_SENSE) 100 ms after the last one,
   and again at every OPEN. Without MSI the RIRB is looked at every 250 ms. An announcement is never taken for a
-  command's answer (one function, `rirb_entry`, decides for both paths).
+  command's answer (one function, `rirb_entry`, decides for both paths); a jack read without an answer switches
+  nothing (`jack_state`), and a pin that does not confirm SET_UNSOLICITED_ENABLE makes audiod read the jack instead.
 - **Programs** talk "audio 1.0" (`connect audio0`): OPEN (S16_LE, Hz, 2 channels, a buffer in bytes), DATA (frames in
   channel messages – a program never gets the controller's memory), DRAIN, VOLUME 0–100, POSITION (frames u64 in a
   message, never through shared memory), ERROR; one program at a time. audiod keeps the program's queue and a ring of

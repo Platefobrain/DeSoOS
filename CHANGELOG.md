@@ -2,6 +2,22 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.89.1 — 2026-12-06 (headphones: a jack that does not answer switches nothing)
+
+From a code review of v0.89.0:
+
+- **A jack read without an answer is no longer "unplugged".** GET_PIN_SENSE that timed out (100 ms) counted as an
+  empty jack – with headphones in, one lost answer would have switched the speakers back on. Now `jack_state` gives
+  three results: plugged, empty, not read; not read switches nothing (the last state stays), the jack is read again
+  100 ms later, 3 times in a row at most; counted in the status (`jackunread=`). Not read at start: taken as empty
+  (every output plays, as without a jack) and read again.
+- **SET_UNSOLICITED_ENABLE must be answered.** A pin that did not answer left audiod waiting for announcements that
+  might never come. Now announcements are switched off again (every noted pin, GCTL.UNSOL) and the jack is read every
+  250 ms (`jackmode=sense`), with a line in the log.
+- The unused mask of pending announcements removed (every jack is read anyway).
+- Jack check at start: 13 cases (4 new for `jack_state`); a new mutant `timeoutempty` (an unanswered read taken as
+  empty) – `tests/audio-mutants.sh` 8.
+
 ## v0.89.0 — 2026-12-06 (sound: headphones plugged in switch the speakers off – the codec's announcements)
 
 On the test laptop the speaker and the headphones played at once. Now a headphone jack that detects plugs is followed
