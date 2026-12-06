@@ -444,8 +444,9 @@ struct Storage {
     /// Vendor + product from INQUIRY.
     name: [u8; 40],
     nlen: usize,
-    /// Channel to the kernel (our end) and disk number (0 = sda) after blk_attach.
-    chan: u64,
+    /// Channel to the kernel (our end) and disk number (0 = sda) after blk_attach.  None = not
+    /// attached: handle 0 is an ordinary handle, never "none".
+    chan: Option<u64>,
     disk: Option<u64>,
     attach_error: i64,
     reads: u64,
@@ -1722,7 +1723,7 @@ impl Hc {
             tag: 0,
             name: [0; 40],
             nlen: 0,
-            chan: 0,
+            chan: None,
             disk: None,
             attach_error: 0,
             reads: 0,
@@ -1890,8 +1891,8 @@ impl Hc {
     }
 
     fn release_storage(&mut self, st: Storage) {
-        if st.chan != 0 {
-            close(st.chan);
+        if let Some(c) = st.chan {
+            close(c);
         }
         for p in [st.ring_in_page, st.ring_out_page, st.cmd_page] {
             self.pool.release(p);
@@ -1909,7 +1910,7 @@ impl Hc {
             let Some(dev) = self.devs[d].as_mut() else { continue };
             let port = dev.port;
             let Some(st) = dev.stor.as_mut() else { continue };
-            if st.chan != 0 || st.attach_error != 0 {
+            if st.chan.is_some() || st.attach_error != 0 {
                 continue;
             }
             let Ok((mine, theirs)) = channel_create() else {
@@ -1925,7 +1926,7 @@ impl Hc {
                 st.attach_error = r;
                 println!("{}: port {}: blk_attach failed: {}", name, port, strerror(r));
             } else {
-                st.chan = mine;
+                st.chan = Some(mine);
                 st.disk = Some(r as u64);
             }
         }
@@ -1936,13 +1937,14 @@ impl Hc {
         let mut msg = [0u8; 64];
         let mut info = RecvInfo::default();
         loop {
-            let Some(chan) = self.devs[d].as_ref().and_then(|x| x.stor.as_ref()).map(|s| s.chan).filter(|&c| c != 0) else { return };
+            let Some(chan) = self.devs[d].as_ref().and_then(|x| x.stor.as_ref()).and_then(|s| s.chan) else { return };
             let r = chan_recv(chan, &mut msg, CHAN_NONBLOCK, &mut info);
             if r == ERROR_CLOSED || r == ERROR_MESSAGE_TOO_LARGE {
                 // The kernel detached the disk (3 timeouts) – no re-registration.
                 if let Some(st) = self.devs[d].as_mut().and_then(|x| x.stor.as_mut()) {
-                    close(st.chan);
-                    st.chan = 0;
+                    if let Some(c) = st.chan.take() {
+                        close(c);
+                    }
                     st.disk = None;
                     st.attach_error = ERROR_CLOSED;
                 }
@@ -3383,7 +3385,7 @@ fn main(args: Args) -> i32 {
         let mut stor_dev = [0usize; STOR_MAX];
         let mut nstor = 0;
         for d in 0..DEVS_MAX {
-            if let Some(c) = hc.devs[d].as_ref().and_then(|x| x.stor.as_ref()).map(|s| s.chan).filter(|&c| c != 0) {
+            if let Some(c) = hc.devs[d].as_ref().and_then(|x| x.stor.as_ref()).and_then(|s| s.chan) {
                 if nstor < STOR_MAX {
                     list[k] = (c, W_READABLE);
                     stor_dev[nstor] = d;

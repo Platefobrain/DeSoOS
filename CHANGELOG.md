@@ -2,6 +2,22 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.88.2 — 2026-12-06 (handle 0 is never "no handle": usbd and timekeeper; `play` cannot underflow)
+
+From a code review of v0.88.1 – the pattern that broke audiod without MSI, looked for everywhere:
+
+- **usbd:** a stick's channel to the kernel was "not attached yet" while 0. A stick whose channel got handle 0 (usbd
+  starts without a stdin; only its MSI handle usually takes 0 first) would have been attached again in every loop –
+  a new channel and a new `blk_attach` each time – and its channel never closed. Now `Option<u64>`.
+- **timekeeper:** the NTP query sockets were closed only when not 0; timekeeper has no device and no interrupt, so its
+  first socket can be handle 0 – it stayed open after every synchronisation. Now `Option<u64>`.
+- Looked through as well, no change needed: netd (connections have their own `dead` flag), windowd, edud, echod
+  (clients counted, not marked by 0), init (its handle 0 is its stdin; channels never get 0), the programs started
+  from the shell (stdin is handle 0).
+- **`play`:** the "file is cut" message subtracted the data's start from the file size – a file shrunk between the
+  two looks would have underflowed it; now `saturating_sub`.
+- `docs/ARCHITECTURE.md` (Handles): a new handle takes the lowest free number, 0 included – never "no handle".
+
 ## v0.88.1 — 2026-12-06 (sound: `play` refuses cut and damaged WAV files; "audio 1.0" checks its reserved bytes; tested without MSI)
 
 From a code review of v0.88.0:

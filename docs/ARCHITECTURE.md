@@ -320,6 +320,8 @@ one prefix, `ERROR_`.
 ### Handles
 
 Each process has a handle table (64 entries; 0/1/2 = stdin/stdout/stderr). Each entry is an object + rights.
+A new handle takes the lowest free number – and 0 is an ordinary number: init starts services without a stdin, so
+a service's first channel, socket or interrupt may well be handle 0. Code never uses 0 as "no handle" (`Option`).
 
 Objects are reference-counted with `Arc` – they live as long as someone can see them.
 

@@ -317,6 +317,34 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.88.2 — 2026-12-06
+
+**Status: handle 0 is never "no handle" – usbd and timekeeper fixed the way audiod was in v0.88.1; `play` cannot
+underflow. Stable on QEMU (TCG and KVM); sound not yet on the Legion.**
+
+### What is new (details: `CHANGELOG.md`)
+
+- usbd: a stick's channel to the kernel is `Option<u64>` – a channel that got handle 0 would have been attached
+  again in every loop and never closed.
+- timekeeper: its NTP sockets are `Option<u64>` – a socket that got handle 0 stayed open after every synchronisation.
+- The other services and the programs looked through: no change needed (no 0-as-none, or handle 0 is stdin).
+- `play`: `saturating_sub` in the "file is cut" message.
+- `docs/ARCHITECTURE.md` (Handles): a new handle takes the lowest free number, 0 included.
+- No new test: usbd does not start without MSI, and timekeeper's handle 0 cannot be forced without a test hook – the
+  existing USB, USB DISK and NTS tests run the changed code.
+
+### Tests (build machine)
+
+- `tests/test.sh` (TCG, 4 CPUs): **PASS**, 569 s (audio without MSI 7 s, restart 24 s, USB restart 6 s, one stick 9 s,
+  soak 131 s), 49/49 suites, ABI host 5/5, IVRS host 9/9, pkg host 6/6, audio WAV 1/1, audio without MSI 1/1,
+  390 tests, soak leaks 0, errors 0. AUDIO WAV TEST: 1000.28 Hz, 980 ms.
+- `ACCEL=kvm tests/test.sh`: **PASS**, 461 s (audio without MSI 5 s, restart 13 s, USB restart 5 s, one stick 8 s,
+  soak 125 s), the same counts, soak leaks 0, errors 0. AUDIO WAV TEST: 1000.36 Hz, 987 ms.
+
+### Performance
+
+No change worth noting against v0.88.1 (all within the usual noise).
+
 ## v0.88.1 — 2026-12-06
 
 **Status: sound – fixes from a code review of v0.88.0, and the controller without MSI tested (it found a real bug).

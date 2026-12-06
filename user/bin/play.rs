@@ -103,7 +103,7 @@ fn header(fd: u64, path: &str) -> Result<u64, ()> {
                 return Err(());
             }
             if (size as u64) < pos + 8 + len {
-                eprintln!("play: {}: the file is cut: the data chunk says {} bytes, the file has {}", path, len, size as u64 - (pos + 8));
+                eprintln!("play: {}: the file is cut: the data chunk says {} bytes, the file has {}", path, len, (size as u64).saturating_sub(pos + 8));
                 return Err(());
             }
             return Ok(len);

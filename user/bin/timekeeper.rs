@@ -236,7 +236,8 @@ fn round(list: &[Entry], ops: &[usize], src: &mut [Source], anchors: &dyn Anchor
     // 3. The queries, every keyed server at once.
     #[derive(Clone, Copy)]
     struct Q {
-        chan: u64,
+        /// The UDP socket; None = none opened (handle 0 is an ordinary handle, never "none").
+        chan: Option<u64>,
         xmit: u64,
         uid: [u8; nts::UID_LEN],
         sent: u64,
@@ -250,9 +251,10 @@ fn round(list: &[Entry], ops: &[usize], src: &mut [Source], anchors: &dyn Anchor
         got: bool,
         why: Option<&'static str>,
     }
-    let blank = Q { chan: 0, xmit: 0, uid: [0; nts::UID_LEN], sent: 0, deadline: 0, tries: 0, done: true, t: 0, u: 0, arrived: 0, got: false, why: None };
+    let blank = Q { chan: None, xmit: 0, uid: [0; nts::UID_LEN], sent: 0, deadline: 0, tries: 0, done: true, t: 0, u: 0, arrived: 0, got: false, why: None };
     let mut q = [blank, blank, blank];
     let ask = |s: &Source, q: &mut Q, pool: &mut nts::Pool| -> bool {
+        let Some(chan) = q.chan else { return false };
         let mut r = [0u8; 8 + nts::UID_LEN + nts::NONCE_LEN];
         if getrandom(&mut r).is_err() {
             return false;
@@ -275,7 +277,7 @@ fn round(list: &[Entry], ops: &[usize], src: &mut [Source], anchors: &dyn Anchor
         };
         let mut pkt = [0u8; nts::REQUEST_MAX];
         match nts::build_request(&mut pkt, q.xmit, &q.uid, &cookie, p, &nonce, &s.c2s) {
-            Ok(n) => udp_send(q.chan, &pkt[..n]) == 0,
+            Ok(n) => udp_send(chan, &pkt[..n]) == 0,
             Err(()) => false,
         }
     };
@@ -288,7 +290,7 @@ fn round(list: &[Entry], ops: &[usize], src: &mut [Source], anchors: &dyn Anchor
         let mut reply = [0u8; 256];
         match udp_open_via(SVC, CARD, host, s.port, &mut reply) {
             Ok(c) => {
-                q[i].chan = c;
+                q[i].chan = Some(c);
                 q[i].done = false;
                 if !ask(s, &mut q[i], &mut pools[i]) {
                     q[i].done = true;
@@ -318,8 +320,8 @@ fn round(list: &[Entry], ops: &[usize], src: &mut [Source], anchors: &dyn Anchor
         let mut k = 0;
         let mut next = u64::MAX;
         for i in 0..list.len() {
-            if !q[i].done {
-                wl[k] = (q[i].chan, W_READABLE);
+            if let (false, Some(c)) = (q[i].done, q[i].chan) {
+                wl[k] = (c, W_READABLE);
                 who[k] = i;
                 k += 1;
                 next = next.min(q[i].deadline);
@@ -334,7 +336,8 @@ fn round(list: &[Entry], ops: &[usize], src: &mut [Source], anchors: &dyn Anchor
                 continue;
             }
             let i = who[e];
-            let r = chan_recv(q[i].chan, &mut buf, CHAN_NONBLOCK, &mut info);
+            let Some(c) = q[i].chan else { continue };
+            let r = chan_recv(c, &mut buf, CHAN_NONBLOCK, &mut info);
             let received = uptime_ms();
             if r == ERROR_WOULD_BLOCK {
                 continue;
@@ -368,8 +371,8 @@ fn round(list: &[Entry], ops: &[usize], src: &mut [Source], anchors: &dyn Anchor
         }
     }
     for x in q.iter() {
-        if x.chan != 0 {
-            close(x.chan);
+        if let Some(c) = x.chan {
+            close(c);
         }
     }
 
