@@ -2,6 +2,36 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.90.1 — 2026-12-08 (lock reports say who holds the lock and whether its CPU runs; fail logs kept)
+
+Twice a full `tests/gui-mutants.sh` hung on its 7th mutant (v0.86.0, v0.87.2; ended with `rwlock 'ramfs tree':
+deadlock`), and both logs were overwritten by later runs. The signs point at the host not running QEMU's CPU, but a
+real lock cycle was not ruled out – the detector could not tell the two apart. Now:
+
+- **ramfs `seal()` keeps the lock rule.** It took a file's sleeping mutex under the tree's spinlock (the file's header
+  forbids it; a busy file would have slept with a spinlock held). Now the tree only finds the node and clones the
+  file; the file is locked and sealed after the tree is let go. It runs once at boot on a file nobody uses, so it was
+  not the hang – but a bug.
+- **An rwlock names its holder:** the writer's CPU and the place of `write()` (`#[track_caller]`, as spinlocks already
+  had), and the CPUs holding it for reading (a mask, one bit per CPU). The 2 s report, for example:
+  `[LOCK] possible deadlock: CPU 1 waits 2000 ms for rwlock 'ramfs tree' (writer CPU 2 at kernel/fs/ramfs.rs:307;
+  readers on CPU none; writers waiting 1); the holder ran`.
+- **Does the holder's CPU run?** (spinlocks and rwlocks) Its timer ticks (the PIT on CPU 0, the LAPIC timer on the
+  others) and spins in a lock's wait loop are counted at the start of the wait. "the holder ran" – panic after 10 s
+  as before; "the holder did nothing (no timer tick, no spin) - its CPU is not running (host?)" – the panic waits
+  60 s, and the wait ends by itself if that CPU comes back. The panic line says which of the two it was.
+- **LOCK TEST 7/7** (new): the panic rule (6 cases; the two "did nothing" ones need an offline CPU), then three
+  reports on a test rwlock – a writer and a reader (the right CPU, "ran") and a writer spinning with interrupts off
+  ("did nothing").
+- **Fail logs are kept:** `tests/test.sh` that does not pass copies the logs it wrote to `logs/fail-DATE-TIME.log`
+  (and `…-PHASE.log`); `gui-mutants.sh` / `audio-mutants.sh` keep a mutant not caught (or a hang) as
+  `…-NAME-FAIL-DATE-TIME.log`. The mutant scripts run `test.sh` with `DESO_KEEP_FAIL_LOGS=0` (a caught mutant is a
+  failing run). The next run overwrites none of them.
+- **Program names `[a-z0-9_]+` only** (from a code review of v0.90.0): `tools/check-names.sh` and `tools/abigen.py`
+  refuse anything else – `build.sh` splits `<name> <path>` at the first space. NAMES HOST TEST 4/5: a name with a
+  space and one with a capital letter refused; `names host: 5/5`; 397 tests.
+- `docs/GUIDE.md`: the programs' four folders named in one sentence (not "everything in `user/bin/`").
+
 ## v0.90.0 — 2026-12-08 (user/ in folders: bin, drivers, services, tests – nothing changes in the system)
 
 `user/bin/` held 95 programs: drivers, services, tools and about 50 test programs side by side. Now:

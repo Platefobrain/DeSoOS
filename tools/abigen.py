@@ -47,7 +47,7 @@ USER_DIRS = ("user/bin", "user/drivers", "user/services", "user/tests")
 
 def program_paths(root):
     """name -> "user/<folder>/<name>.rs" for every program; a name in two folders is an error, never
-    a choice of the first one found."""
+    a choice of the first one found.  A name is [a-z0-9_]+ only, as in tools/check-names.sh."""
     found = {}
     for d in USER_DIRS:
         p = os.path.join(root, d)
@@ -57,6 +57,8 @@ def program_paths(root):
             if not f.endswith(".rs"):
                 continue
             n = f[:-3]
+            if not re.fullmatch(r"[a-z0-9_]+", n):
+                raise Fail("%s/%s: \"%s\" is not a program name - only small letters, digits and _" % (d, f, n))
             if n in found:
                 raise Fail("program %s is in both %s and %s/%s - there is only one /bin/%s" % (n, found[n], d, f, n))
             found[n] = "%s/%s" % (d, f)

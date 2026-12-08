@@ -19,6 +19,8 @@
 #   nolost        a key that did not fit is forgotten (no RELEASED)  -> GUI TEST 11
 #   nohover       the close cross does not light up under the cursor -> GUI TEST 12
 # Logs: logs/gui-mutant-NAME.log (the QEMU log of the first start) and logs/gui-mutant-NAME.out.
+# A mutant not caught (a hang included) also keeps logs/gui-mutant-NAME-FAIL-DATE-TIME.log / .out,
+# which the next run does not overwrite.
 # Ends with a self-test build without a mutant in build/ (as tests/test.sh leaves it).
 # Exit code: 0 every mutant caught, 1 one was not caught (or a build failed).
 set -uo pipefail
@@ -56,7 +58,8 @@ for m in $MUTANTS; do
     continue
   fi
   echo "mutant $m: running tests/test.sh ($ACCEL)..."
-  tests/test.sh --no-build >> "logs/gui-mutant-$m.out" 2>&1
+  # A caught mutant is a failing tests/test.sh – its own copy of the logs is not needed.
+  DESO_KEEP_FAIL_LOGS=0 tests/test.sh --no-build >> "logs/gui-mutant-$m.out" 2>&1
   CODE=$?
   cp logs/test.log "logs/gui-mutant-$m.log"
   line="$(grep -aF -m1 "${WANT[$m]}" logs/test.log | tr -d '\r')"
@@ -66,6 +69,10 @@ for m in $MUTANTS; do
   else
     grep -a -E "^\[(SCREEN|GUI) TEST\] FAIL" logs/test.log | head -n 3
     echo "FAIL - mutant $m not caught (tests/test.sh code $CODE, no \"${WANT[$m]}\" in the log)"
+    keep="logs/gui-mutant-$m-FAIL-$(date +%Y%m%d-%H%M%S)"
+    cp "logs/gui-mutant-$m.log" "$keep.log"
+    cp "logs/gui-mutant-$m.out" "$keep.out"
+    echo "kept: $keep.log, $keep.out"
     FAILED=1
   fi
 done

@@ -38,7 +38,7 @@ for m in nolimit noservices nocheck; do
     continue
   fi
   echo "mutant $m: running tests/test.sh ($ACCEL)..."
-  tests/test.sh --no-build >> "logs/mutant-$m.out" 2>&1
+  DESO_KEEP_FAIL_LOGS=0 tests/test.sh --no-build >> "logs/mutant-$m.out" 2>&1
   CODE=$?
   cp logs/test.log "logs/mutant-$m.log"
   line="$(grep -F -m1 "${WANT[$m]}" logs/test.log)"

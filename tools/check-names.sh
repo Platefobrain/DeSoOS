@@ -2,7 +2,9 @@
 # The programs' names – one rule for every place that looks for them (build.sh, tests/test.sh;
 # tools/abigen.py keeps the same rule in Python): a program is
 # user/{bin,drivers,services,tests}/<name>.rs and becomes /bin/<name>, whatever its folder.  So a
-# name may be in one folder only, and those folders hold nothing but <name>.rs files.
+# name may be in one folder only, and those folders hold nothing but <name>.rs files.  A name is
+# small letters, digits and _ only ([a-z0-9_]+): build.sh splits "<name> <path>" at the first
+# space, and /bin/<name> is typed in the shell.
 #
 #   bin       programs for the user (the shell, files, network, sound, packages …)
 #   drivers   device drivers in user space (they claim a device: netd, usbd, audiod, edud)
@@ -38,6 +40,11 @@ for d in bin drivers services tests; do
       continue
     fi
     n=$(basename "$f" .rs)
+    if ! [[ "$n" =~ ^[a-z0-9_]+$ ]]; then
+      echo "check-names: \"$n\" ($f) is not a program name - only small letters, digits and _" >&2
+      fail=1
+      continue
+    fi
     if [ -n "${seen[$n]:-}" ]; then
       echo "check-names: $n is in both ${seen[$n]} and $f - there is only one /bin/$n" >&2
       fail=1

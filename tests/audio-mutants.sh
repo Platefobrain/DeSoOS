@@ -18,7 +18,9 @@
 #                -> audiod's own jack check fails
 #   timeoutempty a jack read without an answer is taken as "empty" (the speakers would come back
 #                with headphones in) -> audiod's own jack check fails
-# Logs: logs/audio-mutant-NAME.log (QEMU) and logs/audio-mutants.out (the builds).
+# Logs: logs/audio-mutant-NAME.log (QEMU) and logs/audio-mutants.out (the builds).  A mutant not
+# caught (a time-out included), or a failed control start, also keeps
+# logs/audio-mutant-NAME-FAIL-DATE-TIME.log, which the next run does not overwrite.
 # Ends with a self-test build without a mutant in build/ (as tests/test.sh leaves it).
 # Exit code: 0 every mutant caught, 1 one was not caught (or a build / the control failed).
 set -uo pipefail
@@ -97,6 +99,8 @@ CODE=$?
 if [ "$CODE" != 33 ] || ! grep -aq "^\[AUDIO TEST\] 2/2 .* PASS" logs/audio-mutant-none.log; then
   grep -a -E "\[AUDIO TEST\]|FAIL|panic|PANIC" logs/audio-mutant-none.log | head -n 20
   echo "FAIL - the control start without a mutant did not pass (QEMU code $CODE, logs/audio-mutant-none.log)"
+  keep="logs/audio-mutant-none-FAIL-$(date +%Y%m%d-%H%M%S).log"
+  cp logs/audio-mutant-none.log "$keep" && echo "kept: $keep"
   exit 1
 fi
 echo "control: AUDIO TEST 2/2 PASS"
@@ -121,6 +125,8 @@ for m in $MUTANTS; do
   else
     grep -a -E "FAIL|panic|PANIC" "$LOG" | head -n 5 | cut -c1-300
     echo "FAIL - mutant $m not caught (QEMU code $CODE, no \"${WANT[$m]}\" in $LOG)"
+    keep="logs/audio-mutant-$m-FAIL-$(date +%Y%m%d-%H%M%S).log"
+    cp "$LOG" "$keep" && echo "kept: $keep"
     FAILED=1
   fi
 done

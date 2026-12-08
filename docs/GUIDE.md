@@ -42,8 +42,9 @@ Virtual memory layout: the lower half is reserved for processes; physical memory
 `0xffffffff80000000`; kernel stack below `0xffffffffc0041000`. The `mem` command shows where the
 kernel is located physically.
 
-User programs live in `user/bin/*.rs` (drivers in `user/drivers/`, init and services in `user/services/`, test
-programs in `user/tests/`) and are all embedded in the kernel image as `/bin/<name>` – a name may be in one folder only.
+The programs' sources live in four folders – `user/bin/` (programs), `user/drivers/`, `user/services/` (init and the
+services without a device), `user/tests/` (test programs) – and are all embedded in the kernel image as `/bin/<name>`:
+a name may be in one folder only, and it is small letters, digits and `_` only.
 To add one, create `user/bin/<name>.rs` (see `user/bin/hello.rs`) and run `./build.sh`. The
 program library `libdeso` (`sdk/libdeso`) provides `println!`, files, directories, `spawn`/`wait`/`kill`,
 `sleep_ms`, `readkey`, arguments, and `Vec`/`String` via `extern crate alloc;`. A program outside the repository:

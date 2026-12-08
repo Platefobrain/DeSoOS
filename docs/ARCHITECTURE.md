@@ -588,7 +588,15 @@ execute `hlt`.
 - **Per-CPU data** lives in separate cache lines (`PerCpu`, `PerCpuCounter`) – dense arrays of atomics caused
   false sharing (7–15% of throughput).
 - **Watchdog:** if the clock stalls for 10 s → NMI to all CPUs and a report (BKL owner, RIP, IF, spinlocks).
-  Spinlock deadlock detector (HPET): report after 2 s, panic after 10 s.
+  Spinlock deadlock detector (HPET): report after 2 s, panic after 10 s. The report names the holder: a spinlock its
+  CPU, how long and where it was taken; an rwlock its writer (CPU and the place of `write()`) and the CPUs holding it
+  for reading (one bit per CPU). It also says whether the holder's CPU did anything while we waited – a timer tick
+  (the PIT on CPU 0, the LAPIC timer on the others) or a spin in a lock's wait loop: "the holder ran" (a real deadlock
+  or a lock held too long – panic after 10 s) or "the holder did nothing … its CPU is not running (host?)" – a virtual
+  CPU the host does not run looks like that, while the HPET we measure with goes on; the panic then waits 60 s, and
+  the wait ends by itself when that CPU comes back. A CPU stuck with IF = 0 outside a lock's wait loop also looks
+  like that – it is caught 50 s later (the NMI watchdog still reports a stalled clock on CPU 0). LOCK TEST 7 checks
+  the rule and the three reports.
 
 ## Files
 
@@ -596,7 +604,9 @@ execute `hlt`.
   on USB storage (read-only).
 - `FS_LOCK` is a readers–writer lock. Filesystems with their own locking (`ConcurrentFs`) run concurrently under
   the read side. ramfs: the tree under a `RwSpinLock`, each file's contents under its own mutex (a deleted file
-  lives as long as someone reads it). File data is kept in 64 KiB chunks (a chunk's capacity doubles up to 64 KiB,
+  lives as long as someone reads it). A file's mutex sleeps, so it is never taken under the tree (a spinlock):
+  the tree only finds the node and clones the file's `Arc`, the file is locked after the tree is let go – `seal()`
+  too. File data is kept in 64 KiB chunks (a chunk's capacity doubles up to 64 KiB,
   so small files stay small): appending never copies the whole file – with one `Vec` per file, 10 MiB written in
   4 KiB pieces took 19.5 s in QEMU, now 52 ms.
 - `fs::Locked<F>` wraps a filesystem without its own locks in one sleeping `Mutex` and implements

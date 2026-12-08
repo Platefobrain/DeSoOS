@@ -526,15 +526,21 @@ impl ConcurrentFs for RamFs {
 
 
     fn seal(&self, path: &str) -> Result<()> {
-        let _t = self.tree.write();
-        match Self::node_mut(self.root_mut(), path)? {
-            Node::File(f) => {
-                // Under the file lock: a write that already holds it finishes first.
-                let _i = f.inner.lock();
-                f.sealed.store(true, core::sync::atomic::Ordering::Release);
+        // A file's lock (a Mutex – it may sleep) never under the tree: the tree only finds
+        // the file and takes its Arc.
+        let file = {
+            let _t = self.tree.write();
+            match Self::node_mut(self.root_mut(), path)? {
+                Node::File(f) => f.clone(),
+                Node::Dir { sealed, .. } => {
+                    *sealed = true;
+                    return Ok(());
+                }
             }
-            Node::Dir { sealed, .. } => *sealed = true,
-        }
+        };
+        // Under the file lock: a write that already holds it finishes first.
+        let _i = file.inner.lock();
+        file.sealed.store(true, core::sync::atomic::Ordering::Release);
         Ok(())
     }
 

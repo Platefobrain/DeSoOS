@@ -24,7 +24,10 @@
 //     it would spin forever),
 //   * deadlock: waiting longer than DEADLOCK_REPORT_US (2 s, clock.rs
 //     time – HPET, not TSC) -> report (who waits and where; who holds it, since
-//     when and from where), after DEADLOCK_PANIC_US (10 s) -> panic,
+//     when and from where; whether the holder's CPU did any work meanwhile), after
+//     DEADLOCK_PANIC_US (10 s) -> panic – or after HOLDER_STOPPED_PANIC_US (60 s) when the
+//     holder's CPU did nothing at all (no timer tick, no spin: a virtual CPU the host
+//     did not run looks like a deadlock otherwise),
 //   * sleeping with a spinlock (schedule() with a lock held) -> panic
 //     (sched::schedule checks `held_count`).
 //
@@ -106,6 +109,146 @@ pub mod level {
 /// clock.rs clock (HPET), because core TSCs can disagree.
 pub const DEADLOCK_REPORT_US: u64 = 2_000_000;
 pub const DEADLOCK_PANIC_US: u64 = 10_000_000;
+
+/// A holder whose CPU did nothing at all while we waited – no timer interrupt and no
+/// spin-wait round – is most likely not running (the host did not run that virtual CPU;
+/// the clock we measure with kept going): the panic then waits this long instead.  A holder
+/// that ran and kept the lock is a real deadlock – the panic after DEADLOCK_PANIC_US.
+pub const HOLDER_STOPPED_PANIC_US: u64 = 60_000_000;
+
+/// Per CPU: spin-wait rounds (one per 1024 spins).  A CPU that waits for a lock works even
+/// with interrupts off – a holder caught in a lock cycle itself counts as running.
+static SPIN_BEATS: crate::arch::x86_64::percpu::PerCpu<AtomicU64> = crate::per_cpu!(AtomicU64::new(0));
+
+/// Work done by CPU `c` so far: its timer interrupts (the PIT on CPU 0, the LAPIC timer on
+/// the others) plus its spin-wait rounds.
+fn activity(c: usize) -> u64 {
+    let ticks = if c == 0 { crate::time::ticks() } else { crate::arch::x86_64::smp::counters(c).0 };
+    ticks.wrapping_add(SPIN_BEATS[c % MAX_CPUS].load(Ordering::Relaxed))
+}
+
+/// The holders of a lock when a wait for it got long: their CPUs (a mask) and the work each
+/// had done by then.
+struct Holders {
+    mask: u64,
+    base: [u64; MAX_CPUS],
+}
+
+impl Holders {
+    fn take(mask: u64) -> Self {
+        let mut base = [0u64; MAX_CPUS];
+        for (c, b) in base.iter_mut().enumerate() {
+            if mask & (1 << c) != 0 {
+                *b = activity(c);
+            }
+        }
+        Holders { mask, base }
+    }
+
+    /// Some(true) – a holder has done work since; Some(false) – none has; None – no holder
+    /// known.
+    fn ran(&self) -> Option<bool> {
+        if self.mask == 0 {
+            return None;
+        }
+        Some((0..MAX_CPUS).any(|c| self.mask & (1 << c) != 0 && activity(c) != self.base[c]))
+    }
+}
+
+/// The CPUs in a mask, for reports: "2", "1,3", "none".
+struct CpuList(u64);
+
+impl core::fmt::Display for CpuList {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        if self.0 == 0 {
+            return f.write_str("none");
+        }
+        let mut first = true;
+        for c in 0..64 {
+            if self.0 & (1 << c) != 0 {
+                if !first {
+                    f.write_str(",")?;
+                }
+                write!(f, "{}", c)?;
+                first = false;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn ran_text(r: Option<bool>) -> &'static str {
+    match r {
+        Some(true) => "the holder ran",
+        Some(false) => "the holder did nothing (no timer tick, no spin) - its CPU is not running (host?)",
+        None => "holder unknown",
+    }
+}
+
+/// The last deadlock report (tests): its first holder CPU + 1 (0 = none) in bits 8.., and
+/// whether a holder ran in bits 0..8 (0 unknown, 1 ran, 2 did nothing).
+static LAST_HOLDER: AtomicU64 = AtomicU64::new(0);
+
+fn note_report(mask: u64, ran: Option<bool>) {
+    let cpu = if mask == 0 { 0 } else { mask.trailing_zeros() as u64 + 1 };
+    let r = match ran {
+        None => 0,
+        Some(true) => 1,
+        Some(false) => 2,
+    };
+    LAST_HOLDER.store(cpu << 8 | r, Ordering::Relaxed);
+}
+
+/// Tests: (the first holder CPU of the last deadlock report, -1 = none; whether a holder ran).
+#[allow(dead_code)]
+pub fn last_holder_report() -> (i64, Option<bool>) {
+    let v = LAST_HOLDER.load(Ordering::Relaxed);
+    let ran = match v & 0xFF {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    };
+    ((v >> 8) as i64 - 1, ran)
+}
+
+/// Self-test: the panic rule on made-up holders – an offline CPU (does nothing; the two
+/// cases with it are left out when every CPU is online) and one whose recorded work is off
+/// by one (did work).  Ok(cases checked).
+#[cfg(selftest)]
+pub fn panic_rule_check() -> Result<usize, &'static str> {
+    let idle = (1..MAX_CPUS).rev().find(|&c| !crate::arch::x86_64::smp::online(c));
+    let stopped = Holders::take(idle.map_or(0, |c| 1 << c));
+    let mut busy = Holders::take(1);
+    busy.base[0] = activity(0).wrapping_add(1);
+    let none = Holders::take(0);
+    let s = 1_000_000;
+    let cases = [
+        (must_panic(9 * s, 10 * s, Some(&busy)), false, "before the limit"),
+        (must_panic(11 * s, 10 * s, Some(&busy)), true, "a holder that ran: 10 s"),
+        (must_panic(11 * s, 10 * s, Some(&none)), true, "no holder known: 10 s"),
+        (must_panic(11 * s, 10 * s, None), true, "no holders taken: 10 s"),
+        (must_panic(11 * s, 10 * s, Some(&stopped)), idle.is_none(), "a holder that did nothing: not yet at 11 s"),
+        (must_panic(61 * s, 10 * s, Some(&stopped)), true, "a holder that did nothing: 60 s"),
+    ];
+    for (got, want, what) in cases {
+        if got != want {
+            return Err(what);
+        }
+    }
+    Ok(if idle.is_some() { cases.len() } else { cases.len() - 2 })
+}
+
+/// Whether a wait of `waited` µs ends in a panic: past `panic_after` when a holder ran (or
+/// none is known), past HOLDER_STOPPED_PANIC_US when none did.
+fn must_panic(waited: u64, panic_after: u64, holders: Option<&Holders>) -> bool {
+    if waited <= panic_after {
+        return false;
+    }
+    match holders.and_then(Holders::ran) {
+        Some(false) => waited > panic_after.max(HOLDER_STOPPED_PANIC_US),
+        _ => true,
+    }
+}
 
 /// Maximum number of locks held at once by one CPU.
 const MAX_HELD: usize = 8;
@@ -252,6 +395,19 @@ pub enum LockError {
     TooMany,
 }
 
+/// The writer of an rwlock in a report: "CPU 2 at file:line", or "none".
+struct WriterText(u32, &'static str, u32);
+
+impl core::fmt::Display for WriterText {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        if self.0 == 0 {
+            f.write_str("none")
+        } else {
+            write!(f, "CPU {} at {}:{}", self.0 - 1, self.1, self.2)
+        }
+    }
+}
+
 fn site_str(site: usize) -> (&'static str, u32) {
     if site == 0 {
         return ("?", 0);
@@ -329,6 +485,7 @@ impl RawSpin {
             // TCG, differing core TSCs), read only at the first check
             // (every 1024 spins), never under a lock.
             let mut start = 0u64;
+            let mut holders: Option<Holders> = None;
             let mut reported = false;
             let mut n: u32 = 0;
             loop {
@@ -342,17 +499,25 @@ impl RawSpin {
                     if n % 1024 != 0 {
                         continue;
                     }
+                    SPIN_BEATS[cpu::id()].fetch_add(1, Ordering::Relaxed);
                     crate::arch::x86_64::smp::watchdog_poll();
                     if start == 0 {
                         start = clock::stamp().max(1);
+                        holders = Some(Holders::take(self.owner_mask()));
                     }
                     let waited = clock::elapsed_us(start);
                     if waited > report_after && !reported {
                         reported = true;
-                        self.report_deadlock(caller, waited);
+                        self.report_deadlock(caller, waited, holders.as_ref());
                     }
-                    if waited > panic_after {
-                        panic!("spinlock '{}': deadlock (CPU {} waited > {} ms)", self.name, cpu::id(), panic_after / 1000);
+                    if must_panic(waited, panic_after, holders.as_ref()) {
+                        panic!(
+                            "spinlock '{}': deadlock (CPU {} waited {} ms; {})",
+                            self.name,
+                            cpu::id(),
+                            waited / 1000,
+                            ran_text(holders.as_ref().and_then(Holders::ran))
+                        );
                     }
                 }
                 if self.try_take() {
@@ -365,6 +530,14 @@ impl RawSpin {
         self.site.store(caller as *const Location as usize, Ordering::Relaxed);
         self.since.store(crate::time::ticks(), Ordering::Relaxed);
         self.push_held();
+    }
+
+    /// The owner as a CPU mask (0 = none known).
+    fn owner_mask(&self) -> u64 {
+        match self.owner.load(Ordering::Relaxed) {
+            0 => 0,
+            o => 1 << ((o - 1) as usize % MAX_CPUS),
+        }
     }
 
     #[inline]
@@ -405,13 +578,15 @@ impl RawSpin {
     }
 
     #[cold]
-    fn report_deadlock(&self, caller: &Location, waited: u64) {
+    fn report_deadlock(&self, caller: &Location, waited: u64, holders: Option<&Holders>) {
         DEADLOCK_REPORTS.fetch_add(1, Ordering::Relaxed);
         let owner = self.owner.load(Ordering::Relaxed);
         let (hf, hl) = site_str(self.site.load(Ordering::Relaxed));
         let held_for = crate::time::ticks().saturating_sub(self.since.load(Ordering::Relaxed));
+        let ran = holders.and_then(Holders::ran);
+        note_report(holders.map_or(0, |h| h.mask), ran);
         crate::serial_println!(
-            "[LOCK] possible deadlock: CPU {} waits {} ms for '{}' at {}:{}; held by CPU {} for {} ms, taken at {}:{}",
+            "[LOCK] possible deadlock: CPU {} waits {} ms for '{}' at {}:{}; held by CPU {} for {} ms, taken at {}:{}; {}",
             cpu::id(),
             waited / 1000,
             self.name,
@@ -420,7 +595,8 @@ impl RawSpin {
             owner as i64 - 1,
             held_for,
             hf,
-            hl
+            hl,
+            ran_text(ran)
         );
     }
 
@@ -581,7 +757,9 @@ impl<T> Drop for IrqSpinGuard<'_, T> {
 // (preempt counter), you must not sleep or take a KMutex under it (schedule()
 // checks held_count), not in an interrupt.  Writer priority: a waiting
 // writer stops NEW readers (no read recursion!).  No
-// lockdep (it has no level) – heap / frames may be taken under it.
+// lockdep (it has no level) – heap / frames may be taken under it.  Who holds it is kept
+// for the deadlock report: the writer's CPU and site, the readers' CPUs (one bit each – a
+// CPU holds it at most once, preemption is off and there is no read recursion).
 
 const RW_WRITER: u32 = 1 << 31;
 
@@ -590,6 +768,11 @@ pub struct RwSpinLock {
     /// RW_WRITER | number of readers.
     state: AtomicU32,
     writers_waiting: AtomicU32,
+    /// The writer: CPU + 1 (0 = none) and its site (`&'static Location`).
+    writer: AtomicU32,
+    writer_site: AtomicUsize,
+    /// The readers' CPUs (bit = CPU).
+    readers: AtomicU64,
     registered: AtomicBool,
     // Statistics (`cpus`): acquisitions, acquisitions with waiting, µs of waiting (TSC,
     // same CPU – we wait without preemption), µs of holding (TSC).
@@ -654,6 +837,9 @@ impl RwSpinLock {
             name,
             state: AtomicU32::new(0),
             writers_waiting: AtomicU32::new(0),
+            writer: AtomicU32::new(0),
+            writer_site: AtomicUsize::new(0),
+            readers: AtomicU64::new(0),
             registered: AtomicBool::new(false),
             reads: AtomicU64::new(0),
             writes: AtomicU64::new(0),
@@ -676,10 +862,20 @@ impl RwSpinLock {
         }
     }
 
+    /// The holders as a CPU mask: the writer and the readers.
+    fn holder_mask(&self) -> u64 {
+        let w = match self.writer.load(Ordering::Relaxed) {
+            0 => 0,
+            o => 1u64 << ((o - 1) as usize % MAX_CPUS),
+        };
+        w | self.readers.load(Ordering::Relaxed)
+    }
+
     /// Spinning with deadlock detection (HPET every 1024 spins, like RawSpin).
-    fn spin_wait(&self, mut ready: impl FnMut() -> bool) -> u64 {
+    fn spin_wait(&self, report_after: u64, panic_after: u64, mut ready: impl FnMut() -> bool) -> u64 {
         let (tsc0, cpu0) = clock::tsc_cpu();
         let mut start = 0u64;
+        let mut holders: Option<Holders> = None;
         let mut reported = false;
         let mut n: u32 = 0;
         while !ready() {
@@ -692,25 +888,39 @@ impl RwSpinLock {
             if n % 1024 != 0 {
                 continue;
             }
+            SPIN_BEATS[cpu::id()].fetch_add(1, Ordering::Relaxed);
             crate::arch::x86_64::smp::watchdog_poll();
             if start == 0 {
                 start = clock::stamp().max(1);
+                holders = Some(Holders::take(self.holder_mask()));
             }
             let waited = clock::elapsed_us(start);
-            if waited > DEADLOCK_REPORT_US && !reported {
+            if waited > report_after && !reported {
                 reported = true;
                 DEADLOCK_REPORTS.fetch_add(1, Ordering::Relaxed);
+                let ran = holders.as_ref().and_then(Holders::ran);
+                note_report(holders.as_ref().map_or(0, |h| h.mask), ran);
+                let w = self.writer.load(Ordering::Relaxed);
+                let (wf, wl) = site_str(self.writer_site.load(Ordering::Relaxed));
                 crate::serial_println!(
-                    "[LOCK] possible deadlock: CPU {} waits {} ms for rwlock '{}' (state {:#x}, writers waiting {})",
+                    "[LOCK] possible deadlock: CPU {} waits {} ms for rwlock '{}' (writer {}; readers on CPU {}; writers waiting {}); {}",
                     cpu::id(),
                     waited / 1000,
                     self.name,
-                    self.state.load(Ordering::Relaxed),
-                    self.writers_waiting.load(Ordering::Relaxed)
+                    WriterText(w, wf, wl),
+                    CpuList(self.readers.load(Ordering::Relaxed)),
+                    self.writers_waiting.load(Ordering::Relaxed),
+                    ran_text(ran)
                 );
             }
-            if waited > DEADLOCK_PANIC_US {
-                panic!("rwlock '{}': deadlock (CPU {} waited > {} ms)", self.name, cpu::id(), DEADLOCK_PANIC_US / 1000);
+            if must_panic(waited, panic_after, holders.as_ref()) {
+                panic!(
+                    "rwlock '{}': deadlock (CPU {} waited {} ms; {})",
+                    self.name,
+                    cpu::id(),
+                    waited / 1000,
+                    ran_text(holders.as_ref().and_then(Holders::ran))
+                );
             }
         }
         clock::tsc_wait_us(tsc0, cpu0)
@@ -743,28 +953,47 @@ impl RwSpinLock {
     }
 
     pub fn read(&self) -> RwSpinReadGuard<'_> {
+        self.read_with(DEADLOCK_REPORT_US, DEADLOCK_PANIC_US)
+    }
+
+    fn read_with(&self, report_after: u64, panic_after: u64) -> RwSpinReadGuard<'_> {
         self.enter();
         if !self.try_read() {
             CONTENDED.add(1);
-            let us = self.spin_wait(|| self.try_read());
+            let us = self.spin_wait(report_after, panic_after, || self.try_read());
             self.read_waited.fetch_add(1, Ordering::Relaxed);
             self.wait_us.fetch_add(us, Ordering::Relaxed);
         }
+        self.readers.fetch_or(1 << cpu::id(), Ordering::Relaxed);
         self.reads.fetch_add(1, Ordering::Relaxed);
         RwSpinReadGuard { lock: self, t0: crate::sched::bkl::rdtsc() }
     }
 
+    #[track_caller]
     pub fn write(&self) -> RwSpinWriteGuard<'_> {
+        self.write_with(Location::caller(), DEADLOCK_REPORT_US, DEADLOCK_PANIC_US)
+    }
+
+    /// Tests: like `write`, but the deadlock report comes after `report_after` µs (no panic).
+    #[allow(dead_code)]
+    #[track_caller]
+    pub fn write_reporting_after(&self, report_after: u64) -> RwSpinWriteGuard<'_> {
+        self.write_with(Location::caller(), report_after, u64::MAX)
+    }
+
+    fn write_with(&self, caller: &'static Location<'static>, report_after: u64, panic_after: u64) -> RwSpinWriteGuard<'_> {
         self.enter();
         if !self.try_write() {
             CONTENDED.add(1);
             // Priority: new readers wait until we get in.
             self.writers_waiting.fetch_add(1, Ordering::Relaxed);
-            let us = self.spin_wait(|| self.try_write());
+            let us = self.spin_wait(report_after, panic_after, || self.try_write());
             self.writers_waiting.fetch_sub(1, Ordering::Relaxed);
             self.write_waited.fetch_add(1, Ordering::Relaxed);
             self.wait_us.fetch_add(us, Ordering::Relaxed);
         }
+        self.writer.store(cpu::id() as u32 + 1, Ordering::Relaxed);
+        self.writer_site.store(caller as *const Location as usize, Ordering::Relaxed);
         self.writes.fetch_add(1, Ordering::Relaxed);
         RwSpinWriteGuard { lock: self, t0: crate::sched::bkl::rdtsc() }
     }
@@ -779,6 +1008,7 @@ impl RwSpinLock {
 
 impl Drop for RwSpinReadGuard<'_> {
     fn drop(&mut self) {
+        self.lock.readers.fetch_and(!(1 << cpu::id()), Ordering::Relaxed);
         self.lock.state.fetch_sub(1, Ordering::Release);
         self.lock.leave(self.t0);
     }
@@ -786,6 +1016,8 @@ impl Drop for RwSpinReadGuard<'_> {
 
 impl Drop for RwSpinWriteGuard<'_> {
     fn drop(&mut self) {
+        self.lock.writer.store(0, Ordering::Relaxed);
+        self.lock.writer_site.store(0, Ordering::Relaxed);
         self.lock.state.fetch_and(!RW_WRITER, Ordering::Release);
         self.lock.leave(self.t0);
     }

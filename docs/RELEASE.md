@@ -320,6 +320,40 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.90.1 — 2026-12-08
+
+**Status: the lock detector says who holds a lock and whether that CPU runs; fail logs are kept. Stable on QEMU (TCG
+and KVM).**
+
+### What is new (details: `CHANGELOG.md`)
+
+- ramfs `seal()`: the file's mutex no longer under the tree's spinlock.
+- `RwSpinLock`: the writer (CPU, place) and the readers' CPUs in the report; every spinlock / rwlock report says
+  whether the holder's CPU ran; a holder that did nothing – panic after 60 s instead of 10 s.
+- LOCK TEST 7/7; NAMES HOST TEST 5/5 (names `[a-z0-9_]+`); 397 tests.
+- Fail logs: `logs/fail-DATE-TIME*.log`, `logs/gui-mutant-NAME-FAIL-*`, `logs/audio-mutant-NAME-FAIL-*`.
+
+### Tests
+
+- First run (TCG, KVM): 49/50 – LOCK TEST 7 itself: "rw holder (writer with interrupts off) did not take the lock".
+  The holder sat on CPU 0 with interrupts off; the PIT interrupt goes to CPU 0 only, so the test's own `sleep_ms` stood
+  still for those 400 ms and woke after the holder had let go. The test now waits on the HPET without sleeping. The
+  new fail logs worked (`logs/fail-DATE-TIME*.log`, 11 files per run).
+- The same run: `ACCEL=kvm tests/audio-mutants.sh` **8/8**, control PASS; full `ACCEL=kvm tests/gui-mutants.sh`
+  **9/9** with the computer in normal use – no hang (`nograb` caught).
+- After the fix – `tests/test.sh` (TCG, 4 CPUs): **PASS**, 579 s, 50/50 suites, ABI host 5/5, IVRS host 9/9, pkg host
+  6/6, **names host 5/5**, audio WAV 1/1 (1000.00 Hz), audio without MSI 1/1, **397 tests**, soak leaks 0, errors 0.
+- `ACCEL=kvm tests/test.sh`: **PASS**, 464 s, the same counts, soak leaks 0, errors 0.
+- Before delivery: the kernel type-checked on the build host with and without `--cfg selftest` (no new warnings);
+  `names_host` and the fail-log copy run on a made-up tree; `abigen.program_paths` refuses `Bad.rs`.
+
+### Observation (the hang)
+
+- Two hangs on the 7th mutant of a full `gui-mutants.sh` (v0.86.0, v0.87.2), logs lost. Most likely the host did not
+  run QEMU's CPU (both CPUs idle, USB 25× slower, `rwlock 'ramfs tree'` after 10 s); a real lock cycle is not ruled
+  out. If it comes back, the log stays and the report says "the holder ran" (a DeSo bug – with the place in hand) or
+  "the holder did nothing … (host?)".
+
 ## v0.90.0 — 2026-12-08
 
 **Status: `user/` in four folders (bin, drivers, services, tests); nothing changes in the system. Stable on QEMU (TCG

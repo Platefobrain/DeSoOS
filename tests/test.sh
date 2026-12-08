@@ -24,13 +24,34 @@
 # Exit codes: 0 = PASS, 1 = FAIL, 2 = timeout (hang),
 #             3 = QEMU exited otherwise (e.g. triple fault / reboot), or a host test
 #                 server could not get its ports.
-# The logs stay in logs/test.log and logs/test-restart.log.
+# The logs stay in logs/test.log and logs/test-restart.log.  A run that does not pass also keeps
+# a copy, which the next run does not overwrite: logs/fail-DATE-TIME.log (logs/test.log) and
+# logs/fail-DATE-TIME-PHASE.log for the other logs this run wrote (DESO_KEEP_FAIL_LOGS=0: no copy).
 set -uo pipefail
 
 # Tests live in tests/, the rest of the project one directory up.
 T="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(dirname "$T")"
 cd "$ROOT"
+
+# keep_fail_logs – at exit with a code other than 0: copy the logs this run wrote.
+mkdir -p logs
+FAIL_STAMP="$(date +%Y%m%d-%H%M%S)"
+FAIL_MARK="$(mktemp "$ROOT/logs/.run-XXXXXX")"
+keep_fail_logs() {
+  local code=$? f name kept=""
+  if [ "$code" != 0 ] && [ "${DESO_KEEP_FAIL_LOGS:-1}" != 0 ]; then
+    for f in logs/test.log logs/test-*.log; do
+      [ -f "$f" ] && [ "$f" -nt "$FAIL_MARK" ] || continue
+      name="${f#logs/test}"
+      name="${name%.log}"
+      cp "$f" "logs/fail-$FAIL_STAMP$name.log" && kept="$kept logs/fail-$FAIL_STAMP$name.log"
+    done
+    [ -n "$kept" ] && echo "The logs of this run are kept:$kept"
+  fi
+  rm -f "$FAIL_MARK"
+}
+trap keep_fail_logs EXIT
 
 BUILD=1
 VERBOSE=0
@@ -124,8 +145,8 @@ PKG_HOST=$(grep -ac "^\[PKG HOST TEST\] [0-9]/6 .* PASS" "$LOG_PKG" || true)
 
 # The programs' names on the host (tools/check-names.sh – the rule build.sh builds by: every
 # user/{bin,drivers,services,tests}/<name>.rs becomes /bin/<name>, so a name may be in one folder only):
-# a good tree passes, a name in two folders and a file that is not a program are refused, and the
-# real user/ names exactly what build.sh built (logs/test-names.log).
+# a good tree passes; a name in two folders, a file that is not a program and a name with a space or
+# a capital letter are refused; the real user/ names exactly what build.sh built (logs/test-names.log).
 LOG_NAMES="$ROOT/logs/test-names.log"
 names_host() {
   local t ok=0 names built
@@ -133,40 +154,52 @@ names_host() {
   mkdir -p "$t/bin" "$t/drivers" "$t/services" "$t/tests"
   touch "$t/bin/sh.rs" "$t/drivers/netd.rs" "$t/services/init.rs" "$t/tests/svctest.rs"
   if bash tools/check-names.sh "$t" > /dev/null; then
-    echo "[NAMES HOST TEST] 1/4 a good tree accepted - PASS"; ok=$((ok + 1))
+    echo "[NAMES HOST TEST] 1/5 a good tree accepted - PASS"; ok=$((ok + 1))
   else
-    echo "[NAMES HOST TEST] 1/4 a good tree refused - FAIL"
+    echo "[NAMES HOST TEST] 1/5 a good tree refused - FAIL"
   fi
   touch "$t/tests/sh.rs"
   if ! bash tools/check-names.sh "$t" > /dev/null; then
-    echo "[NAMES HOST TEST] 2/4 sh in bin/ and tests/ refused - PASS"; ok=$((ok + 1))
+    echo "[NAMES HOST TEST] 2/5 sh in bin/ and tests/ refused - PASS"; ok=$((ok + 1))
   else
-    echo "[NAMES HOST TEST] 2/4 sh in bin/ and tests/ accepted - FAIL"
+    echo "[NAMES HOST TEST] 2/5 sh in bin/ and tests/ accepted - FAIL"
   fi
   rm -f "$t/tests/sh.rs"
   touch "$t/drivers/notes.txt"
   if ! bash tools/check-names.sh "$t" > /dev/null; then
-    echo "[NAMES HOST TEST] 3/4 a file that is not a program refused - PASS"; ok=$((ok + 1))
+    echo "[NAMES HOST TEST] 3/5 a file that is not a program refused - PASS"; ok=$((ok + 1))
   else
-    echo "[NAMES HOST TEST] 3/4 a file that is not a program accepted - FAIL"
+    echo "[NAMES HOST TEST] 3/5 a file that is not a program accepted - FAIL"
+  fi
+  rm -f "$t/drivers/notes.txt"
+  touch "$t/bin/my prog.rs"
+  local space=1 capital=1
+  bash tools/check-names.sh "$t" > /dev/null 2>&1 && space=0
+  rm -f "$t/bin/my prog.rs"
+  touch "$t/bin/Shell.rs"
+  bash tools/check-names.sh "$t" > /dev/null 2>&1 && capital=0
+  if [ "$space" = 1 ] && [ "$capital" = 1 ]; then
+    echo "[NAMES HOST TEST] 4/5 a name with a space and one with a capital letter refused - PASS"; ok=$((ok + 1))
+  else
+    echo "[NAMES HOST TEST] 4/5 a name with a space or a capital letter accepted - FAIL"
   fi
   rm -rf "$t"
   names=$(bash tools/check-names.sh user | cut -d' ' -f1)
   built=$(LC_ALL=C ls build/user | grep -v '\.' || true)
   if [ -n "$names" ] && [ "$names" = "$built" ]; then
-    echo "[NAMES HOST TEST] 4/4 user/ names exactly the $(printf '%s\n' "$names" | wc -l) programs build.sh built - PASS"; ok=$((ok + 1))
+    echo "[NAMES HOST TEST] 5/5 user/ names exactly the $(printf '%s\n' "$names" | wc -l) programs build.sh built - PASS"; ok=$((ok + 1))
   else
-    echo "[NAMES HOST TEST] 4/4 user/ and build/user differ - FAIL"
+    echo "[NAMES HOST TEST] 5/5 user/ and build/user differ - FAIL"
     diff <(printf '%s\n' "$names") <(printf '%s\n' "$built") | head -n 20
   fi
-  [ "$ok" = 4 ]
+  [ "$ok" = 5 ]
 }
 if ! names_host > "$LOG_NAMES" 2>&1; then
   grep -a -E "FAIL|^[<>]|check-names" "$LOG_NAMES" | head -n 30
   echo "FAIL - program names host test (logs/test-names.log)"
   exit 1
 fi
-NAMES_HOST=$(grep -ac "^\[NAMES HOST TEST\] [0-9]/4 .* PASS" "$LOG_NAMES" || true)
+NAMES_HOST=$(grep -ac "^\[NAMES HOST TEST\] [0-9]/5 .* PASS" "$LOG_NAMES" || true)
 
 OVMF_CODE="/usr/share/OVMF/OVMF_CODE_4M.fd"
 [ -f "$OVMF_CODE" ] || OVMF_CODE="/usr/share/OVMF/OVMF_CODE.fd"
@@ -608,7 +641,7 @@ fi
 case "$CODE" in
   33)
     if [ -n "$SUMMARY2" ]; then
-      echo "PASS - ${SUMMARY}; ABI host: ${ABI_HOST}/5; IVRS host: ${IOMMU_HOST}/9; pkg host: ${PKG_HOST}/6; names host: ${NAMES_HOST}/4; audio WAV: $(grep -ac "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV")/1; audio without MSI: $(grep -ac "^\[AUDIO TEST\] 2/2 .* PASS" "$LOG6")/1; restart: ${SUMMARY2}; USB restart: ${SUMMARY4}; one stick: ${ONE_PASS}/2 starts PASSED${SOAK_OK}"
+      echo "PASS - ${SUMMARY}; ABI host: ${ABI_HOST}/5; IVRS host: ${IOMMU_HOST}/9; pkg host: ${PKG_HOST}/6; names host: ${NAMES_HOST}/5; audio WAV: $(grep -ac "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV")/1; audio without MSI: $(grep -ac "^\[AUDIO TEST\] 2/2 .* PASS" "$LOG6")/1; restart: ${SUMMARY2}; USB restart: ${SUMMARY4}; one stick: ${ONE_PASS}/2 starts PASSED${SOAK_OK}"
     else
       echo "PASS - ${SUMMARY}"
     fi

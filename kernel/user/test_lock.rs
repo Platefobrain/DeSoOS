@@ -5,7 +5,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use super::*;
 use crate::arch::x86_64::{cpu, interrupts, smp};
 use crate::sched::bkl;
-use crate::sched::spin::{self, level, IrqSpinLock, LockError, SpinLock};
+use crate::sched::spin::{self, level, IrqSpinLock, LockError, RwSpinLock, SpinLock};
 use crate::time::ticks;
 
 macro_rules! check {
@@ -30,6 +30,11 @@ static HOLD_CPU: AtomicU64 = AtomicU64::new(u64::MAX);
 
 const ROUNDS: u64 = 20_000;
 
+static RW: RwSpinLock = RwSpinLock::new("test-rw");
+/// rw_holder's way of holding RW: 1 writing, 2 reading, 3 writing with interrupts off and
+/// no spinning (its CPU does no work the lock code can see).
+static RW_MODE: AtomicU64 = AtomicU64::new(0);
+
 fn wait_for(ms: u64, cond: impl Fn() -> bool) -> bool {
     let end = ticks() + ms;
     while !cond() {
@@ -39,6 +44,21 @@ fn wait_for(ms: u64, cond: impl Fn() -> bool) -> bool {
         crate::time::sleep_ms(1);
     }
     true
+}
+
+/// Like wait_for, but spinning on the HPET without the BKL: the holder of test 7 may sit on
+/// CPU 0 with interrupts off, and then the PIT ticks (and sleep_ms) stand still until it is done.
+fn spin_until(us: u64, cond: impl Fn() -> bool) -> bool {
+    bkl::unlocked(|| {
+        let start = crate::arch::x86_64::clock::stamp();
+        while !cond() {
+            if crate::arch::x86_64::clock::elapsed_us(start) > us {
+                return false;
+            }
+            core::hint::spin_loop();
+        }
+        true
+    })
 }
 
 /// Task: ROUNDS non-atomic increments under a spinlock, without the BKL.
@@ -66,6 +86,33 @@ fn holder(_: usize) {
             core::hint::spin_loop();
         }
         HOLDING.store(false, Ordering::SeqCst);
+    });
+    DONE.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Task: holds RW for 400 ms (without the BKL) the way RW_MODE says.
+fn rw_holder(_: usize) {
+    bkl::unlocked(|| {
+        let mode = RW_MODE.load(Ordering::SeqCst);
+        let (w, r) = if mode == 2 { (None, Some(RW.read())) } else { (Some(RW.write()), None) };
+        HOLD_CPU.store(cpu::id() as u64, Ordering::SeqCst);
+        HOLDING.store(true, Ordering::SeqCst);
+        let start = crate::arch::x86_64::clock::stamp();
+        if mode == 3 {
+            interrupts::disable();
+        }
+        while crate::arch::x86_64::clock::elapsed_us(start) < 400_000 {
+            if mode == 3 {
+                crate::arch::x86_64::tlb::poll_from_wait();
+            }
+            core::hint::spin_loop();
+        }
+        if mode == 3 {
+            interrupts::enable();
+        }
+        HOLDING.store(false, Ordering::SeqCst);
+        drop(w);
+        drop(r);
     });
     DONE.fetch_add(1, Ordering::SeqCst);
 }
@@ -99,7 +146,7 @@ pub fn self_test() {
     let still_off = !interrupts::are_enabled();
     interrupts::enable();
     check!(still_off, "IrqSpinLock turned interrupts on (they were off)");
-    serial_println!("[LOCK TEST] 1/6 SpinLock/IrqSpinLock: guard, preemption off, IF restored PASS");
+    serial_println!("[LOCK TEST] 1/7 SpinLock/IrqSpinLock: guard, preemption off, IF restored PASS");
 
     // 2. Detecting rule violations (no panic – RawSpin::check).
     {
@@ -131,7 +178,7 @@ pub fn self_test() {
         check!(rec == Err(LockError::Recursive), "interrupt handler: recursion not detected");
         check!(OUTER.raw().check().is_err(), "task context: order violation must still be detected");
     }
-    serial_println!("[LOCK TEST] 2/6 lock order and recursion detected (lockdep-lite; in an interrupt only against interrupt locks) PASS");
+    serial_println!("[LOCK TEST] 2/7 lock order and recursion detected (lockdep-lite; in an interrupt only against interrupt locks) PASS");
 
     // 3. Mutual exclusion across multiple CPUs, without the BKL.
     let n = smp::online_count();
@@ -150,7 +197,7 @@ pub fn self_test() {
     check!(total == k as u64 * ROUNDS, "lost updates: {} != {}", total, k as u64 * ROUNDS);
     check!(n == 1 || seen >= 2, "spinlock tasks ran on only {} CPU", seen);
     serial_println!(
-        "[LOCK TEST] 3/6 {} tasks x {} increments without BKL = {} (CPUs {}, {} contended) PASS",
+        "[LOCK TEST] 3/7 {} tasks x {} increments without BKL = {} (CPUs {}, {} contended) PASS",
         k,
         ROUNDS,
         total,
@@ -171,9 +218,9 @@ pub fn self_test() {
         let (_, _, dl1) = spin::stats();
         check!(dl1 == dl0 + 1, "deadlock report count {} -> {}", dl0, dl1);
         check!(wait_for(2_000, || DONE.load(Ordering::SeqCst) == 1), "holder did not finish");
-        serial_println!("[LOCK TEST] 4/6 deadlock detector: holder CPU {} and site reported PASS", HOLD_CPU.load(Ordering::SeqCst));
+        serial_println!("[LOCK TEST] 4/7 deadlock detector: holder CPU {} and site reported PASS", HOLD_CPU.load(Ordering::SeqCst));
     } else {
-        serial_println!("[LOCK TEST] 4/6 deadlock detector skipped (1 CPU) PASS");
+        serial_println!("[LOCK TEST] 4/7 deadlock detector skipped (1 CPU) PASS");
     }
 
     // 5. BKL: a context without the BKL stays without it after an interrupt; stats work.
@@ -193,7 +240,7 @@ pub fn self_test() {
     check!(ok, "BKL still held after an interrupt in a BKL-free section");
     check!(bkl::held(), "BKL not taken back after bkl::unlocked");
     check!(a1 > a0, "BKL statistics not counting");
-    serial_println!("[LOCK TEST] 5/6 BKL-free section stays BKL-free across interrupts, {} BKL takes counted PASS", a1 - a0);
+    serial_println!("[LOCK TEST] 5/7 BKL-free section stays BKL-free across interrupts, {} BKL takes counted PASS", a1 - a0);
 
     // 6. Hang watchdog: the PIT clock stops (IRQ0 masked for more than
     //    10 s) – some CPU must report it (NMI collects the RIPs).  This CPU
@@ -215,11 +262,42 @@ pub fn self_test() {
         let hpet = crate::arch::x86_64::clock::hpet();
         check!(!hpet || probes1 > probes0, "no gap probe NMI during a 10 s PIT gap");
         serial_println!(
-            "[LOCK TEST] 6/6 lockup watchdog: stopped PIT clock reported with NMI RIPs; gap probe caught CPU 0 at {:#x} PASS",
+            "[LOCK TEST] 6/7 lockup watchdog: stopped PIT clock reported with NMI RIPs; gap probe caught CPU 0 at {:#x} PASS",
             rip
         );
     } else {
-        serial_println!("[LOCK TEST] 6/6 lockup watchdog skipped (1 CPU) PASS");
+        serial_println!("[LOCK TEST] 6/7 lockup watchdog skipped (1 CPU) PASS");
+    }
+
+    // 7. Who holds a lock, and whether the holder's CPU works: the rule (a holder that did
+    //    nothing at all waits 60 s for the panic, one that ran 10 s), then reports for an
+    //    rwlock held by a writer, a reader and a writer whose CPU does nothing visible.
+    let rule = spin::panic_rule_check();
+    check!(rule.is_ok(), "panic rule: {:?}", rule);
+    if n > 1 {
+        for (mode, what, want_ran) in [(1u64, "writer", true), (2, "reader", true), (3, "writer with interrupts off", false)] {
+            RW_MODE.store(mode, Ordering::SeqCst);
+            HOLDING.store(false, Ordering::SeqCst);
+            DONE.store(0, Ordering::SeqCst);
+            check!(crate::sched::spawn("t-rwhold", rw_holder, 0).is_ok(), "spawn rw holder");
+            check!(spin_until(2_000_000, || HOLDING.load(Ordering::SeqCst)), "rw holder ({}) did not take the lock", what);
+            let (_, _, dl0) = spin::stats();
+            // Report after 150 ms; the holder lets go after 400 ms -> we get in.
+            bkl::unlocked(|| drop(RW.write_reporting_after(150_000)));
+            let (_, _, dl1) = spin::stats();
+            let (cpu, ran) = spin::last_holder_report();
+            check!(dl1 == dl0 + 1, "{}: deadlock report count {} -> {}", what, dl0, dl1);
+            check!(cpu as u64 == HOLD_CPU.load(Ordering::SeqCst), "{}: report names CPU {}, the holder is CPU {}", what, cpu, HOLD_CPU.load(Ordering::SeqCst));
+            check!(ran == Some(want_ran), "{}: report says ran {:?}, want {}", what, ran, want_ran);
+            check!(wait_for(2_000, || DONE.load(Ordering::SeqCst) == 1), "rw holder ({}) did not finish", what);
+            check!(RW.state() == (false, 0), "{}: RW not free afterwards: {:?}", what, RW.state());
+        }
+        serial_println!(
+            "[LOCK TEST] 7/7 lock holders: rule {} cases; rwlock writer, reader (CPU named, ran) and a writer with interrupts off (did nothing) reported PASS",
+            rule.unwrap_or(0)
+        );
+    } else {
+        serial_println!("[LOCK TEST] 7/7 lock holders: rule {} cases; reports skipped (1 CPU) PASS", rule.unwrap_or(0));
     }
 
     crate::selftest::pass();
