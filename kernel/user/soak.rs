@@ -1,4 +1,4 @@
-// Starting the soak test (/bin/soak, see user/bin/soak.rs): `init test /bin/soak
+// Starting the soak test (/bin/soak, see user/tests/soak.rs): `init test /bin/soak
 // <seconds>:<seed>[:ram]` with the handles the real init gets (services, SYSCTL, input,
 // USB disks), so everything goes through the real paths.  Its lines go straight to the
 // console (serial + screen; not captured – an 8-hour log would not fit in memory).

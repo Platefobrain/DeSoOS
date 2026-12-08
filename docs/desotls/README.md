@@ -30,7 +30,7 @@ Where things are:
 | `user/etc/certs/` | the CA store `roots` and `gen-roots.py`, which makes it from Mozilla's `certdata.txt` |
 | `kernel/drivers/rtc.rs` | the wall clock and its verdict |
 | `user/bin/netget.rs` | `netget https://` |
-| `user/bin/certcheck.rs`, `certtest.rs`, `tlstest.rs` | the tools and test programs |
+| `user/bin/certcheck.rs`, `user/tests/certtest.rs`, `user/tests/tlstest.rs` | the tools and test programs |
 | `tests/tls-stub.py`, `tests/tls/` | the HTTPS servers of TLS TEST (OpenSSL through Python `ssl`) and their test certificates |
 | `HANDSHAKE.md` | the handshake, the key schedule, records, KeyUpdate, the end of a connection, netget https://, the tests |
 | `CERTIFICATES.md` | the profile, the order of the checks, path building, every refusal, the store format, the clock, the tests |

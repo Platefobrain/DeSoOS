@@ -39,7 +39,28 @@ SYSCALL_OPTIONAL = ("order",)
 # or "<SUITE> TEST: <program>" (a kernel suite that runs the program, which uses the call).
 TEST_REF = re.compile(r"abiprobe:\S.*|[A-Z][A-Z0-9]*(?: [A-Z0-9]+)* TEST(?:: [a-z0-9_]+)?")
 ORDER_REF = re.compile(r"abiprobe|[A-Z][A-Z0-9]*(?: [A-Z0-9]+)* TEST: [a-z0-9_]+|none: \S.*")
-ABIPROBE = "user/bin/abiprobe.rs"
+ABIPROBE = "user/tests/abiprobe.rs"
+# Where programs live (tools/check-names.sh has the same rule): user/<folder>/<name>.rs, every one
+# becomes /bin/<name>, so a name may be in one folder only.
+USER_DIRS = ("user/bin", "user/drivers", "user/services", "user/tests")
+
+
+def program_paths(root):
+    """name -> "user/<folder>/<name>.rs" for every program; a name in two folders is an error, never
+    a choice of the first one found."""
+    found = {}
+    for d in USER_DIRS:
+        p = os.path.join(root, d)
+        if not os.path.isdir(p):
+            continue
+        for f in sorted(os.listdir(p)):
+            if not f.endswith(".rs"):
+                continue
+            n = f[:-3]
+            if n in found:
+                raise Fail("program %s is in both %s and %s/%s - there is only one /bin/%s" % (n, found[n], d, f, n))
+            found[n] = "%s/%s" % (d, f)
+    return found
 CONST_KEYS = ("group", "name", "type", "value", "kernel", "lib", "meaning", "since", "status")
 REGS = ("rdi", "rsi", "rdx", "r10", "r8", "r9")
 
@@ -869,6 +890,7 @@ def check_tests(root, m):
         return open(p, encoding="utf-8").read() if os.path.exists(p) else None
 
     probe = read(ABIPROBE) or ""
+    programs = program_paths(root)
     suites = {}
     for d, _, files in os.walk(os.path.join(root, "kernel")):
         for f in files:
@@ -886,9 +908,9 @@ def check_tests(root, m):
             return
         if not prog:
             return
-        src = read("user/bin/%s.rs" % prog)
+        src = read(programs[prog]) if prog in programs else None
         if src is None:
-            msgs.append("%s: %r - no user/bin/%s.rs" % (w, ref, prog))
+            msgs.append("%s: %r - no program %s in user/{bin,drivers,services,tests}" % (w, ref, prog))
             return
         if not any(re.search(r'"(?:/bin/)?%s[" ]' % re.escape(prog), t) for t in suites[name]):
             msgs.append("%s: %r - the [%s] suite does not run %s" % (w, ref, name, prog))
@@ -981,7 +1003,7 @@ def run_checks(root, out):
 
 def copy_tree(root):
     tmp = tempfile.mkdtemp(prefix="deso-abi-")
-    for rel in ("abi", "docs/abi", "tools", LIBDIR, COMPAT, "kernel", "user/bin"):
+    for rel in ("abi", "docs/abi", "tools", LIBDIR, COMPAT, "kernel") + USER_DIRS:
         src = os.path.join(root, rel)
         if os.path.isdir(src):
             shutil.copytree(src, os.path.join(tmp, rel))

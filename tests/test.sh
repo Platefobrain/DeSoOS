@@ -122,6 +122,52 @@ if ! { python3 tools/desopkg.py --test && bash tests/pkg/pkgfmt-host.sh; } > "$L
 fi
 PKG_HOST=$(grep -ac "^\[PKG HOST TEST\] [0-9]/6 .* PASS" "$LOG_PKG" || true)
 
+# The programs' names on the host (tools/check-names.sh – the rule build.sh builds by: every
+# user/{bin,drivers,services,tests}/<name>.rs becomes /bin/<name>, so a name may be in one folder only):
+# a good tree passes, a name in two folders and a file that is not a program are refused, and the
+# real user/ names exactly what build.sh built (logs/test-names.log).
+LOG_NAMES="$ROOT/logs/test-names.log"
+names_host() {
+  local t ok=0 names built
+  t=$(mktemp -d)
+  mkdir -p "$t/bin" "$t/drivers" "$t/services" "$t/tests"
+  touch "$t/bin/sh.rs" "$t/drivers/netd.rs" "$t/services/init.rs" "$t/tests/svctest.rs"
+  if bash tools/check-names.sh "$t" > /dev/null; then
+    echo "[NAMES HOST TEST] 1/4 a good tree accepted - PASS"; ok=$((ok + 1))
+  else
+    echo "[NAMES HOST TEST] 1/4 a good tree refused - FAIL"
+  fi
+  touch "$t/tests/sh.rs"
+  if ! bash tools/check-names.sh "$t" > /dev/null; then
+    echo "[NAMES HOST TEST] 2/4 sh in bin/ and tests/ refused - PASS"; ok=$((ok + 1))
+  else
+    echo "[NAMES HOST TEST] 2/4 sh in bin/ and tests/ accepted - FAIL"
+  fi
+  rm -f "$t/tests/sh.rs"
+  touch "$t/drivers/notes.txt"
+  if ! bash tools/check-names.sh "$t" > /dev/null; then
+    echo "[NAMES HOST TEST] 3/4 a file that is not a program refused - PASS"; ok=$((ok + 1))
+  else
+    echo "[NAMES HOST TEST] 3/4 a file that is not a program accepted - FAIL"
+  fi
+  rm -rf "$t"
+  names=$(bash tools/check-names.sh user | cut -d' ' -f1)
+  built=$(LC_ALL=C ls build/user | grep -v '\.' || true)
+  if [ -n "$names" ] && [ "$names" = "$built" ]; then
+    echo "[NAMES HOST TEST] 4/4 user/ names exactly the $(printf '%s\n' "$names" | wc -l) programs build.sh built - PASS"; ok=$((ok + 1))
+  else
+    echo "[NAMES HOST TEST] 4/4 user/ and build/user differ - FAIL"
+    diff <(printf '%s\n' "$names") <(printf '%s\n' "$built") | head -n 20
+  fi
+  [ "$ok" = 4 ]
+}
+if ! names_host > "$LOG_NAMES" 2>&1; then
+  grep -a -E "FAIL|^[<>]|check-names" "$LOG_NAMES" | head -n 30
+  echo "FAIL - program names host test (logs/test-names.log)"
+  exit 1
+fi
+NAMES_HOST=$(grep -ac "^\[NAMES HOST TEST\] [0-9]/4 .* PASS" "$LOG_NAMES" || true)
+
 OVMF_CODE="/usr/share/OVMF/OVMF_CODE_4M.fd"
 [ -f "$OVMF_CODE" ] || OVMF_CODE="/usr/share/OVMF/OVMF_CODE.fd"
 [ -f "$OVMF_CODE" ] || { echo "OVMF not found (sudo apt install ovmf)"; exit 3; }
@@ -448,7 +494,7 @@ if [ "$CODE" = 33 ] && [ "$CODE2" = 33 ] && [ "$CODE4" = 33 ] && [ "$CODE5" = 33
 fi
 TIME=$(( $(date +%s) - START ))
 
-PASSED=$(( ABI_HOST + PKG_HOST + $(grep -c "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV" || true) + $(grep -c " PASS" "$LOG" || true) + $(grep -c " PASS" "$LOG2" || true) + $(grep -c " PASS" "$LOG4" || true) + $(grep -c " PASS" "$LOG5" || true) + $(grep -c "^\[AUDIO TEST\] .* PASS" "$LOG6" || true) + $(grep -c "^\[SOAK TEST\] .* PASS" "$LOG3" || true) ))
+PASSED=$(( ABI_HOST + PKG_HOST + NAMES_HOST + $(grep -c "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV" || true) + $(grep -c " PASS" "$LOG" || true) + $(grep -c " PASS" "$LOG2" || true) + $(grep -c " PASS" "$LOG4" || true) + $(grep -c " PASS" "$LOG5" || true) + $(grep -c "^\[AUDIO TEST\] .* PASS" "$LOG6" || true) + $(grep -c "^\[SOAK TEST\] .* PASS" "$LOG3" || true) ))
 # The serial log ends lines with CR LF – the CR goes, or text printed after it overwrites the line.
 SUMMARY=$(grep -a "Self-tests:" "$LOG" | tail -n1 | tr -d '\r' | sed 's/^.*Self-tests: //')
 SUMMARY2=$(grep -a "Self-tests:" "$LOG2" | tail -n1 | tr -d '\r' | sed 's/^.*Self-tests: //')
@@ -562,7 +608,7 @@ fi
 case "$CODE" in
   33)
     if [ -n "$SUMMARY2" ]; then
-      echo "PASS - ${SUMMARY}; ABI host: ${ABI_HOST}/5; IVRS host: ${IOMMU_HOST}/9; pkg host: ${PKG_HOST}/6; audio WAV: $(grep -ac "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV")/1; audio without MSI: $(grep -ac "^\[AUDIO TEST\] 2/2 .* PASS" "$LOG6")/1; restart: ${SUMMARY2}; USB restart: ${SUMMARY4}; one stick: ${ONE_PASS}/2 starts PASSED${SOAK_OK}"
+      echo "PASS - ${SUMMARY}; ABI host: ${ABI_HOST}/5; IVRS host: ${IOMMU_HOST}/9; pkg host: ${PKG_HOST}/6; names host: ${NAMES_HOST}/4; audio WAV: $(grep -ac "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV")/1; audio without MSI: $(grep -ac "^\[AUDIO TEST\] 2/2 .* PASS" "$LOG6")/1; restart: ${SUMMARY2}; USB restart: ${SUMMARY4}; one stick: ${ONE_PASS}/2 starts PASSED${SOAK_OK}"
     else
       echo "PASS - ${SUMMARY}"
     fi

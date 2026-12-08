@@ -32,7 +32,7 @@
 //   QEMU's HD Audio controller), then QEMU is powered off.
 // * Soak phase (tests/soak.sh): `opt/deso/phase` = "soak <seconds> <seed> [ram]"; the boot
 //   tests are skipped and `init test /bin/soak <seconds>:<seed>[:ram]` runs instead – all workers
-//   at once for hours, checkpoints for leaks and DeSoFS (user/bin/soak.rs).
+//   at once for hours, checkpoints for leaks and DeSoFS (user/tests/soak.rs).
 // * Loop mode (`LOOP=nobkl:400 tests/test.sh`): the fw_cfg file `opt/deso/loop`
 //   holds "suite:rounds".  The suites up to SMP start run once (the system needs
 //   them), then only the named suite runs, round after round, until a round fails;

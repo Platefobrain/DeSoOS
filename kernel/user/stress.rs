@@ -205,7 +205,7 @@ enum Job {
     Ipc,
 }
 
-/// Exchanges in one ipcload run (user/bin/ipcload.rs, ROUNDS).
+/// Exchanges in one ipcload run (user/tests/ipcload.rs, ROUNDS).
 const IPCLOAD_ROUNDS: u64 = 200;
 
 fn start_job(kind: Job, n: u64) -> Result<TaskId, String> {

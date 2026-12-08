@@ -1,7 +1,7 @@
 # kernel – the DeSo OS kernel
 
 A hybrid kernel: memory, scheduling, syscalls, handles and IPC, plus the drivers the system needs before user space
-runs; other drivers and services (network, USB) are user-space programs in `user/bin/`. Design:
+runs; other drivers and services (network, USB) are user-space programs in `user/drivers/` and `user/services/`. Design:
 `docs/ARCHITECTURE.md`.
 
 Start reading at `kernel.rs` – `kernel_main`, called by the boot loader (`boot/dsb.rs`) with `bootinfo.rs`, brings
@@ -21,5 +21,5 @@ the parts up in order and starts `/bin/init`.
 | `screen.rs`, `guiinput.rs` | the screen for the GUI: the SCREEN handle (init's root, the window service's copy, one owner), `screen_present` (a rectangle of the owner's buffer to the framebuffer, only while the GUI is shown), the `screen-switch` task (Ctrl+Alt+F1 / F2, the console back when the owner ends); the GUI input queue – keys and the mouse while the GUI is shown, merging, the reserve for keys, resync (docs/ARCHITECTURE.md, "Screen") |
 | `random.rs` | the random number generator: entropy pool, sources and their health checks, ChaCha20 with fast key erasure, `getrandom` (see docs/ARCHITECTURE.md, "Random numbers") |
 | `shell.rs` | the kernel shell (emergency shell, and the code behind `sysinfo` / `sysctl`, including `desofs`) |
-| `initrd.rs` | the programs from `user/bin/` built into the kernel image, the service manifests and the trusted CA store (`/etc/certs/roots`, sealed) |
+| `initrd.rs` | the programs from `user/` (`bin/`, `drivers/`, `services/`, `tests/` – all of them `/bin/<name>`) built into the kernel image, the service manifests and the trusted CA store (`/etc/certs/roots`, sealed) |
 | `selftest.rs` | self-test support (`--cfg selftest`, run by `tests/test.sh`) |

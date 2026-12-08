@@ -63,7 +63,10 @@ Before anything is built, `test.sh` runs the ABI host test – `python3 tools/ab
 description `abi/abi.toml`, the generator, the kernel's syscall numbers and argument registers, `libdeso` taking its
 constants only from the generated `abi.rs`, every test and argument-order reference in `abi.toml` pointing at something
 that exists, the frozen SDK `sdk/compat/abi-1.0` equal to its lock, and 30 mutations that must all be caught (`docs/abi/README.md`; `logs/test-abi.log`).
-A failure stops the run there.  In QEMU, ABI TEST is the kernel's half: its rights table and constants against the
+A failure stops the run there.  After the build, NAMES HOST TEST (`logs/test-names.log`) checks the rule programs are
+built by (`tools/check-names.sh`: `user/{bin,drivers,services,tests}/<name>.rs` all become `/bin/<name>`, so a name may
+be in one folder only): a good tree passes, a name in two folders and a file that is not a program are refused, and
+`user/` names exactly the programs in `build/user` – 4 checks, `names host: 4/4` in the summary.  In QEMU, ABI TEST is the kernel's half: its rights table and constants against the
 generated `kernel/user/abi_generated.rs` and its gate on every handle argument of every row, `/bin/abiprobe` on the
 generated constants and the argument order of 32 calls, and the loader's ELF ABI note
 rules (every `/bin` program carries this system's ABI, 1.1; 33 hand-built ELF files; exec of 1.0, 1.1, no note, 1.2).
@@ -124,7 +127,7 @@ echo "net.ipv4.ip_local_reserved_ports = 53530,58080-58660" | sudo tee /etc/sysc
 A program already holding a port keeps it until it is restarted.
 
 `soak.sh` starts QEMU with the fw_cfg phase `soak <seconds> <seed>`: the boot tests are skipped and `/bin/soak`
-(`user/bin/soak.rs`) runs its workers (files and snapshots on DeSoFS, services killed and checked, network, processes
+(`user/tests/soak.rs`) runs its workers (files and snapshots on DeSoFS, services killed and checked, network, processes
 and IPC) with a checkpoint every 30 minutes (leaks, `desofs check`). Log `logs/soak.log`; exit code 0 PASS, 1 FAIL, 2
 HANG (no line for 5 minutes), 3 QEMU ended by itself, 4 too long.
 

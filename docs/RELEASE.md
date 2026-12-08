@@ -320,6 +320,28 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.90.0 — 2026-12-08
+
+**Status: `user/` in four folders (bin, drivers, services, tests); nothing changes in the system. Stable on QEMU (TCG
+and KVM).**
+
+### What is new (details: `CHANGELOG.md`)
+
+- 4 drivers to `user/drivers/`, init + 2 services to `user/services/`, 54 test programs to `user/tests/`, 34 programs
+  stay in `user/bin/`; still `/bin/<name>` each.
+- `tools/check-names.sh` (one name per `/bin`), used by `build.sh`; `tools/abigen.py` the same rule; NAMES HOST TEST.
+
+### Tests
+
+- The names before and after (`logs/names-before.txt`, `logs/names-after.txt`): 95 and 95, the same (`diff` empty).
+- First run (TCG 573 s, KVM 466 s): 50/50 suites, ABI host 5/5, IVRS 9/9, pkg host 6/6, audio WAV 1/1, audio without
+  MSI 1/1, soak leaks 0; NAMES HOST TEST passed all 4 checks, but the summary said `names host: 1/4` – it counted one
+  summary line instead of a line per check as the other host tests do. Fixed (a line per check; 395 tests).
+- After the fix – `tests/test.sh` (TCG, 4 CPUs): **PASS**, 574 s, 50/50 suites, ABI host 5/5, IVRS host 9/9, pkg host
+  6/6, **names host 4/4**, audio WAV 1/1 (1000.00 Hz), audio without MSI 1/1, **395 tests**, soak leaks 0, errors 0.
+- `ACCEL=kvm tests/test.sh`: **PASS**, 470 s, the same counts, soak leaks 0, errors 0.
+- `ACCEL=kvm tests/audio-mutants.sh`: **8/8** caught, control PASS (audiod built from `user/drivers/`).
+
 ## v0.89.1 — 2026-12-06
 
 **Status: two fixes from a code review of v0.89.0 – a jack that does not answer switches nothing; a pin that does not

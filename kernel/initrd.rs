@@ -1,6 +1,6 @@
 // User programs embedded in the kernel image (like an initramfs).
 //
-// build.sh compiles user/bin/*.rs into ELF files (build/user/<name>)
+// build.sh compiles user/{bin,drivers,services,tests}/*.rs into ELF files (build/user/<name>)
 // and generates build/user/initrd.rs with a list of (name, bytes).  At boot
 // the kernel writes them to ramfs as /bin/<name> – from then on they are ordinary
 // files: `run hello` reads /bin/hello from the VFS and loads it with the ELF loader, and

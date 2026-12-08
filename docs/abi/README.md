@@ -110,7 +110,7 @@ order of headers and sections in the file does not matter. The loader also refus
    (state set up and cleaned), `blocking` (a controlled event: another process, a time limit), `hardware` (a particular
    device – the test set that has it, e.g. USB TEST), `terminal` (ends the process – a child process) – and `test`,
    where: a list of references the host test checks really exist – `abiprobe:gate` (the call has a rights row),
-   `abiprobe:<probe label>` (that label is in `user/bin/abiprobe.rs`), `<SUITE> TEST` (a kernel suite prints it) or
+   `abiprobe:<probe label>` (that label is in `user/tests/abiprobe.rs`), `<SUITE> TEST` (a kernel suite prints it) or
    `<SUITE> TEST: <program>` (the suite runs the program, and the program calls the function). A name that points
    nowhere fails the run.
    A call with 2 or more arguments also says where **the order of its arguments** is tested (`order`): `abiprobe` (a
@@ -135,7 +135,7 @@ ABI 1.0 lock: FAILED (1 changes)
 2. `abi/abi.toml`: a `[[syscall]]` with `since = "1.1"`, its arguments, errors, `handles` (the same as the row),
    `test_class`, `test` and `order`; `[abi] version = "1.1"`.
 3. `python3 tools/abigen.py` (the generated files), `python3 tools/abigen.py --new-lock` (`abi/abi-1.1.lock`).
-4. The library wrapper in the fitting module of `sdk/libdeso/src/` and a probe in `user/bin/abiprobe.rs` (with an
+4. The library wrapper in the fitting module of `sdk/libdeso/src/` and a probe in `user/tests/abiprobe.rs` (with an
    argument-order case `p.order("SYS_...", ...)` for 2 or more arguments).
 5. `tests/test.sh` – the host checks and ABI TEST must pass.
 

@@ -1201,7 +1201,7 @@ pub fn init() {
 
     // Programs built into the kernel -> /bin (ELF files).
     let programs = crate::initrd::install();
-    serial_println!("[FS] /bin: {} programs (ELF, built from user/bin/*.rs)", programs);
+    serial_println!("[FS] /bin: {} programs (ELF, built from user/{{bin,drivers,services,tests}}/*.rs)", programs);
 
     // The internal disk (disk 0, registered by the PCI drivers before this point; never a USB
     // disk) – the one that keeps /disk when it holds DeSoFS.

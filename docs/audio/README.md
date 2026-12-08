@@ -24,7 +24,7 @@ play /usb0/a.wav  a WAV file: PCM, 48000 Hz, 2 channels, 16 bits (anything else 
 |---|---|---|
 | kernel | `kernel/user/device.rs` | gives a service the claimed controller (`dev_map`, `irq_bind` – MSI only, `dma_alloc`); when the service ends: MSI off, bus mastering off, the IOMMU domain blocked, only then the buffers freed |
 | init | `user/etc/services/audio.svc` | every PCI device of class 040300 (HD Audio) gets its own audiod, at most 2 (`audio0`, `audio1`); restarts it after a crash; exit code 78 – "no driver", not restarted |
-| audiod | `user/bin/audiod.rs` | the controller and its codecs: reset, command rings, the analog outputs, the output stream, the programs ("audio 1.0"), the volume |
+| audiod | `user/drivers/audiod.rs` | the controller and its codecs: reset, command rings, the analog outputs, the output stream, the programs ("audio 1.0"), the volume |
 | programs | `user/bin/tone.rs`, `user/bin/play.rs`, `user/bin/volume.rs`, `user/lib/sound.rs` | connect to the first service that answers `audio 1.0`, OPEN, DATA with flow control, DRAIN; `volume` sends only VOLUME (or asks for the status) |
 
 ## What audiod does at start
@@ -175,7 +175,7 @@ and at most 256 KiB. A list that fails is never programmed.
 - **AUDIO TEST** (`kernel/user/test_audio.rs`, `tests/test.sh`): QEMU has `-device intel-hda` with `-device
   hda-output` (00:0a.0, MSI) and a wav backend (`logs/test-audio.wav`, 48 kHz stereo). The kernel runs `init test
   /bin/audiotest`: init starts `audio0` – reset, the output, the BDL check, the jack check, the stream check with MSI;
-  then audiotest (`user/bin/audiotest.rs`) drives "audio 1.0": the version and status (no jack followed, every pin's
+  then audiotest (`user/tests/audiotest.rs`) drives "audio 1.0": the version and status (no jack followed, every pin's
   output on); `volume -v`; every refusal of the table in PROTOCOL.md and a
   second program; the volume (100 = the amplifier's 0 dB, 50 below it, 0 muted, 101 refused) and the `volume` command
   through the shell (`volume 40`, shown back, `volume 101` refused, `volume 100`); `tone 1000 1000` through

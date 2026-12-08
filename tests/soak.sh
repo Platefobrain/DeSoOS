@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The long test: all workers at once for hours, checkpoints for leaks and DeSoFS
-# (/bin/soak, see user/bin/soak.rs).  QEMU with the same devices as tests/test.sh; the
+# (/bin/soak, see user/tests/soak.rs).  QEMU with the same devices as tests/test.sh; the
 # boot self-tests are skipped (fw_cfg opt/deso/phase = "soak <seconds> <seed>").
 #
 #   tests/soak.sh                      1 hour, KVM

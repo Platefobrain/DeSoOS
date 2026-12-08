@@ -42,7 +42,8 @@ Virtual memory layout: the lower half is reserved for processes; physical memory
 `0xffffffff80000000`; kernel stack below `0xffffffffc0041000`. The `mem` command shows where the
 kernel is located physically.
 
-User programs live in `user/bin/*.rs` and are embedded in the kernel image as `/bin/<name>`.
+User programs live in `user/bin/*.rs` (drivers in `user/drivers/`, init and services in `user/services/`, test
+programs in `user/tests/`) and are all embedded in the kernel image as `/bin/<name>` – a name may be in one folder only.
 To add one, create `user/bin/<name>.rs` (see `user/bin/hello.rs`) and run `./build.sh`. The
 program library `libdeso` (`sdk/libdeso`) provides `println!`, files, directories, `spawn`/`wait`/`kill`,
 `sleep_ms`, `readkey`, arguments, and `Vec`/`String` via `extern crate alloc;`. A program outside the repository:
@@ -414,7 +415,8 @@ programs; `run <program> <n>` starts n copies (1..16), e.g. `run xmm 16 &`.
 - `boot/` - DSB, the UEFI boot loader (`dsb.rs`).
 - `kernel/` - the kernel: `arch/`, `memory/`, `sched/`, `drivers/`, `fs/`, `user/` (processes,
   syscalls), ACPI, GPT, block layer, console, kernel shell, self-tests.
-- `user/` - user-space programs (`bin/`) and the code they share (`lib/`).
+- `user/` - user-space programs (`bin/` programs, `drivers/`, `services/`, `tests/` – all of them `/bin/<name>`)
+  and the code they share (`lib/`).
 - `sdk/` - the SDK (copy it anywhere, `docs/abi/SDK.md`): the program library `libdeso` (ABI 1.1: system calls,
   handles, files, channels, services, time, the screen, output) and the linker script with the ABI note – every program links to
   it –, the window library `desogui` (`sdk/desogui`: the "gui 1.0" client, drawing, the DeSo Console font – the kernel

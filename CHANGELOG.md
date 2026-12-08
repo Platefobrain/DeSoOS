@@ -2,6 +2,29 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.90.0 — 2026-12-08 (user/ in folders: bin, drivers, services, tests – nothing changes in the system)
+
+`user/bin/` held 95 programs: drivers, services, tools and about 50 test programs side by side. Now:
+
+- `user/drivers/` – netd, usbd, audiod, edud (each claims its device);
+- `user/services/` – init and the services without a device: windowd, timekeeper;
+- `user/tests/` – the test programs and benchmarks the kernel self-tests run (54, `echod` among them);
+- `user/bin/` – the 34 programs for the user.
+
+In the running system nothing changes: every program is still `/bin/<name>` (the initrd list is flat; the same 95
+names before and after), the service manifests, protocols and ABI are as they were. The files' contents did not change
+(they include `../lib/…` and `../../common/…`, and the new folders are as deep as `bin/`).
+
+- **One name rule:** `tools/check-names.sh` lists the programs of the four folders and stops on a name in two folders or
+  a file that is not `<name>.rs` (there is only one `/bin/<name>`). `build.sh` builds the list it prints;
+  `tools/abigen.py` keeps the same rule (a name in two folders is an error, never "the first one found") and copies the
+  four folders for its mutations.
+- **NAMES HOST TEST** (`tests/test.sh`, after the build): a good tree, a name in two folders, a file that is not a
+  program, and `user/` against `build/user` – one line per check like the other host tests, `names host: 4/4`;
+  395 tests.
+- Paths in comments and documents updated (`kernel/initrd.rs`, the `[FS] /bin` line, `user/README.md` with the folders,
+  `docs/`); old entries of this file keep the paths they had.
+
 ## v0.89.1 — 2026-12-06 (headphones: a jack that does not answer switches nothing)
 
 From a code review of v0.89.0:

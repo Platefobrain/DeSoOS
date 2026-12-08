@@ -11,7 +11,7 @@ This directory is the whole SDK: copy it anywhere and build programs outside the
 | `libdeso/link.ld` | the linker script: a static ELF at 0x400000, code / constants / data in separate W^X segments, the ABI note in its own PT_NOTE |
 | `compat/abi-1.0/` + `compat/abi-1.0.lock` | the SDK of ABI 1.0 frozen at its release, with `programs/compat10.rs` – never edited (the lock, `tools/abigen.py --check`); `tests/sdk-test.sh` builds it from a copy and runs it on today's system |
 
-In the repository `build.sh` builds the library once (`build/user/liblibdeso.rlib`) and every program in `user/bin/`
+In the repository `build.sh` builds the library once (`build/user/liblibdeso.rlib`) and every program in `user/bin/`, `user/drivers/`, `user/services/` and `user/tests/`
 against it with the same options as `deso-build.sh` (`--extern libdeso=…`, `-T sdk/libdeso/link.ld`) and refuses a
 program without the ABI note. `abi/abi.toml` stays the one source of the ABI – the SDK has only the generated
 `abi.rs`. What the library and the note promise: `docs/abi/README.md`; how a program starts: `docs/abi/STARTUP.md`; the service protocols: `docs/abi/SERVICES.md`. Test: `tests/sdk-test.sh`.

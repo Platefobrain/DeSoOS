@@ -224,7 +224,7 @@ kernel ── starts ──> /bin/init ──> /bin/sh ──> programs (ls, pri
     `Process` onto the slow heap path. A compile-time assertion keeps `Process` ≤ 2 KiB with alignment ≤ 16.
   - A waiting parent sleeps in one of 64 wait queues; the wake condition is its own `child_gen` counter.
 - **Ctrl+C** ends the process on top of the foreground stack, not the shell.
-- **Programs** – static ELF64 written in Rust (`user/bin/*.rs`, library `libdeso` in `sdk/libdeso`, linked with
+- **Programs** – static ELF64 written in Rust (`user/{bin,drivers,services,tests}/*.rs`, all of them `/bin/<name>`, library `libdeso` in `sdk/libdeso`, linked with
   `sdk/libdeso/link.ld`), built into the kernel image (initrd) and unpacked into ramfs as `/bin/<name>`. Loader:
   segments only in the ABI 1.0 load range, not overlapping, W^X, a System V-style stack (argc, argv); before
   anything is mapped it reads the program's ABI note (a `DeSo` note of type 1 in its own PT_NOTE: major, minor,
@@ -2377,7 +2377,7 @@ kernel, children with selected handles, user-space services, machine-readable te
 **Not implemented yet:** networking, VFS isolation (today a process sees the whole file tree through paths – a
 sandbox needs directories as handles), signatures, the `.eso` format.
 
-## The GUI (`kernel/screen.rs`, `kernel/guiinput.rs`, `user/bin/windowd.rs`, v0.86)
+## The GUI (`kernel/screen.rs`, `kernel/guiinput.rs`, `user/services/windowd.rs`, v0.86)
 
 Full description: [`gui/README.md`](gui/README.md) (in plain words) and [`gui/PROTOCOL.md`](gui/PROTOCOL.md)
 ("gui 1.0" byte by byte). In short:
@@ -2415,7 +2415,7 @@ Full description: [`gui/README.md`](gui/README.md) (in plain words) and [`gui/PR
 Tests: SCREEN TEST (`kernel/user/test_screen.rs`, `/bin/screentest`) and GUI TEST (`kernel/user/test_gui.rs`,
 `/bin/guitest` through `init testgui`, checked on the real framebuffer).
 
-## Sound (`user/bin/audiod.rs`, v0.88)
+## Sound (`user/drivers/audiod.rs`, v0.88)
 
 Full description: [`audio/README.md`](audio/README.md) and [`audio/PROTOCOL.md`](audio/PROTOCOL.md) ("audio 1.0"
 byte by byte). In short:

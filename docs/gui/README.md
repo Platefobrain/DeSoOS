@@ -36,7 +36,7 @@ window or each other's goods: each paints on its own sheet, and `windowd` only l
   keys and the mouse to `windowd` while the GUI is shown. Only one handle can draw: init's service with
   `grant screen` gets a copy of the SCREEN handle; init itself cannot draw with its root; a copy cannot be passed on.
   The first copy that draws, reads or waits owns the screen until it ends.
-- **`windowd`** (`user/bin/windowd.rs`, manifest `user/etc/services/gui.svc`) draws the desktop: a background, the
+- **`windowd`** (`user/services/windowd.rs`, manifest `user/etc/services/gui.svc`) draws the desktop: a background, the
   windows bottom to top (a frame, a title bar with the title and a close cross, the content), a software cursor on
   top. It sends the kernel only what changed – up to 16 rectangles a frame; when they cover more than half the screen,
   the whole screen once.

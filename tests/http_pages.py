@@ -5,7 +5,7 @@
 #   "fin"     the TCP connection ends (https: without close_notify)
 #   "reset"   a TCP reset after 0.5 s
 #   "linger"  the answer is whole, but the server keeps the connection open for 6 s
-# The guest's expected exit codes are in user/bin/tlstest.rs and user/bin/nettest.rs.
+# The guest's expected exit codes are in user/tests/tlstest.rs and user/tests/nettest.rs.
 import random
 
 H11 = b"HTTP/1.1 200 OK\r\nServer: deso-test\r\n"
