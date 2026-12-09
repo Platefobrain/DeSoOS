@@ -32,7 +32,8 @@ const ROUNDS: u64 = 20_000;
 
 static RW: RwSpinLock = RwSpinLock::new("test-rw");
 /// rw_holder's way of holding RW: 1 writing, 2 reading, 3 writing with interrupts off and
-/// no spinning (its CPU does no work the lock code can see).
+/// no spinning (its CPU does no work the lock code can see), 4 writing – 500 ms working,
+/// then 700 ms with interrupts off (a CPU that stops while it holds the lock).
 static RW_MODE: AtomicU64 = AtomicU64::new(0);
 
 fn wait_for(ms: u64, cond: impl Fn() -> bool) -> bool {
@@ -97,17 +98,23 @@ fn rw_holder(_: usize) {
         let (w, r) = if mode == 2 { (None, Some(RW.read())) } else { (Some(RW.write()), None) };
         HOLD_CPU.store(cpu::id() as u64, Ordering::SeqCst);
         HOLDING.store(true, Ordering::SeqCst);
+        // (µs with interrupts on, µs with interrupts off)
+        let (on, off) = match mode {
+            3 => (0, 400_000),
+            4 => (500_000, 700_000),
+            _ => (400_000, 0),
+        };
         let start = crate::arch::x86_64::clock::stamp();
-        if mode == 3 {
-            interrupts::disable();
-        }
-        while crate::arch::x86_64::clock::elapsed_us(start) < 400_000 {
-            if mode == 3 {
-                crate::arch::x86_64::tlb::poll_from_wait();
-            }
+        while crate::arch::x86_64::clock::elapsed_us(start) < on {
             core::hint::spin_loop();
         }
-        if mode == 3 {
+        if off > 0 {
+            interrupts::disable();
+            let start = crate::arch::x86_64::clock::stamp();
+            while crate::arch::x86_64::clock::elapsed_us(start) < off {
+                crate::arch::x86_64::tlb::poll_from_wait();
+                core::hint::spin_loop();
+            }
             interrupts::enable();
         }
         HOLDING.store(false, Ordering::SeqCst);
@@ -269,35 +276,54 @@ pub fn self_test() {
         serial_println!("[LOCK TEST] 6/7 lockup watchdog skipped (1 CPU) PASS");
     }
 
-    // 7. Who holds a lock, and whether the holder's CPU works: the rule (a holder that did
-    //    nothing at all waits 60 s for the panic, one that ran 10 s), then reports for an
-    //    rwlock held by a writer, a reader and a writer whose CPU does nothing visible.
+    // 7. Who holds a lock, and whether the holder's CPU works – judged by the last window of
+    //    the wait: the rule (a holder that did nothing, or a new one, waits 60 s for the panic,
+    //    one that ran 10 s), the window on made-up work, then reports for an rwlock held by a
+    //    writer, a reader, a writer whose CPU does nothing visible and a writer that works
+    //    first and then stops (the report says it ran, a "holder now" line that it stopped).
     let rule = spin::panic_rule_check();
     check!(rule.is_ok(), "panic rule: {:?}", rule);
+    let window = spin::window_check();
+    check!(window.is_ok(), "window: {:?}", window);
     if n > 1 {
-        for (mode, what, want_ran) in [(1u64, "writer", true), (2, "reader", true), (3, "writer with interrupts off", false)] {
+        for (mode, what, want_ran, report_us) in [
+            (1u64, "writer", true, 150_000),
+            (2, "reader", true, 150_000),
+            (3, "writer with interrupts off", false, 150_000),
+            (4, "writer that stopped after working", false, 400_000),
+        ] {
             RW_MODE.store(mode, Ordering::SeqCst);
             HOLDING.store(false, Ordering::SeqCst);
             DONE.store(0, Ordering::SeqCst);
             check!(crate::sched::spawn("t-rwhold", rw_holder, 0).is_ok(), "spawn rw holder");
             check!(spin_until(2_000_000, || HOLDING.load(Ordering::SeqCst)), "rw holder ({}) did not take the lock", what);
             let (_, _, dl0) = spin::stats();
-            // Report after 150 ms; the holder lets go after 400 ms -> we get in.
-            bkl::unlocked(|| drop(RW.write_reporting_after(150_000)));
+            let lines0 = spin::holder_now_lines();
+            // The report comes before the holder lets go (400 ms, 1200 ms in mode 4) -> then we
+            // get in.  Mode 4, windows of 200 ms: the report (400 ms) sees work, the window
+            // 600-800 ms none – one "holder now" line.
+            bkl::unlocked(|| drop(RW.write_reporting_after(report_us)));
             let (_, _, dl1) = spin::stats();
             let (cpu, ran) = spin::last_holder_report();
+            let lines = spin::holder_now_lines() - lines0;
             check!(dl1 == dl0 + 1, "{}: deadlock report count {} -> {}", what, dl0, dl1);
             check!(cpu as u64 == HOLD_CPU.load(Ordering::SeqCst), "{}: report names CPU {}, the holder is CPU {}", what, cpu, HOLD_CPU.load(Ordering::SeqCst));
-            check!(ran == Some(want_ran), "{}: report says ran {:?}, want {}", what, ran, want_ran);
+            check!(ran == Some(want_ran), "{}: last verdict ran {:?}, want {}", what, ran, want_ran);
+            check!(mode != 4 || lines >= 1, "{}: no \"holder now\" line after the report (the report already said it stopped?)", what);
             check!(wait_for(2_000, || DONE.load(Ordering::SeqCst) == 1), "rw holder ({}) did not finish", what);
             check!(RW.state() == (false, 0), "{}: RW not free afterwards: {:?}", what, RW.state());
         }
         serial_println!(
-            "[LOCK TEST] 7/7 lock holders: rule {} cases; rwlock writer, reader (CPU named, ran) and a writer with interrupts off (did nothing) reported PASS",
-            rule.unwrap_or(0)
+            "[LOCK TEST] 7/7 lock holders: rule {} cases, window {} cases; rwlock writer, reader (ran), writer with interrupts off and a writer that stopped after working (did nothing) reported PASS",
+            rule.unwrap_or(0),
+            window.unwrap_or(0)
         );
     } else {
-        serial_println!("[LOCK TEST] 7/7 lock holders: rule {} cases; reports skipped (1 CPU) PASS", rule.unwrap_or(0));
+        serial_println!(
+            "[LOCK TEST] 7/7 lock holders: rule {} cases, window {} cases; reports skipped (1 CPU) PASS",
+            rule.unwrap_or(0),
+            window.unwrap_or(0)
+        );
     }
 
     crate::selftest::pass();

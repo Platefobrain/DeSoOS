@@ -320,6 +320,29 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.90.2 — 2026-12-09
+
+**Status: the lock detector judges the holder by the last window of the wait, not by its start. Stable on QEMU (TCG
+and KVM).**
+
+### What is new (details: `CHANGELOG.md`)
+
+- `Watch` (window = half the time to the report, 50 ms … 1 s) in the spinlock and rwlock wait loops; a snapshot
+  only when the holders' mask is the same before and after; a new holder = not judged yet (panic at 60 s at most).
+- "holder now" lines after the report when the verdict changes (at most 8 per wait).
+- LOCK TEST 7/7: rule 7 cases, window 10 cases, four live reports (new: a writer that stops after working).
+
+### Tests
+
+- `tests/test.sh` (TCG, 4 CPUs): **PASS**, 576 s, 50/50 suites (LOCK TEST 7/7 with the four live reports), ABI host
+  5/5, IVRS host 9/9, pkg host 6/6, names host 5/5, audio WAV 1/1 (1000.00 Hz), audio without MSI 1/1, **397 tests**,
+  soak leaks 0, errors 0.
+- `ACCEL=kvm tests/test.sh`: **PASS**, 469 s, the same counts, soak leaks 0, errors 0.
+- Mutants not run (nothing in the GUI or the sound service changed).
+- Before delivery: the kernel type-checked on the build host with and without `--cfg selftest` (no new warnings).
+- Not tested live: a lock changing hands during a wait (`RawSpin` is not fair – the waiter may take it itself);
+  only the window check on made-up masks covers it.
+
 ## v0.90.1 — 2026-12-08
 
 **Status: the lock detector says who holds a lock and whether that CPU runs; fail logs are kept. Stable on QEMU (TCG

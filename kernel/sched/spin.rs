@@ -24,10 +24,12 @@
 //     it would spin forever),
 //   * deadlock: waiting longer than DEADLOCK_REPORT_US (2 s, clock.rs
 //     time – HPET, not TSC) -> report (who waits and where; who holds it, since
-//     when and from where; whether the holder's CPU did any work meanwhile), after
-//     DEADLOCK_PANIC_US (10 s) -> panic – or after HOLDER_STOPPED_PANIC_US (60 s) when the
-//     holder's CPU did nothing at all (no timer tick, no spin: a virtual CPU the host
-//     did not run looks like a deadlock otherwise),
+//     when and from where; whether the holder's CPU did any work in the last window – half
+//     the time to the report, 50 ms … 1 s), after DEADLOCK_PANIC_US (10 s) -> panic – or
+//     after HOLDER_STOPPED_PANIC_US (60 s) when the holder's CPU did nothing in the last
+//     window (no timer tick, no spin: a virtual CPU the host stopped looks like a deadlock
+//     otherwise) or the lock just changed hands; a change of that verdict after the report
+//     gets one "holder now" line,
 //   * sleeping with a spinlock (schedule() with a lock held) -> panic
 //     (sched::schedule checks `held_count`).
 //
@@ -110,9 +112,9 @@ pub mod level {
 pub const DEADLOCK_REPORT_US: u64 = 2_000_000;
 pub const DEADLOCK_PANIC_US: u64 = 10_000_000;
 
-/// A holder whose CPU did nothing at all while we waited – no timer interrupt and no
-/// spin-wait round – is most likely not running (the host did not run that virtual CPU;
-/// the clock we measure with kept going): the panic then waits this long instead.  A holder
+/// A holder whose CPU did nothing in the last window of our wait – no timer interrupt and
+/// no spin-wait round – is most likely not running (the host stopped that virtual CPU; the
+/// clock we measure with kept going): the panic then waits this long instead.  A holder
 /// that ran and kept the lock is a real deadlock – the panic after DEADLOCK_PANIC_US.
 pub const HOLDER_STOPPED_PANIC_US: u64 = 60_000_000;
 
@@ -127,31 +129,136 @@ fn activity(c: usize) -> u64 {
     ticks.wrapping_add(SPIN_BEATS[c % MAX_CPUS].load(Ordering::Relaxed))
 }
 
-/// The holders of a lock when a wait for it got long: their CPUs (a mask) and the work each
-/// had done by then.
-struct Holders {
-    mask: u64,
-    base: [u64; MAX_CPUS],
+/// What the holders of a lock did in the last full window of a long wait.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Verdict {
+    /// Nobody known holds it (no owner recorded).
+    NoHolder,
+    /// A new holder (or the first look): its first window is not over yet.
+    Pending,
+    /// A holder did some work in the last window.
+    Ran,
+    /// No holder did any work in the last window.
+    Stopped,
 }
 
-impl Holders {
-    fn take(mask: u64) -> Self {
-        let mut base = [0u64; MAX_CPUS];
-        for (c, b) in base.iter_mut().enumerate() {
-            if mask & (1 << c) != 0 {
-                *b = activity(c);
-            }
+/// Watching the holders of a lock during a long wait, one window at a time: a holder that
+/// ran at first and stopped later (a virtual CPU the host froze meanwhile) is seen as
+/// stopped from the next window on, and a lock that changed hands is judged by its new
+/// holder.  Times are µs of the wait (`now` = how long we have waited).
+struct Watch {
+    window: u64,
+    mask: u64,
+    base: [u64; MAX_CPUS],
+    since: u64,
+    /// A snapshot (mask + base) is taken and consistent.
+    fresh: bool,
+    verdict: Verdict,
+    /// The real length of the window the verdict is about (the check runs every 1024
+    /// spins, so a window ends a little after `window`).
+    measured: u64,
+}
+
+impl Watch {
+    /// Window = half the time to the report, 50 ms … 1 s.
+    fn new(report_after: u64) -> Self {
+        Watch {
+            window: (report_after / 2).clamp(50_000, 1_000_000),
+            mask: 0,
+            base: [0; MAX_CPUS],
+            since: 0,
+            fresh: false,
+            verdict: Verdict::Pending,
+            measured: 0,
         }
-        Holders { mask, base }
     }
 
-    /// Some(true) – a holder has done work since; Some(false) – none has; None – no holder
-    /// known.
-    fn ran(&self) -> Option<bool> {
-        if self.mask == 0 {
-            return None;
+    /// A snapshot of the holders: mask, their work, the mask again – taken only when both
+    /// masks agree (the holder did not change while its work was read).
+    fn snap(&mut self, now: u64, mask: &impl Fn() -> u64, act: &impl Fn(usize) -> u64) -> bool {
+        let m1 = mask();
+        let mut base = [0u64; MAX_CPUS];
+        for (c, b) in base.iter_mut().enumerate() {
+            if m1 & (1 << c) != 0 {
+                *b = act(c);
+            }
         }
-        Some((0..MAX_CPUS).any(|c| self.mask & (1 << c) != 0 && activity(c) != self.base[c]))
+        if mask() != m1 {
+            self.fresh = false;
+            return false;
+        }
+        self.mask = m1;
+        self.base = base;
+        self.since = now;
+        self.fresh = true;
+        true
+    }
+
+    /// A new holder (or the first look): a new snapshot, not judged yet.
+    fn restart(&mut self, now: u64, mask: &impl Fn() -> u64, act: &impl Fn(usize) -> u64) {
+        self.measured = 0;
+        self.verdict = if self.snap(now, mask, act) && self.mask == 0 { Verdict::NoHolder } else { Verdict::Pending };
+    }
+
+    /// One check of a wait: a new holder starts over; a window that is over gets its verdict
+    /// (only when the holder stayed the same to its end) and the next window starts.
+    fn step(&mut self, now: u64, mask: impl Fn() -> u64, act: impl Fn(usize) -> u64) {
+        if !self.fresh {
+            self.restart(now, &mask, &act);
+            return;
+        }
+        let m = mask();
+        if m != self.mask {
+            self.restart(now, &mask, &act);
+            return;
+        }
+        let len = now.saturating_sub(self.since);
+        if len < self.window {
+            return;
+        }
+        if m == 0 {
+            self.verdict = Verdict::NoHolder;
+        } else {
+            let ran = (0..MAX_CPUS).any(|c| m & (1 << c) != 0 && act(c) != self.base[c]);
+            if mask() != m {
+                self.restart(now, &mask, &act);
+                return;
+            }
+            self.verdict = if ran { Verdict::Ran } else { Verdict::Stopped };
+        }
+        self.measured = len;
+        if !self.snap(now, &mask, &act) {
+            self.verdict = Verdict::Pending;
+            self.measured = 0;
+        }
+    }
+
+    /// One look of a real wait: the HPET wait time, the CPUs' real work.
+    fn step_live(&mut self, now: u64, mask: impl Fn() -> u64) {
+        self.step(now, mask, activity);
+    }
+
+    fn text(&self) -> VerdictText {
+        VerdictText(self.verdict, self.measured)
+    }
+}
+
+/// A verdict in a report.
+struct VerdictText(Verdict, u64);
+
+impl core::fmt::Display for VerdictText {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let ms = self.1 / 1000;
+        match self.0 {
+            Verdict::Ran => write!(f, "the holder ran in the last {} ms", ms),
+            Verdict::Stopped => write!(
+                f,
+                "the holder did nothing in the last {} ms (no timer tick, no spin) - its CPU is not running (host?)",
+                ms
+            ),
+            Verdict::Pending => f.write_str("the holder changed - not judged yet"),
+            Verdict::NoHolder => f.write_str("holder unknown"),
+        }
     }
 }
 
@@ -177,29 +284,27 @@ impl core::fmt::Display for CpuList {
     }
 }
 
-fn ran_text(r: Option<bool>) -> &'static str {
-    match r {
-        Some(true) => "the holder ran",
-        Some(false) => "the holder did nothing (no timer tick, no spin) - its CPU is not running (host?)",
-        None => "holder unknown",
-    }
-}
-
-/// The last deadlock report (tests): its first holder CPU + 1 (0 = none) in bits 8.., and
-/// whether a holder ran in bits 0..8 (0 unknown, 1 ran, 2 did nothing).
+/// The last verdict about a lock's holder – the report, or a later "holder now" line
+/// (tests): its first holder CPU + 1 (0 = none) in bits 8.., the verdict in bits 0..8
+/// (0 none, 1 ran, 2 did nothing).
 static LAST_HOLDER: AtomicU64 = AtomicU64::new(0);
+/// "holder now" lines written (tests).
+static HOLDER_NOW_LINES: AtomicU64 = AtomicU64::new(0);
+/// At most this many "holder now" lines per wait (a CPU the host starts and stops in turn).
+const HOLDER_NOW_MAX: u32 = 8;
 
-fn note_report(mask: u64, ran: Option<bool>) {
+fn note_verdict(mask: u64, v: Verdict) {
     let cpu = if mask == 0 { 0 } else { mask.trailing_zeros() as u64 + 1 };
-    let r = match ran {
-        None => 0,
-        Some(true) => 1,
-        Some(false) => 2,
+    let r = match v {
+        Verdict::Ran => 1,
+        Verdict::Stopped => 2,
+        _ => 0,
     };
     LAST_HOLDER.store(cpu << 8 | r, Ordering::Relaxed);
 }
 
-/// Tests: (the first holder CPU of the last deadlock report, -1 = none; whether a holder ran).
+/// Tests: (the first holder CPU of the last verdict, -1 = none; whether a holder ran – None
+/// when not judged).
 #[allow(dead_code)]
 pub fn last_holder_report() -> (i64, Option<bool>) {
     let v = LAST_HOLDER.load(Ordering::Relaxed);
@@ -211,42 +316,113 @@ pub fn last_holder_report() -> (i64, Option<bool>) {
     ((v >> 8) as i64 - 1, ran)
 }
 
-/// Self-test: the panic rule on made-up holders – an offline CPU (does nothing; the two
-/// cases with it are left out when every CPU is online) and one whose recorded work is off
-/// by one (did work).  Ok(cases checked).
+/// Tests: how many "holder now" lines were written.
+#[allow(dead_code)]
+pub fn holder_now_lines() -> u64 {
+    HOLDER_NOW_LINES.load(Ordering::Relaxed)
+}
+
+/// After the report: the verdict changed (the holder stopped, or ran again) – one line, so
+/// the log shows when.  `holder` describes the current holder.
+#[cold]
+fn holder_now(lock: impl core::fmt::Display, waited: u64, holder: impl core::fmt::Display, w: &Watch) {
+    HOLDER_NOW_LINES.fetch_add(1, Ordering::Relaxed);
+    note_verdict(w.mask, w.verdict);
+    crate::serial_println!(
+        "[LOCK] CPU {} still waits {} ms for {}: holder now {}; {}",
+        cpu::id(),
+        waited / 1000,
+        lock,
+        holder,
+        w.text()
+    );
+}
+
+/// Self-test: the panic rule (every verdict) – Ok(cases checked).
 #[cfg(selftest)]
 pub fn panic_rule_check() -> Result<usize, &'static str> {
-    let idle = (1..MAX_CPUS).rev().find(|&c| !crate::arch::x86_64::smp::online(c));
-    let stopped = Holders::take(idle.map_or(0, |c| 1 << c));
-    let mut busy = Holders::take(1);
-    busy.base[0] = activity(0).wrapping_add(1);
-    let none = Holders::take(0);
+    use Verdict::*;
     let s = 1_000_000;
     let cases = [
-        (must_panic(9 * s, 10 * s, Some(&busy)), false, "before the limit"),
-        (must_panic(11 * s, 10 * s, Some(&busy)), true, "a holder that ran: 10 s"),
-        (must_panic(11 * s, 10 * s, Some(&none)), true, "no holder known: 10 s"),
-        (must_panic(11 * s, 10 * s, None), true, "no holders taken: 10 s"),
-        (must_panic(11 * s, 10 * s, Some(&stopped)), idle.is_none(), "a holder that did nothing: not yet at 11 s"),
-        (must_panic(61 * s, 10 * s, Some(&stopped)), true, "a holder that did nothing: 60 s"),
+        (must_panic(9 * s, 10 * s, Ran), false, "before the limit"),
+        (must_panic(11 * s, 10 * s, Ran), true, "a holder that ran: 10 s"),
+        (must_panic(11 * s, 10 * s, NoHolder), true, "no holder known: 10 s"),
+        (must_panic(11 * s, 10 * s, Stopped), false, "a holder that did nothing: not yet at 11 s"),
+        (must_panic(61 * s, 10 * s, Stopped), true, "a holder that did nothing: 60 s"),
+        (must_panic(11 * s, 10 * s, Pending), false, "a new holder: not yet at 11 s"),
+        (must_panic(61 * s, 10 * s, Pending), true, "a new holder: 60 s"),
     ];
     for (got, want, what) in cases {
         if got != want {
             return Err(what);
         }
     }
-    Ok(if idle.is_some() { cases.len() } else { cases.len() - 2 })
+    Ok(cases.len())
 }
 
-/// Whether a wait of `waited` µs ends in a panic: past `panic_after` when a holder ran (or
-/// none is known), past HOLDER_STOPPED_PANIC_US when none did.
-fn must_panic(waited: u64, panic_after: u64, holders: Option<&Holders>) -> bool {
+/// Self-test: the window on made-up work and masks – Ok(cases checked).
+#[cfg(selftest)]
+pub fn window_check() -> Result<usize, &'static str> {
+    use core::cell::Cell;
+    let work = [const { Cell::new(0u64) }; MAX_CPUS];
+    let act = |c: usize| work[c].get();
+    let ms = 1000;
+    let mut n = 0;
+    let mut check = |ok: bool, what: &'static str| -> Result<(), &'static str> {
+        n += 1;
+        if ok { Ok(()) } else { Err(what) }
+    };
+    // Ran in the first window, nothing in the second: stopped (judged by the last window).
+    let mut w = Watch::new(2_000_000);
+    w.step(0, || 1 << 1, act);
+    check(w.verdict == Verdict::Pending, "first look: not judged")?;
+    work[1].set(5);
+    w.step(500 * ms, || 1 << 1, act);
+    check(w.verdict == Verdict::Pending, "half a window: not judged")?;
+    w.step(1003 * ms, || 1 << 1, act);
+    check(w.verdict == Verdict::Ran && w.measured == 1003 * ms, "work in the window: ran, 1003 ms")?;
+    w.step(2010 * ms, || 1 << 1, act);
+    check(w.verdict == Verdict::Stopped, "work only before the window: did nothing")?;
+    // Nothing, then work: ran again.
+    work[1].set(6);
+    w.step(3020 * ms, || 1 << 1, act);
+    check(w.verdict == Verdict::Ran, "work again: ran")?;
+    // The lock changed hands: not judged until the new holder's first window is over.
+    w.step(3100 * ms, || 1 << 2, act);
+    check(w.verdict == Verdict::Pending && w.mask == 1 << 2, "new holder: not judged")?;
+    w.step(4100 * ms, || 1 << 2, act);
+    check(w.verdict == Verdict::Stopped, "new holder idle: did nothing")?;
+    // Nobody recorded.
+    let mut z = Watch::new(2_000_000);
+    z.step(0, || 0, act);
+    check(z.verdict == Verdict::NoHolder, "no holder: unknown")?;
+    // The holder changes while its work is read: no snapshot, not judged.
+    let flip = Cell::new(0u32);
+    let mask = || {
+        flip.set(flip.get() + 1);
+        if flip.get() % 2 == 1 { 1 << 1 } else { 1 << 3 }
+    };
+    let mut x = Watch::new(2_000_000);
+    x.step(0, mask, act);
+    check(x.verdict == Verdict::Pending && !x.fresh, "mask changed during the snapshot: not taken")?;
+    // The window is half the time to the report, 50 ms … 1 s.
+    check(
+        Watch::new(150_000).window == 75_000 && Watch::new(20_000).window == 50_000 && Watch::new(10_000_000).window == 1_000_000,
+        "window length",
+    )?;
+    Ok(n)
+}
+
+/// Whether a wait of `waited` µs ends in a panic: past `panic_after` when the holder ran in
+/// the last window (or none is known); past HOLDER_STOPPED_PANIC_US when it did nothing or
+/// is new and not judged yet.
+fn must_panic(waited: u64, panic_after: u64, v: Verdict) -> bool {
     if waited <= panic_after {
         return false;
     }
-    match holders.and_then(Holders::ran) {
-        Some(false) => waited > panic_after.max(HOLDER_STOPPED_PANIC_US),
-        _ => true,
+    match v {
+        Verdict::Ran | Verdict::NoHolder => true,
+        Verdict::Stopped | Verdict::Pending => waited > panic_after.max(HOLDER_STOPPED_PANIC_US),
     }
 }
 
@@ -482,10 +658,12 @@ impl RawSpin {
             // disabled before acquire).
             let spin_t0 = super::bkl::rdtsc();
             // Deadlock detection – HPET (TSC can be unreliable:
-            // TCG, differing core TSCs), read only at the first check
+            // TCG, differing core TSCs), read only at a check
             // (every 1024 spins), never under a lock.
             let mut start = 0u64;
-            let mut holders: Option<Holders> = None;
+            let mut watch = Watch::new(report_after);
+            let mut said = Verdict::Pending;
+            let mut lines = 0u32;
             let mut reported = false;
             let mut n: u32 = 0;
             loop {
@@ -503,20 +681,31 @@ impl RawSpin {
                     crate::arch::x86_64::smp::watchdog_poll();
                     if start == 0 {
                         start = clock::stamp().max(1);
-                        holders = Some(Holders::take(self.owner_mask()));
                     }
                     let waited = clock::elapsed_us(start);
+                    watch.step_live(waited, || self.owner_mask());
                     if waited > report_after && !reported {
                         reported = true;
-                        self.report_deadlock(caller, waited, holders.as_ref());
+                        said = watch.verdict;
+                        self.report_deadlock(caller, waited, &watch);
+                    } else if reported && watch.verdict != said && matches!(watch.verdict, Verdict::Ran | Verdict::Stopped) && lines < HOLDER_NOW_MAX {
+                        said = watch.verdict;
+                        lines += 1;
+                        let (hf, hl) = site_str(self.site.load(Ordering::Relaxed));
+                        holder_now(
+                            format_args!("'{}'", self.name),
+                            waited,
+                            format_args!("CPU {} (taken at {}:{})", self.owner.load(Ordering::Relaxed) as i64 - 1, hf, hl),
+                            &watch,
+                        );
                     }
-                    if must_panic(waited, panic_after, holders.as_ref()) {
+                    if must_panic(waited, panic_after, watch.verdict) {
                         panic!(
                             "spinlock '{}': deadlock (CPU {} waited {} ms; {})",
                             self.name,
                             cpu::id(),
                             waited / 1000,
-                            ran_text(holders.as_ref().and_then(Holders::ran))
+                            watch.text()
                         );
                     }
                 }
@@ -578,13 +767,12 @@ impl RawSpin {
     }
 
     #[cold]
-    fn report_deadlock(&self, caller: &Location, waited: u64, holders: Option<&Holders>) {
+    fn report_deadlock(&self, caller: &Location, waited: u64, watch: &Watch) {
         DEADLOCK_REPORTS.fetch_add(1, Ordering::Relaxed);
         let owner = self.owner.load(Ordering::Relaxed);
         let (hf, hl) = site_str(self.site.load(Ordering::Relaxed));
         let held_for = crate::time::ticks().saturating_sub(self.since.load(Ordering::Relaxed));
-        let ran = holders.and_then(Holders::ran);
-        note_report(holders.map_or(0, |h| h.mask), ran);
+        note_verdict(watch.mask, watch.verdict);
         crate::serial_println!(
             "[LOCK] possible deadlock: CPU {} waits {} ms for '{}' at {}:{}; held by CPU {} for {} ms, taken at {}:{}; {}",
             cpu::id(),
@@ -596,7 +784,7 @@ impl RawSpin {
             held_for,
             hf,
             hl,
-            ran_text(ran)
+            watch.text()
         );
     }
 
@@ -875,7 +1063,9 @@ impl RwSpinLock {
     fn spin_wait(&self, report_after: u64, panic_after: u64, mut ready: impl FnMut() -> bool) -> u64 {
         let (tsc0, cpu0) = clock::tsc_cpu();
         let mut start = 0u64;
-        let mut holders: Option<Holders> = None;
+        let mut watch = Watch::new(report_after);
+        let mut said = Verdict::Pending;
+        let mut lines = 0u32;
         let mut reported = false;
         let mut n: u32 = 0;
         while !ready() {
@@ -892,16 +1082,16 @@ impl RwSpinLock {
             crate::arch::x86_64::smp::watchdog_poll();
             if start == 0 {
                 start = clock::stamp().max(1);
-                holders = Some(Holders::take(self.holder_mask()));
             }
             let waited = clock::elapsed_us(start);
+            watch.step_live(waited, || self.holder_mask());
+            let w = self.writer.load(Ordering::Relaxed);
+            let (wf, wl) = site_str(self.writer_site.load(Ordering::Relaxed));
             if waited > report_after && !reported {
                 reported = true;
+                said = watch.verdict;
                 DEADLOCK_REPORTS.fetch_add(1, Ordering::Relaxed);
-                let ran = holders.as_ref().and_then(Holders::ran);
-                note_report(holders.as_ref().map_or(0, |h| h.mask), ran);
-                let w = self.writer.load(Ordering::Relaxed);
-                let (wf, wl) = site_str(self.writer_site.load(Ordering::Relaxed));
+                note_verdict(watch.mask, watch.verdict);
                 crate::serial_println!(
                     "[LOCK] possible deadlock: CPU {} waits {} ms for rwlock '{}' (writer {}; readers on CPU {}; writers waiting {}); {}",
                     cpu::id(),
@@ -910,16 +1100,25 @@ impl RwSpinLock {
                     WriterText(w, wf, wl),
                     CpuList(self.readers.load(Ordering::Relaxed)),
                     self.writers_waiting.load(Ordering::Relaxed),
-                    ran_text(ran)
+                    watch.text()
+                );
+            } else if reported && watch.verdict != said && matches!(watch.verdict, Verdict::Ran | Verdict::Stopped) && lines < HOLDER_NOW_MAX {
+                said = watch.verdict;
+                lines += 1;
+                holder_now(
+                    format_args!("rwlock '{}'", self.name),
+                    waited,
+                    format_args!("writer {}; readers on CPU {}", WriterText(w, wf, wl), CpuList(self.readers.load(Ordering::Relaxed))),
+                    &watch,
                 );
             }
-            if must_panic(waited, panic_after, holders.as_ref()) {
+            if must_panic(waited, panic_after, watch.verdict) {
                 panic!(
                     "rwlock '{}': deadlock (CPU {} waited {} ms; {})",
                     self.name,
                     cpu::id(),
                     waited / 1000,
-                    ran_text(holders.as_ref().and_then(Holders::ran))
+                    watch.text()
                 );
             }
         }

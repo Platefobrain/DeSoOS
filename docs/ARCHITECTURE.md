@@ -590,13 +590,24 @@ execute `hlt`.
 - **Watchdog:** if the clock stalls for 10 s → NMI to all CPUs and a report (BKL owner, RIP, IF, spinlocks).
   Spinlock deadlock detector (HPET): report after 2 s, panic after 10 s. The report names the holder: a spinlock its
   CPU, how long and where it was taken; an rwlock its writer (CPU and the place of `write()`) and the CPUs holding it
-  for reading (one bit per CPU). It also says whether the holder's CPU did anything while we waited – a timer tick
-  (the PIT on CPU 0, the LAPIC timer on the others) or a spin in a lock's wait loop: "the holder ran" (a real deadlock
-  or a lock held too long – panic after 10 s) or "the holder did nothing … its CPU is not running (host?)" – a virtual
-  CPU the host does not run looks like that, while the HPET we measure with goes on; the panic then waits 60 s, and
-  the wait ends by itself when that CPU comes back. A CPU stuck with IF = 0 outside a lock's wait loop also looks
-  like that – it is caught 50 s later (the NMI watchdog still reports a stalled clock on CPU 0). LOCK TEST 7 checks
-  the rule and the three reports.
+  for reading (one bit per CPU). It also says whether the holder's CPU did anything – a timer tick (the PIT on
+  CPU 0, the LAPIC timer on the others) or a spin in a lock's wait loop – in the **last window** of the wait (half
+  the time to the report, 50 ms … 1 s; the report gives the window's measured length), not since the wait began:
+  a CPU that ran at first and was stopped later is seen as stopped from the next window on. A snapshot of the
+  holders is taken only when their mask is the same before and after reading their work; a lock that changed hands
+  starts over ("the holder changed - not judged yet"). The rule:
+
+  | waited | ran in the last window / holder unknown | did nothing / not judged yet |
+  |---|---|---|
+  | > 10 s | panic | wait on |
+  | > 60 s | panic | panic |
+
+  "Did nothing … its CPU is not running (host?)" is what a virtual CPU the host does not run looks like, while the
+  HPET we measure with goes on; the wait ends by itself when that CPU comes back. A CPU stuck with IF = 0 outside a
+  lock's wait loop also looks like that – it is caught 50 s later (the NMI watchdog still reports a stalled clock on
+  CPU 0). After the report, a change of the verdict (stopped, or ran again) gets one `[LOCK] … holder now …` line
+  naming the current holder (at most 8 per wait). LOCK TEST 7 checks the rule, the window on made-up work and four
+  live reports.
 
 ## Files
 

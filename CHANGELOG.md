@@ -2,6 +2,27 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.90.2 — 2026-12-09 (lock reports judge the holder by the last window of the wait)
+
+From a code review of v0.90.1: the detector took one snapshot of the holder's work when a wait began, so one timer
+tick at the start was enough for "the holder ran" until the end – a CPU the host stopped later still got the 10 s
+panic, and a lock that changed hands was judged by its old holder. Now:
+
+- **A window instead of the start:** every half of the time to the report (50 ms … 1 s; 1 s for the usual 2 s
+  report) the holder's work is compared with the window's start and a new window begins. The verdict – ran / did
+  nothing – is about the last full window; reports give its measured length ("… in the last 1003 ms").
+- **A consistent snapshot:** the holders' mask is read before and after their work; when they differ (the lock
+  changed hands meanwhile) the snapshot is not taken. A new holder starts over: "the holder changed - not judged
+  yet".
+- **The rule:** past 10 s panic when the holder ran in the last window (or nobody is known to hold it); when it did
+  nothing or is new – at 60 s.
+- **"holder now":** after the report, a change of the verdict gets one line with the current holder (at most 8 per
+  wait), so the log shows when a CPU stopped or ran again.
+- **LOCK TEST 7/7:** the rule (7 cases, no offline CPU needed any more), the window on made-up work and masks
+  (10 cases: work only before the window = did nothing, a new holder, a mask that changes during the snapshot, the
+  window length), and a fourth live report – a writer that works 500 ms and then stops 700 ms with interrupts off:
+  the report says it ran, a "holder now" line that it did nothing. Still 397 tests.
+
 ## v0.90.1 — 2026-12-08 (lock reports say who holds the lock and whether its CPU runs; fail logs kept)
 
 Twice a full `tests/gui-mutants.sh` hung on its 7th mutant (v0.86.0, v0.87.2; ended with `rwlock 'ramfs tree':
