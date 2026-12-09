@@ -10,7 +10,7 @@ the parts up in order and starts `/bin/init`.
 | Path | What |
 |---|---|
 | `arch/x86_64/` | CPU setup: GDT / IDT, exceptions, interrupts (PIC, I/O APIC, LAPIC, MSI), SMP, `syscall.rs` (entry), TLB shootdown, FPU |
-| `memory/` | frames, page tables, the kernel heap, demand paging |
+| `memory/` | frames, page tables, the kernel heap, demand paging; `heapacct.rs` – the kernel heap measurement (self-test build only: per syscall, kernel task and interrupt) |
 | `sched/` | the scheduler, the Big Kernel Lock, spin locks and sleeping locks (lock order in `spin.rs`) |
 | `user/` | processes and ring 3: `syscalls.rs` (every syscall), `sysrights.rs` (the rights table), `elf_loader.rs` (ELF programs: the load range, W^X, the ABI note), `abi_generated.rs` (generated from `abi/abi.toml` by `tools/abigen.py` – the ABI version the loader gives, ABI TEST's expected rights table and constants, the gate cases and the argument-order list; never edited by hand), `process.rs` (handles), `channel.rs` / `pipe.rs` / `shm.rs` (IPC), `vm.rs` (process memory), `dcp.rs` (permissions), `ublk.rs` (USB disks: the request protocol, the write registrations), `usbdisk.rs` (a USB stick as /disk), `stress.rs` / `soak.rs` (starting the stress and soak tests, also from `DESO_AUTOSTRESS` / `DESO_AUTOSOAK` builds); `test_*.rs` – self-tests (`test_audio.rs` – AUDIO TEST: audiod on QEMU's HD Audio controller) |
 | `fs/` | the VFS (`mod.rs`; `/.deso` of DeSoFS volumes reserved for the kernel), `ramfs.rs` (`/`; sealed nodes for the CA store), `fat32.rs`, `desofs/` (own README) |

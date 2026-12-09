@@ -1,6 +1,8 @@
 mod demand;
 mod frame;
 pub mod heap;
+#[cfg(selftest)]
+pub mod heapacct;
 pub mod layout;
 mod paging;
 

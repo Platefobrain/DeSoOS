@@ -114,7 +114,13 @@ itself, with its last known good time; `logs/test-usbrestart.log`), twice from a
 code of `make-usb.sh --with-disk` – with nothing else attached (ONE STICK TEST: UEFI boots the image's ESP, `/usb0` is
 that ESP read-only, `/disk` its "DeSo system" partition read-write; the second start finds the first one's file and
 last known good time, and the ESP is unchanged byte for byte; `logs/test-onestick.log`), then a short soak runs (2 minutes, `soak.sh` on a RAM disk). The end of the output has the summary and the `[RESULT-…]`
-lines (services, USB, rights, crypto, random numbers, certificates, TLS, DeSoFS, soak) copied into `docs/RELEASE.md`. Logs: `logs/test.log`,
+lines (services, USB, rights, crypto, random numbers, certificates, TLS, DeSoFS, soak, kernel heap) copied into `docs/RELEASE.md`.
+`[RESULT-MEM]` (run=boot from the self-tests, run=soak from the short soak) is the kernel heap measurement of the
+self-test build (`kernel/memory/heapacct.rs`): peak, least free heap and margin above the 8 MiB reserve, the
+syscall with the most allocated, gated syscalls above the 128 KiB request, ungated ones that allocate, interrupts,
+`live_drift_b`, `overflow` and `reliable`; the `[MEM]` lines above it in `logs/test.log` give every syscall, the
+kernel tasks with the highest peak and each CPU's interrupts. `reliable=no` – `test.sh` prints a warning, the numbers
+are not to be used. ALLOC TEST 6/6 checks the measurement itself (10 cases). Logs: `logs/test.log`,
 `logs/test-audio-nomsi.log`, `logs/test-restart.log`, `logs/test-soak.log`; a run that does not pass also keeps a copy
 the next run does not overwrite – `logs/fail-DATE-TIME.log` (`test.log`) and `logs/fail-DATE-TIME-PHASE.log` for the
 other logs it wrote (`DESO_KEEP_FAIL_LOGS=0` – no copy; the mutant scripts set it, a caught mutant is a failing run). Exit code: 0 PASS, 1 FAIL, 2 timeout, 3 QEMU stopped otherwise or a host test server could not get its ports.

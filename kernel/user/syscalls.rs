@@ -1951,6 +1951,23 @@ pub static HEAP_REFUSED: core::sync::atomic::AtomicU64 = core::sync::atomic::Ato
 /// memory, directories, devices), new processes, new memory areas, text built for the
 /// caller (sysinfo, tasks), new paths (open, mkdir, chdir...).  Not: exit, close,
 /// wait, kill, sleep, yield, unlink, munmap, brk – these give memory back or use none.
+/// Heap measurement (memory/heapacct.rs): whether a syscall is behind the heap gate,
+/// the gate's request size and how many calls it refused.
+#[cfg(selftest)]
+pub fn heapacct_gated(nr: u64) -> bool {
+    allocates(nr)
+}
+
+#[cfg(selftest)]
+pub fn heapacct_admit_bytes() -> usize {
+    ADMIT_BYTES
+}
+
+#[cfg(selftest)]
+pub fn heapacct_refused() -> u64 {
+    HEAP_REFUSED.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 fn allocates(nr: u64) -> bool {
     matches!(
         nr,
@@ -1992,6 +2009,9 @@ fn allocates(nr: u64) -> bool {
 /// Called from syscall_entry (assembly) – on the task's kernel stack.
 #[unsafe(no_mangle)]
 extern "sysv64" fn syscall_dispatch(frame: &mut SyscallFrame) {
+    // Heap measurement (selftest build): this call's scope starts here.
+    #[cfg(selftest)]
+    crate::memory::heapacct::call_begin();
     // Profiling (from entry, including waiting for the BKL, until SYSRET).
     let t0 = super::prof::start();
     let nr = frame.rax as usize;
@@ -2132,6 +2152,9 @@ extern "sysv64" fn syscall_dispatch(frame: &mut SyscallFrame) {
         Err(e) => e as u64,
     };
     p.syscalls += 1;
+    // Heap measurement: the scope into the table row of this syscall number.
+    #[cfg(selftest)]
+    crate::memory::heapacct::call_end(nr);
 
     // kill / Ctrl+C during a syscall (e.g. waiting for the keyboard).
     if sched::should_exit() {

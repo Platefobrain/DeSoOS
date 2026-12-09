@@ -173,6 +173,8 @@ impl Heap {
 
                     self.used += size;
                     USED.store(self.used, core::sync::atomic::Ordering::Relaxed);
+                    #[cfg(selftest)]
+                    super::heapacct::on_used(self.used);
                     return alloc_start as *mut u8;
                 }
 
@@ -297,6 +299,8 @@ impl Heap {
 
         self.used -= size;
         USED.store(self.used, core::sync::atomic::Ordering::Relaxed);
+        #[cfg(selftest)]
+        super::heapacct::on_used(self.used);
         unsafe {
             let node = self.insert_free(addr, size);
             if node as usize + (*node).size == self.mapped_end && (*node).size >= SHRINK_AT {
@@ -491,24 +495,44 @@ unsafe fn cached_dealloc(p: *mut u8, c: usize, size: usize) {
 }
 
 unsafe impl GlobalAlloc for KernelHeap {
+    // The heap measurement (selftest build, memory/heapacct.rs) counts here and only
+    // here – once per call, whatever path the allocator takes: refilling and draining
+    // the CPU lists (cached_alloc / cached_dealloc -> Heap::allocate / deallocate) move
+    // blocks inside the allocator and are not allocations for a caller.
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         #[cfg(selftest)]
         LARGEST.fetch_max(layout.size(), core::sync::atomic::Ordering::Relaxed);
-        if CACHE_ON.load(core::sync::atomic::Ordering::Relaxed) {
-            if let Some((c, size)) = class_of(layout) {
-                return unsafe { cached_alloc(c, size) };
-            }
+        let p = unsafe { self.alloc_inner(layout) };
+        // Counted after the block exists, before anyone else can have it.
+        #[cfg(selftest)]
+        if !p.is_null() {
+            super::heapacct::on_alloc(block_size(layout));
         }
-        unsafe { HEAP_LOCK.lock().allocate(layout) }
+        p
     }
 
     unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
+        // Uncounted before the block goes back – once back, another CPU may take it.
+        #[cfg(selftest)]
+        super::heapacct::on_free(block_size(layout));
         if CACHE_ON.load(core::sync::atomic::Ordering::Relaxed) {
             if let Some((c, size)) = class_of(layout) {
                 return unsafe { cached_dealloc(p, c, size) };
             }
         }
         unsafe { HEAP_LOCK.lock().deallocate(p, layout) }
+    }
+}
+
+impl KernelHeap {
+    #[inline(always)]
+    unsafe fn alloc_inner(&self, layout: Layout) -> *mut u8 {
+        if CACHE_ON.load(core::sync::atomic::Ordering::Relaxed) {
+            if let Some((c, size)) = class_of(layout) {
+                return unsafe { cached_alloc(c, size) };
+            }
+        }
+        unsafe { HEAP_LOCK.lock().allocate(layout) }
     }
 }
 
@@ -554,6 +578,37 @@ pub fn largest_reset() {
 #[cfg(selftest)]
 pub fn largest() -> usize {
     LARGEST.load(core::sync::atomic::Ordering::SeqCst)
+}
+
+/// Heap measurement: (`used`, bytes in the CPU lists) – `live_drift_b`.
+#[cfg(selftest)]
+pub fn heapacct_used_cached() -> (usize, usize) {
+    let used = HEAP_LOCK.lock().used;
+    (used, cached_bytes())
+}
+
+/// Heap measurement tests: straight through `GlobalAlloc` (like `raw_alloc` in
+/// `self_test` – the compiler must not remove an unused alloc + dealloc pair).
+#[cfg(selftest)]
+pub unsafe fn heapacct_raw_alloc(layout: Layout) -> *mut u8 {
+    unsafe { core::hint::black_box(GlobalAlloc::alloc(&ALLOCATOR, layout)) }
+}
+
+#[cfg(selftest)]
+pub unsafe fn heapacct_raw_dealloc(p: *mut u8, layout: Layout) {
+    unsafe { GlobalAlloc::dealloc(&ALLOCATOR, core::hint::black_box(p), layout) }
+}
+
+/// Heap measurement tests: the counted size of a block, how many blocks of its class one
+/// CPU list holds (None – not a class block) and whether the CPU lists are on.
+#[cfg(selftest)]
+pub fn heapacct_block(layout: Layout) -> (usize, Option<u32>) {
+    (block_size(layout), class_of(layout).map(|(_, size)| class_limit(size)))
+}
+
+#[cfg(selftest)]
+pub fn heapacct_cache_on() -> bool {
+    CACHE_ON.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 #[allow(dead_code)]

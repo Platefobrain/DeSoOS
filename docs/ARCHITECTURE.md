@@ -125,6 +125,17 @@ part. Protection: NX, SMEP, SMAP, CR0.WP, W^X for programs.
   interrupts, process exit, services' own work. This covers every way a program can grow the heap at once (many
   processes with many memory areas, blocked pipe writers, empty files, many objects – each with its own budget,
   but all of them together could exceed the heap); the budgets stay as the first line.
+- **Heap measurement (self-test build only, `memory/heapacct.rs`).** Per syscall, kernel task and CPU interrupts:
+  `alloc` (bytes allocated by that task itself, exact), `rise` (highest allocated-minus-freed, approximate), and
+  for the whole heap `LIVE` / `PEAK_LIVE` and `PEAK_USED`; at the end `[MEM]` and `[RESULT-MEM]`. **Rule: one entry
+  – one update.** The counters change only in `GlobalAlloc::alloc` (after a non-null pointer) and `dealloc` (before
+  the block goes back) – never in the CPU lists' refill and drain, which move blocks inside the allocator; `PEAK_USED`
+  only next to `USED.store`. The task's counters live in the task (written through the CPU's current-task pointer
+  with IF = 0), interrupt allocations go to the CPU. Every counter saturates, overflow counters too; an overflow
+  marks the result unreliable. Limits: no owner per block (no headers, a block table would change what is measured),
+  so `alloc` does not include work a call leaves to other tasks, and `rise` is too low when a task frees others'
+  blocks and too high when others free the task's blocks (a producer and its consumer). The normal image has none of
+  it.
 - **Rule: no multi-MiB heap blocks at run time.** After the heap has been full, its free space is fragmented
   (blocks allocated meanwhile stay where they are), so a large contiguous block may not exist even with most of the
   heap free. Large buffers live in pieces (ramfs files in 64 KiB chunks, the selftest RAM disk too) or in frames.
@@ -557,6 +568,7 @@ a violation – the interrupted code does not wait for the handler); recursion i
 | (52) | per-parent zombie list – a one-byte lock with IF = 0, outside lockdep (under the scheduler or alone; never two at once) |
 | 55 `PAGING` | page tables, task stack pages |
 | 100 `OUTPUT` | process output (captured stdout, shell line) |
+| 224 `HEAPACCT` | heap measurement – ended kernel tasks with the highest heap peak (self-test build only; leaf, no allocation, never in an interrupt) |
 | 225 `EXIT_LOG` | process exit log (leaf, no allocation) |
 | 226 `IOMMU` | IOMMU units and state (`iommu/`; leaf – MMIO and memory, allocation allowed above it; never in an interrupt; the two never held together) |
 | 227 `RANDOM` | the random number generator (`random.rs`; leaf, no allocation, never in an interrupt – interrupts write per-CPU counters) |

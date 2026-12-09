@@ -5,6 +5,7 @@
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use super::*;
 use crate::arch::x86_64::{cpu, smp, tlb};
 use crate::sched::bkl;
 use crate::serial_println;
@@ -362,7 +363,7 @@ pub fn self_test() {
         "no TLB shootdown from heap shrinking"
     );
     serial_println!(
-        "[ALLOC TEST] 1/5 {} tasks x {} x 640 KiB on {} CPUs without BKL: heap grows and shrinks ({} shootdowns), data intact PASS",
+        "[ALLOC TEST] 1/6 {} tasks x {} x 640 KiB on {} CPUs without BKL: heap grows and shrinks ({} shootdowns), data intact PASS",
         k,
         BIG_ROUNDS,
         cpus,
@@ -407,7 +408,7 @@ pub fn self_test() {
     // which linger for a while – a real leak is frames on every round.
     check!(frames1 + heap_pages + 64 >= frames0, "frames {} -> {} (+{} heap pages)", frames0, frames1, heap_pages);
     serial_println!(
-        "[ALLOC TEST] 2/5 {} tasks x {} small blocks + frames, {} allocs in the timer IRQ, {} task stacks meanwhile, nothing lost PASS",
+        "[ALLOC TEST] 2/6 {} tasks x {} small blocks + frames, {} allocs in the timer IRQ, {} task stacks meanwhile, nothing lost PASS",
         k,
         SMALL_ROUNDS,
         irq,
@@ -439,7 +440,7 @@ pub fn self_test() {
     let used_x1 = crate::memory::heap_used_bytes();
     check!(used_x1 <= used_x0 + 16 * 1024, "heap used {} -> {} bytes after cross-CPU frees (leak?)", used_x0, used_x1);
     serial_println!(
-        "[ALLOC TEST] 3/5 {} producer(s) + {} consumer(s): {} blocks, {} freed on another CPU, patterns intact PASS",
+        "[ALLOC TEST] 3/6 {} producer(s) + {} consumer(s): {} blocks, {} freed on another CPU, patterns intact PASS",
         k,
         k,
         freed,
@@ -484,7 +485,7 @@ pub fn self_test() {
     F_READY.store(0, Ordering::SeqCst);
     F_PUSHED.store(0, Ordering::SeqCst);
     F_TASKS.store(k as u64, Ordering::SeqCst);
-    serial_println!("[ALLOC TEST]   4/5 starting {} frame workers ({} free frames)", k, fr0);
+    serial_println!("[ALLOC TEST]   4/6 starting {} frame workers ({} free frames)", k, fr0);
     for i in 0..k {
         check!(crate::sched::spawn("alloc-frames", f_worker, i).is_ok(), "spawn frame worker");
     }
@@ -512,7 +513,7 @@ pub fn self_test() {
     let fr1 = crate::memory::free_frame_count();
     check!(wait_for(2_000, || { crate::sched::reap(); crate::memory::free_frame_count() >= fr0 }), "frames {} -> {} after the per-CPU cache test", fr0, fr1);
     serial_println!(
-        "[ALLOC TEST] 4/5 frame caches: {} tasks x {} frames on {} CPU(s), each frame one owner, half freed on another CPU, double free / reserved / bad addresses refused, count back to {} PASS",
+        "[ALLOC TEST] 4/6 frame caches: {} tasks x {} frames on {} CPU(s), each frame one owner, half freed on another CPU, double free / reserved / bad addresses refused, count back to {} PASS",
         k,
         F_PER,
         fcpus,
@@ -522,7 +523,347 @@ pub fn self_test() {
     // 5. Allocator locks: nobody reported a deadlock during the test.
     let (acq, cont, dl) = crate::sched::spin::stats();
     check!(dl == dl0, "{} deadlock report(s) during the test", dl - dl0);
-    serial_println!("[ALLOC TEST] 5/5 spinlocks so far: {} taken, {} contended, 0 deadlock reports PASS", acq, cont);
+    serial_println!("[ALLOC TEST] 5/6 spinlocks so far: {} taken, {} contended, 0 deadlock reports PASS", acq, cont);
+
+    // 6. The heap measurement itself (memory/heapacct.rs): every case checks the
+    //    counters of the task it ran in exactly; the global peak is only an extra check.
+    let Some(m) = measure_cases() else { return };
+    serial_println!(
+        "[ALLOC TEST] 6/6 heap measurement, 10 cases: write {} calls alloc_max {} B, scope across a CPU change {}, \
+CPU lists {}, refill/drain of {} blocks counted once, overflow 0 PASS",
+        m.write_calls,
+        m.write_max,
+        if m.migrated { "yes" } else { "not seen" },
+        if m.cache_on { "on" } else { "off" },
+        m.batch
+    );
 
     crate::selftest::pass();
+}
+
+// ------------------------------------------------------------
+// 6/6 – the heap measurement (selftest build, memory/heapacct.rs)
+// ------------------------------------------------------------
+//
+// Inside a measuring scope only the blocks under test are allocated: no printing,
+// no `Vec`, no spawning (those allocate too).  Kernel tasks never enter
+// syscall_dispatch, so they may open a scope (heapacct::scope_begin / scope_read –
+// the same functions and counters syscall_dispatch uses).
+
+use crate::memory::heapacct as acct;
+
+fn lay(size: usize) -> core::alloc::Layout {
+    core::alloc::Layout::from_size_align(size, 8).unwrap()
+}
+
+/// The counted size of a block (`block_size`: class rounding).
+fn bs(size: usize) -> u64 {
+    crate::memory::heap::heapacct_block(lay(size)).0 as u64
+}
+
+fn take(size: usize) -> *mut u8 {
+    unsafe { crate::memory::heap::heapacct_raw_alloc(lay(size)) }
+}
+
+fn give(p: *mut u8, size: usize) {
+    unsafe { crate::memory::heap::heapacct_raw_dealloc(p, lay(size)) }
+}
+
+/// Waits without allocating (no sleep queue, no printing): yields until `cond`.
+fn spin_until(ms: u64, mut cond: impl FnMut() -> bool) -> bool {
+    let end = ticks() + ms;
+    while !cond() {
+        if ticks() > end {
+            return false;
+        }
+        crate::sched::yield_now();
+    }
+    true
+}
+
+struct Measured {
+    write_calls: u64,
+    write_max: u64,
+    migrated: bool,
+    cache_on: bool,
+    batch: u32,
+}
+
+// Case 3: A allocates, B frees.
+static M3_PTR: AtomicU64 = AtomicU64::new(0);
+static M3_STEP: AtomicU64 = AtomicU64::new(0);
+static M3_A: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static M3_B: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+const M3_SIZE: usize = 3000;
+
+fn store_scope(to: &[AtomicU64; 3], s: acct::Scope) {
+    to[0].store(s.alloc, Ordering::SeqCst);
+    to[1].store(s.run as u64, Ordering::SeqCst);
+    to[2].store(s.rise, Ordering::SeqCst);
+}
+
+fn load_scope(from: &[AtomicU64; 3]) -> acct::Scope {
+    acct::Scope { alloc: from[0].load(Ordering::SeqCst), run: from[1].load(Ordering::SeqCst) as i64, rise: from[2].load(Ordering::SeqCst) }
+}
+
+fn m3_a(_: usize) {
+    acct::scope_begin();
+    let p = take(M3_SIZE);
+    M3_PTR.store(p as u64, Ordering::SeqCst);
+    M3_STEP.store(1, Ordering::SeqCst);
+    // B frees our block meanwhile; our counters must stay as they were.
+    spin_until(10_000, || M3_STEP.load(Ordering::SeqCst) >= 2);
+    store_scope(&M3_A, acct::scope_read());
+    M3_STEP.store(3, Ordering::SeqCst);
+}
+
+fn m3_b(_: usize) {
+    spin_until(10_000, || M3_STEP.load(Ordering::SeqCst) >= 1);
+    acct::scope_begin();
+    give(M3_PTR.load(Ordering::SeqCst) as *mut u8, M3_SIZE);
+    store_scope(&M3_B, acct::scope_read());
+    M3_STEP.store(2, Ordering::SeqCst);
+}
+
+// Case 4: the timer interrupt allocates, and frees a block of the task.
+static M4_PTR: AtomicU64 = AtomicU64::new(0);
+static M4_DONE: AtomicU64 = AtomicU64::new(0);
+const M4_SIZE: usize = 5000;
+
+fn m4_hook(_: u64) {
+    if M4_DONE.load(Ordering::SeqCst) != 0 {
+        return;
+    }
+    let q = take(96);
+    give(q, 96);
+    give(M4_PTR.load(Ordering::SeqCst) as *mut u8, M4_SIZE);
+    M4_DONE.store(1, Ordering::SeqCst);
+}
+
+// Case 5: a kernel task's peak stays after it frees everything.
+static M5: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+const M5_SIZE: usize = 16 * 1024;
+
+fn m5_task(_: usize) {
+    let (a0, _) = acct::life_read();
+    let p = [take(M5_SIZE), take(M5_SIZE), take(M5_SIZE)];
+    for q in p {
+        give(q, M5_SIZE);
+    }
+    let (a1, _) = acct::life_read();
+    M5[0].store(a0.run as u64, Ordering::SeqCst);
+    M5[1].store(a1.run as u64, Ordering::SeqCst);
+    M5[2].store(a1.rise, Ordering::SeqCst);
+    M5[3].store(1, Ordering::SeqCst);
+}
+
+// Case 7: two tasks hold N bytes at the same time.
+static M7_READY: AtomicU64 = AtomicU64::new(0);
+static M7_GO: AtomicU64 = AtomicU64::new(0);
+static M7_DONE: AtomicU64 = AtomicU64::new(0);
+static M7_LIVE: AtomicU64 = AtomicU64::new(0);
+static M7_CPUS: AtomicU64 = AtomicU64::new(0);
+static M7_S: [[AtomicU64; 3]; 2] = [const { [const { AtomicU64::new(0) }; 3] }; 2];
+const M7_SIZE: usize = 64 * 1024;
+
+fn m7_task(i: usize) {
+    bkl::unlocked(|| {
+        acct::scope_begin();
+        let p = take(M7_SIZE);
+        let s = acct::scope_read();
+        M7_CPUS.fetch_or(1 << cpu::id(), Ordering::SeqCst);
+        M7_READY.fetch_add(1, Ordering::SeqCst);
+        spin_until(10_000, || M7_READY.load(Ordering::SeqCst) >= 2);
+        // Both hold their block now.
+        M7_LIVE.fetch_max(acct::live(), Ordering::SeqCst);
+        spin_until(10_000, || M7_GO.load(Ordering::SeqCst) != 0);
+        give(p, M7_SIZE);
+        store_scope(&M7_S[i], s);
+    });
+    M7_DONE.fetch_add(1, Ordering::SeqCst);
+}
+
+macro_rules! mcheck {
+    ($cond:expr, $($msg:tt)*) => {
+        if !$cond {
+            serial_println!("[ALLOC TEST] FAIL: heap measurement {}", format_args!($($msg)*));
+            return None;
+        }
+    };
+}
+
+fn measure_cases() -> Option<Measured> {
+    let n = smp::online_count();
+
+    // 1. A real syscall through syscall_dispatch: pipetest writes 200 KiB into a pipe in
+    //    4 KiB pieces – every such write copies its piece into a kernel block (4 KiB),
+    //    so the `write` row gains >= 50 calls with alloc >= 4 KiB, and rise <= alloc.
+    let (c0, _, _, _) = acct::row(super::syscalls::SYS_WRITE as usize);
+    let opts = SpawnOptions { stdin: Some(Vec::new()), capture: true, ..SpawnOptions::default() };
+    let id = exec("/bin/pipetest", &["pipetest"], "/", &opts).ok();
+    mcheck!(id.is_some(), "case 1: /bin/pipetest did not start");
+    let id = id.unwrap_or(0);
+    mcheck!(wait_for(20_000, || crate::sched::task_info(id).is_none()), "case 1: pipetest did not finish");
+    let ok = exit_info(id).map(|i| i.kind == ExitKind::Exit(0)).unwrap_or(false);
+    mcheck!(ok, "case 1: pipetest failed");
+    let (c1, _, wmax, wrise) = acct::row(super::syscalls::SYS_WRITE as usize);
+    mcheck!(c1 >= c0 + 50, "case 1: write calls {} -> {} (expected +50)", c0, c1);
+    mcheck!(wmax >= bs(4096) && wrise <= wmax, "case 1: write alloc_max {} rise_max {} (expected alloc >= {}, rise <= alloc)", wmax, wrise, bs(4096));
+
+    // 2. Free before allocating: a 40 KiB block from before the scope, then 30 KiB.
+    let pre = take(40 * 1024);
+    acct::scope_begin();
+    give(pre, 40 * 1024);
+    let q = take(30 * 1024);
+    let s2 = acct::scope_read();
+    give(q, 30 * 1024);
+    let want = acct::Scope { alloc: bs(30 * 1024), run: bs(30 * 1024) as i64 - bs(40 * 1024) as i64, rise: 0 };
+    mcheck!(s2 == want, "case 2: {:?}, expected {:?}", s2, want);
+
+    // 3. Someone else's free: A allocates, B frees.
+    M3_STEP.store(0, Ordering::SeqCst);
+    mcheck!(crate::sched::spawn("acct-a", m3_a, 0).is_ok() && crate::sched::spawn("acct-b", m3_b, 0).is_ok(), "case 3: spawn");
+    mcheck!(wait_for(10_000, || M3_STEP.load(Ordering::SeqCst) == 3), "case 3: tasks did not finish (step {})", M3_STEP.load(Ordering::SeqCst));
+    let (sa, sb) = (load_scope(&M3_A), load_scope(&M3_B));
+    let b = bs(M3_SIZE);
+    mcheck!(sa == acct::Scope { alloc: b, run: b as i64, rise: b }, "case 3: A {:?} (expected exactly its {} B, untouched by B)", sa, b);
+    mcheck!(sb == acct::Scope { alloc: 0, run: -(b as i64), rise: 0 }, "case 3: B {:?} (expected alloc 0, run -{}, rise 0)", sb, b);
+
+    // 4. The timer interrupt allocates and frees a block of the task: the task's
+    //    counters do not move, CPU 0's interrupt counters do.
+    let x = take(M4_SIZE);
+    M4_PTR.store(x as u64, Ordering::SeqCst);
+    M4_DONE.store(0, Ordering::SeqCst);
+    let irq0 = acct::irq_acc(0);
+    acct::scope_begin();
+    crate::time::set_tick_hook(Some(m4_hook));
+    let fired = spin_until(5_000, || M4_DONE.load(Ordering::SeqCst) != 0);
+    crate::time::set_tick_hook(None);
+    let s4 = acct::scope_read();
+    let irq1 = acct::irq_acc(0);
+    mcheck!(fired, "case 4: the timer hook did not run");
+    mcheck!(s4 == acct::Scope::default(), "case 4: task counters moved: {:?}", s4);
+    mcheck!(irq1.alloc >= irq0.alloc + bs(96), "case 4: CPU 0 interrupt alloc {} -> {} (expected +{})", irq0.alloc, irq1.alloc, bs(96));
+
+    // 5. A kernel task: its peak stays after it frees everything.
+    M5[3].store(0, Ordering::SeqCst);
+    mcheck!(crate::sched::spawn("acct-life", m5_task, 0).is_ok(), "case 5: spawn");
+    mcheck!(wait_for(10_000, || M5[3].load(Ordering::SeqCst) == 1), "case 5: task did not finish");
+    let (r0, r1, rise) = (M5[0].load(Ordering::SeqCst) as i64, M5[1].load(Ordering::SeqCst) as i64, M5[2].load(Ordering::SeqCst));
+    let peak = r0 + 3 * bs(M5_SIZE) as i64;
+    mcheck!(r1 == r0 && rise as i64 >= peak, "case 5: life run {} -> {}, rise {} (expected the same run, rise >= {})", r0, r1, rise, peak);
+
+    // 6. A scope across a switch (and, if the scheduler moves us, another CPU).
+    acct::scope_begin();
+    let p1 = take(1000);
+    let cpu0 = cpu::id();
+    let mut moved = false;
+    for _ in 0..400 {
+        crate::sched::yield_now();
+        if cpu::id() != cpu0 {
+            moved = true;
+            break;
+        }
+    }
+    let p2 = take(1000);
+    let s6 = acct::scope_read();
+    give(p1, 1000);
+    give(p2, 1000);
+    mcheck!(s6.alloc == 2 * bs(1000) && s6.run == 2 * bs(1000) as i64, "case 6: {:?} (expected alloc and run {})", s6, 2 * bs(1000));
+
+    // 7. Two CPUs at once: each task has exactly its own N bytes.
+    for s in M7_S.iter() {
+        for a in s.iter() {
+            a.store(0, Ordering::SeqCst);
+        }
+    }
+    M7_READY.store(0, Ordering::SeqCst);
+    M7_GO.store(0, Ordering::SeqCst);
+    M7_DONE.store(0, Ordering::SeqCst);
+    M7_LIVE.store(0, Ordering::SeqCst);
+    M7_CPUS.store(0, Ordering::SeqCst);
+    mcheck!(crate::sched::spawn("acct-two", m7_task, 0).is_ok() && crate::sched::spawn("acct-two", m7_task, 1).is_ok(), "case 7: spawn");
+    let both = wait_for(10_000, || M7_LIVE.load(Ordering::SeqCst) != 0);
+    M7_GO.store(1, Ordering::SeqCst);
+    mcheck!(both && wait_for(10_000, || M7_DONE.load(Ordering::SeqCst) == 2), "case 7: tasks did not finish");
+    let b7 = bs(M7_SIZE);
+    for i in 0..2 {
+        let s = load_scope(&M7_S[i]);
+        mcheck!(s == acct::Scope { alloc: b7, run: b7 as i64, rise: b7 }, "case 7: task {} {:?} (expected exactly {} B)", i, s, b7);
+    }
+    mcheck!(acct::peak_live() >= M7_LIVE.load(Ordering::SeqCst), "case 7: PEAK_LIVE {} below LIVE seen while both held ({})", acct::peak_live(), M7_LIVE.load(Ordering::SeqCst));
+    let cpus7 = M7_CPUS.load(Ordering::SeqCst).count_ones();
+    mcheck!(n == 1 || cpus7 >= 1, "case 7: no CPU recorded");
+
+    // 8. A known sequence: 64 + 32 + 16 KiB, free 32 KiB, 8 KiB.  PASS from the task's
+    //    counters (exact); the global peak is an extra check only (others allocate too).
+    acct::scope_begin();
+    let a = take(64 * 1024);
+    let b8 = take(32 * 1024);
+    let c = take(16 * 1024);
+    let live_mid = acct::live();
+    give(b8, 32 * 1024);
+    let d = take(8 * 1024);
+    let s8 = acct::scope_read();
+    give(a, 64 * 1024);
+    give(c, 16 * 1024);
+    give(d, 8 * 1024);
+    let (k64, k32, k16, k8) = (bs(64 * 1024), bs(32 * 1024), bs(16 * 1024), bs(8 * 1024));
+    let want = acct::Scope { alloc: k64 + k32 + k16 + k8, run: (k64 + k16 + k8) as i64, rise: k64 + k32 + k16 };
+    mcheck!(s8 == want, "case 8: {:?}, expected {:?}", s8, want);
+    mcheck!(acct::peak_live() >= live_mid, "case 8: PEAK_LIVE {} below LIVE seen at the peak ({})", acct::peak_live(), live_mid);
+
+    // 9. Overflow: none so far; the arithmetic at its edges.
+    let (ot, oi, ol, otb) = acct::overflows();
+    mcheck!((ot, oi, ol, otb) == (0, 0, 0, 0), "case 9: overflow task={} irq={} live={} table={}", ot, oi, ol, otb);
+    let mut sat = acct::Acc { alloc: u64::MAX, run: i64::MAX, rise: 0 };
+    let edges = acct::sat_add(u64::MAX, 1) == (u64::MAX, true)
+        && acct::sat_add(1, 2) == (3, false)
+        && acct::run_add(i64::MAX, 1) == (i64::MAX, true)
+        && acct::run_add(0, u64::MAX) == (i64::MAX, true)
+        && acct::run_sub(i64::MIN, 1) == (i64::MIN, true)
+        && acct::rise_after(5, -3) == 5
+        && acct::rise_after(5, 9) == 9
+        && acct::live_sub(0, 16).is_none()
+        && acct::live_add(u64::MAX, 1).is_none()
+        && acct::free_min_kib(64 << 20, 65 << 20) == 0
+        && acct::margin_kib(64 << 20, u64::MAX, 8 << 20) < 0
+        && acct::margin_kib(64 << 20, 0, 8 << 20) == 56 * 1024
+        && sat.on_alloc(16) == 2
+        && sat.alloc == u64::MAX
+        && sat.run == i64::MAX;
+    mcheck!(edges, "case 9: counter arithmetic wrong at u64::MAX / i64::MIN / i64::MAX");
+
+    // 10. Every allocator path counted exactly once: (a) a block from a non-empty CPU
+    //     list, (b) enough blocks of its class to empty the list and refill it, (c) a
+    //     large block (the slow path), (d) all freed, past the list limit (drain).
+    //     Preemption off: one CPU, one set of lists.
+    const SMALL: usize = 2048;
+    let (_, limit) = crate::memory::heap::heapacct_block(lay(SMALL));
+    let batch = limit.unwrap_or(8);
+    let count = batch as usize + 2;
+    let mut held = [0usize; 72];
+    let held_n = count.min(held.len());
+    crate::arch::x86_64::cpu::preempt_disable();
+    let prime = take(SMALL);
+    give(prime, SMALL); // the list of this class now has a block
+    acct::scope_begin();
+    for slot in held.iter_mut().take(held_n) {
+        *slot = take(SMALL) as usize;
+    }
+    let big10 = take(40 * 1024);
+    let s10a = acct::scope_read();
+    for &p in held.iter().take(held_n) {
+        give(p as *mut u8, SMALL);
+    }
+    give(big10, 40 * 1024);
+    let s10b = acct::scope_read();
+    crate::arch::x86_64::cpu::preempt_enable();
+    let sum = held_n as u64 * bs(SMALL) + bs(40 * 1024);
+    mcheck!(s10a.alloc == sum && s10a.run == sum as i64, "case 10: after (a)-(c) {:?} (expected alloc and run {})", s10a, sum);
+    mcheck!(s10b.alloc == sum && s10b.run == 0, "case 10: after (d) {:?} (expected alloc {}, run 0)", s10b, sum);
+    mcheck!(held.iter().take(held_n).all(|&p| p != 0) && !big10.is_null() && !prime.is_null(), "case 10: allocation failed");
+
+    crate::sched::reap();
+    Some(Measured { write_calls: c1 - c0, write_max: wmax, migrated: moved, cache_on: crate::memory::heap::heapacct_cache_on(), batch: held_n as u32 })
 }

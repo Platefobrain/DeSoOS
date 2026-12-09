@@ -222,6 +222,8 @@ tail -n 50 "$LOG" | tr -d '\r'
 echo "--- QEMU exit code $CODE, ${TIME} s ---"
 VER=$(grep -a -m1 -o "DeSo OS v[0-9.]*" "$LOG" | head -n1 | sed 's/DeSo OS //')
 grep -a "^\[RESULT-SOAK\]" "$LOG" | tail -n1 | tr -d '\r' | sed "s/\$/ ver=${VER:-?} accel=$ACCEL cpus=$SMP mem=512M wall_s=$TIME/" || true
+# The kernel heap measurement of the soak (memory/heapacct.rs) – tests/test.sh shows it too.
+grep -a "^\[RESULT-MEM\]" "$LOG" | tail -n1 | tr -d '\r' | sed "s/\$/ run=soak accel=$ACCEL cpus=$SMP/" || true
 
 case "$RESULT" in
   hang) echo "HANG - no new line for ${HANG_S} s (QEMU was still running; monitor dump in logs/soak.log)"; exit 2 ;;

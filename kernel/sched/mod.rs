@@ -117,6 +117,11 @@ struct Task {
     /// Liveness marker (tests: a freed task seen by a
     /// table reader = TASK_FREED).
     magic: AtomicU64,
+    /// Heap measurement (selftest build, memory/heapacct.rs): written by the allocator
+    /// through CUR_TASK on the CPU the task runs on, so the counts follow the task
+    /// from CPU to CPU.
+    #[cfg(selftest)]
+    heapacct: crate::memory::heapacct::TaskCounters,
 }
 
 const TASK_MAGIC: u64 = 0x7a5c_7a5c_7a5c_7a5c;
@@ -299,6 +304,31 @@ static CUR_TASK: crate::arch::x86_64::percpu::PerCpu<core::sync::atomic::AtomicU
 fn publish_current(s: &Scheduler, c: usize) {
     let addr = index_of(s, s.current[c]).map(|i| &*s.tasks[i] as *const Task as usize).unwrap_or(0);
     CUR_TASK[c].store(addr, Ordering::Release);
+}
+
+/// Heap measurement: the counters of this CPU's current task (None before the scheduler
+/// starts).  IF = 0 (the allocator hook) – the task cannot migrate meanwhile.
+#[cfg(selftest)]
+pub fn heapacct_current() -> Option<&'static crate::memory::heapacct::TaskCounters> {
+    let a = CUR_TASK[cpu()].load(Ordering::Acquire);
+    (a != 0).then(|| unsafe { &(*(a as *const Task)).heapacct })
+}
+
+/// Heap measurement report: (name, kernel task, life counters, overflow) of every task.
+#[cfg(selftest)]
+pub fn heapacct_tasks() -> Vec<(String, bool, crate::memory::heapacct::Acc, u64)> {
+    if !active() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    without_interrupts(|| {
+        let _g = lock_sched_at(&"heapacct");
+        let s = sched();
+        for t in s.tasks.iter() {
+            out.push((t.name.clone(), t.process.is_none(), t.heapacct.life(), t.heapacct.overflow()));
+        }
+    });
+    out
 }
 
 /// Current task of this CPU without the BKL.  Call with IF = 0 (otherwise
@@ -1117,6 +1147,8 @@ fn new_task(id: TaskId, name: &str, stack: Option<TaskStack>, rsp: u64, state: S
         id_next: core::ptr::null_mut(),
         dead: AtomicBool::new(false),
         magic: AtomicU64::new(TASK_MAGIC),
+        #[cfg(selftest)]
+        heapacct: crate::memory::heapacct::TaskCounters::new(),
         on_cpu: AtomicBool::new(state == State::Running),
     })
 }
@@ -1679,6 +1711,11 @@ pub fn reap() -> usize {
         let _ = DEAD_TASKS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |d| Some(d.saturating_sub(dead.len())));
     });
     let n = dead.len();
+    // Heap measurement: the ended tasks' counters before they go.
+    #[cfg(selftest)]
+    for t in dead.iter() {
+        crate::memory::heapacct::task_dead(&t.name, t.process.is_none(), &t.heapacct);
+    }
     drop(dead); // stacks unmapped, frames returned (with interrupts enabled)
     crate::user::prof::stop(crate::user::prof::REAP, t0);
     n

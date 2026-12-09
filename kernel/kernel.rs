@@ -325,6 +325,8 @@ pub extern "sysv64" fn kernel_main(
         input::start_repeat_task();
         user::ublk::start_monitor();
         let ok = user::soak_run(secs, seed, ram);
+        // Heap measurement of the soak – the [RESULT-MEM] line.
+        memory::heapacct::report();
         let ok = selftest::finish() && ok;
         selftest::exit_if_autotest(ok);
     }
@@ -448,6 +450,8 @@ pub extern "sysv64" fn kernel_main(
         if !selftest::looping() {
             fs::desofs::restart::prepare();
         }
+        // Heap measurement of the whole run – the [MEM] lines and [RESULT-MEM].
+        memory::heapacct::report();
         serial_println!("[DeSo OS] Self-tests finished");
         selftest::check_loop_name();
         let ok = selftest::finish();

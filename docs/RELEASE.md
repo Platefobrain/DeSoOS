@@ -314,11 +314,87 @@ timings move by ±15% from run to run on the same build).
   there is a ping of the router (no download server); no random allocation failures (fault injection) and no
   `sysfuzz` worker yet
 - RAM disks (`desofs ramdisk`) cannot be removed – their memory comes back at the next start
+- the kernel heap is only measured (self-test build, `[RESULT-MEM]`): no limit per syscall, kernel task or
+  interrupt yet – only the 8 MiB reserve in front of allocating syscalls
 - soak leak checks compare kernel counters and handle counts at checkpoints (with tolerances: free frames 1 MiB,
   kernel heap 512 KiB, the console scrollback counted apart) – no per-allocation tracking like kmemleak; a slow leak
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
 
 ---
+
+## v0.90.4 — 2026-12-09
+
+**Status: the kernel heap is measured in the self-test build (per syscall, kernel task and interrupt); nothing
+changes in the normal image. Stable on QEMU (TCG and KVM).**
+
+### What is new (details: `CHANGELOG.md`)
+
+- `kernel/memory/heapacct.rs` (only `--cfg selftest`): counters at `GlobalAlloc::alloc` / `dealloc` only, per task
+  (`call_*` for the current syscall, `life_*`), per CPU for interrupts, `LIVE` / `PEAK_LIVE` / `PEAK_USED`, a table
+  per syscall number; `[MEM]` and `[RESULT-MEM]` lines.
+- ALLOC TEST 6/6: the measurement itself, 10 cases.
+
+### What the numbers mean
+
+- `alloc` – bytes a syscall (or a kernel task, an interrupt) allocated itself, frees not counted; exact, an upper
+  bound of what the call added. It does not include work the call left to others (a kernel task woken by it) nor
+  interrupts – those have their own numbers. The limits will be based on it.
+- `rise` – the highest "allocated minus freed by the same task" during the call; too low when the call frees blocks
+  someone else allocated, too high when others free the task's blocks (ALLOC TEST's producers: `rise` ≈ `alloc`
+  ≈ 24.9 MiB, because consumers free their blocks). Next to `alloc` it shows how much `alloc` overstates loops like
+  "allocate, copy, free".
+- `PEAK_LIVE` – the highest number of bytes held by callers, by the accounting points (after the allocator returns a
+  block; before a block goes back). Exact for that logical state – not a perfect snapshot of operations in flight.
+- `PEAK_USED` – the heap's own highest `used` (blocks waiting in the CPU lists included), under the heap lock.
+- `heap_free_min_kib` – 64 MiB minus `PEAK_LIVE`: the least free heap by `LIVE`; not guaranteed to be the least
+  value the gate saw (the gate reads `used − cached`, which differs while operations are in flight).
+- `reserve_margin_min_kib` – what was left above the 8 MiB kernel reserve at the peak (computed in i128);
+  **negative = the kernel went into the reserve**.
+- `live_drift_b` – `LIVE − (used − cached)` at the end. A small negative value is normal (blocks in flight); a
+  positive one, or a large one that grows over a soak, means a path counts wrong.
+- `over_admit` – syscalls behind the gate with `alloc` above its 128 KiB request; `ungated_alloc` – syscalls outside
+  the gate that allocated at all.
+- `overflow` – saturated counters (task, interrupt, `LIVE`, table); `reliable=no` – do not use the numbers.
+- All in `block_size` bytes: a 30 KiB block counts as 32 KiB (its class).
+
+### Tests
+
+- `tests/test.sh` (TCG, 4 CPUs): **PASS**, 570 s, 50/50 suites (ALLOC TEST 6/6), ABI host 5/5, IVRS host 9/9, pkg
+  host 6/6, names host 5/5, audio WAV 1/1 (1000.00 Hz), audio without MSI 1/1, **398 tests**, soak leaks 0, errors 0.
+- `ACCEL=kvm tests/test.sh`: **PASS**, 468 s, the same counts, soak leaks 0, errors 0. The measurement costs no
+  visible time (v0.90.3: 578 s / 466 s).
+- After a plain `./build.sh`: `nm build/kernel.elf | grep -ci heapacct` → **0**; the normal kernel image 8920 KiB
+  (the self-test one 12700 KiB).
+- Mutants not run (nothing in the GUI or the sound service changed).
+
+### The first numbers (`[RESULT-MEM]`)
+
+| run | heap peak LIVE / USED | least free | above the reserve | refused | the most `alloc` in one call | over_admit | ungated_alloc | irq rise | live_drift_b | overflow |
+|---|---|---|---|---|---|---|---|---|---|---|
+| self-tests, TCG | 57253 / 57893 KiB | 8282 KiB | **90 KiB** | 8 | write 609 KiB | 3 | 17 | 0 | 0 | 0 |
+| self-tests, KVM | 57269 / 58006 KiB | 8266 KiB | **74 KiB** | 8 | time_set 429 KiB | 3 | 17 | 0 | 0 | 0 |
+| soak, TCG | 9467 / 10110 KiB | 56068 KiB | 47876 KiB | 0 | sysctl 13250 KiB | 3 | 7 | 0 | 0 | 0 |
+| soak, KVM | 9537 / 10247 KiB | 55998 KiB | 47806 KiB | 0 | sysctl 13823 KiB | 3 | 7 | 0 | 0 | 0 |
+
+All `reliable=yes`. What they say (KVM `[MEM]` lines, `logs/test.log`, `logs/test-soak.log`):
+
+- The kernel never went into its 8 MiB reserve, but in the self-tests (oomtest fills the heap up to the gate) it
+  came within **74–90 KiB** of it: the gate lets calls through up to 56 MiB − 128 KiB, and what got through after
+  that took the heap ~40–55 KiB further.
+- **Gated syscalls above the gate's 128 KiB** (`over_admit` = 3): `spawn` / `spawn_ex` up to 308 KiB (`rise` only
+  4–10 KiB), `write` up to 188 KiB (self-tests) and 714 KiB (soak, `rise` 589 KiB), `open` 432 KiB and `read` 161
+  KiB (soak).
+- **Ungated syscalls that allocate** (`ungated_alloc` 17 / 7): `sysctl` up to 13.8 MiB in the soak (`rise` only 192
+  KiB – what it allocates it frees again within the call), `unlink` 675 KiB (`rise` 537 KiB, soak), `time_set` 429 KiB (`rise` 25 KiB),
+  `munmap` 96 KiB, `close` 4 KiB, and a few with 0–3 KiB.
+- **Interrupts:** CPU 0 allocated 191 KiB in all, but never held anything after returning (`rise` 0 on every CPU).
+- **Kernel tasks:** in the self-tests the top 5 are the boot task (it runs the tests: 18.7 MiB) and ALLOC TEST's
+  producers; in the soak, after the boot task (8 MiB), the largest peak is `usb-disks` (6 KiB).
+- `live_drift_b` = 0 at the end of both runs: no path counts wrong.
+- Before delivery: the kernel type-checked with and without `--cfg selftest` (no warnings; without it the
+  measurement is not compiled at all); the counter arithmetic compiled for the build host and run with its edge
+  values (u64::MAX, i64::MIN / MAX, `LIVE` at 0, `PEAK_LIVE` above the heap and at u64::MAX): all pass – and with
+  wrapping additions and an i64 margin put in, 5 of them fail.
 
 ## v0.90.3 — 2026-12-09
 

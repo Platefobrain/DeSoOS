@@ -76,6 +76,11 @@ pub mod level {
     /// lock held with interrupts enabled (an interrupt nests at
     /// any point in code with IF = 1).
     pub const TEST_IRQ: u8 = 220;
+    /// Heap measurement (memory/heapacct.rs, selftest build only): the ended kernel
+    /// tasks with the highest heap use – taken by reap and the report, a leaf without
+    /// allocation, never in an interrupt.
+    #[cfg(selftest)]
+    pub const HEAPACCT: u8 = 224;
     /// Process exit log – written from interrupts (killing a
     /// ring-3 process) and from syscalls without the BKL; a leaf, no allocation.
     pub const EXIT_LOG: u8 = 225;

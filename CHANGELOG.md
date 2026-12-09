@@ -2,6 +2,29 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.90.4 — 2026-12-09 (kernel heap measurement in the self-test build)
+
+Before the kernel heap gets limits per syscall, kernel task and interrupt, the self-test build measures how much
+each of them allocates. It only measures – the normal image is unchanged (`nm build/kernel.elf | grep -ci heapacct`
+gives 0 after a plain `./build.sh`) and no allocator decision depends on it.
+
+- **What is counted** (`kernel/memory/heapacct.rs`, in the allocator's `block_size` bytes): per syscall `alloc`
+  (bytes the task allocated itself, exact) and `rise` (highest allocated-minus-freed, approximate); per kernel task
+  the same over its whole life; per CPU the same for hardware interrupts (never charged to the interrupted task);
+  `LIVE` / `PEAK_LIVE` (bytes held by callers and their peak) and `PEAK_USED` (the heap's own `used` peak).
+- **Counted exactly once:** only at the two entries of `GlobalAlloc` (after a non-null pointer; before a block goes
+  back), never in the per-CPU list refill and drain. The counters live in the task, so a syscall that sleeps and
+  wakes on another CPU is counted whole.
+- **No silent wrap:** every counter saturates – the overflow counters too – and a result with an overflow (or a peak
+  above the heap) is `reliable=no`.
+- **The result:** `[MEM]` lines (every syscall used, the 5 kernel tasks with the highest peak, interrupts per CPU)
+  and `[RESULT-MEM] … heap_free_min_kib=… reserve_margin_min_kib=… over_admit=… ungated_alloc=… live_drift_b=…
+  overflow=… reliable=…` at the end of the self-tests and of the soak; `tests/test.sh` shows both.
+- **ALLOC TEST 6/6** (new, one line): 10 cases – a real `write` through `syscall_dispatch` (pipetest), a free before
+  an allocation, someone else's free, the timer interrupt, a kernel task's peak, a scope across a switch, two CPUs
+  at once, a known sequence (exact numbers), overflow and the arithmetic at u64 / i64 edges, every allocator path
+  (list hit, refill, large block, drain) counted once. 398 tests.
+
 ## v0.90.3 — 2026-12-09 (lock detector: a verdict never carries over to a new holder)
 
 From a code review of v0.90.2: when a window closed, the verdict was about the holder seen up to its end, but the

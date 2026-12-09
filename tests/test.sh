@@ -558,6 +558,14 @@ grep -a "^\[RESULT-FS\]" "$LOG2" | tail -n1 | tr -d '\r' | sed "s/\$/ accel=$ACC
 grep -a "^\[RESULT-FS-PROF\]" "$LOG2" | tr -d '\r' || true
 # The short soak – the [RESULT-SOAK] line (tests/soak.sh adds the QEMU configuration).
 grep -a "^\[RESULT-SOAK\]" "$ROOT/logs/test-soak.out" 2>/dev/null | tail -n1 || true
+# The kernel heap measurement (memory/heapacct.rs) – [RESULT-MEM] of the self-test run and of
+# the short soak.  reliable=no (a counter overflowed, or the peak is above the heap) means the
+# numbers must not be used.
+grep -a "^\[RESULT-MEM\]" "$LOG" | tail -n1 | tr -d '\r' | sed "s/\$/ run=boot accel=$ACCEL cpus=$SMP/" || true
+grep -a "^\[RESULT-MEM\]" "$ROOT/logs/test-soak.out" 2>/dev/null | tail -n1 || true
+if grep -aq "^\[RESULT-MEM\].* reliable=no" "$LOG" "$ROOT/logs/test-soak.out" 2>/dev/null; then
+  echo "MEM: the heap measurement is UNRELIABLE (reliable=no above) - do not use these numbers"
+fi
 # Loop mode – rounds passed and round times.
 grep -a "^\[RESULT-LOOP\]" "$LOG" | tail -n1 || true
 grep -a "^\[LOOP\] .*FAILED" "$LOG" | tail -n1 || true

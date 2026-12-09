@@ -92,6 +92,12 @@ const _: () = assert!(
 );
 
 
+/// Name of a syscall number (heap measurement, memory/heapacct.rs).
+#[cfg(selftest)]
+pub fn label(nr: usize) -> &'static str {
+    if nr < SYSCALLS { NAMES[nr] } else { "?" }
+}
+
 /// [call count, cycles] for each category; one block per CPU.
 struct Slot([AtomicU64; 2 * N]);
 
