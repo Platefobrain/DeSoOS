@@ -320,6 +320,25 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.90.3 — 2026-12-09
+
+**Status: one fix in the lock detector (a verdict never carries over to a new holder). Stable on QEMU (TCG and KVM).**
+
+### What is new (details: `CHANGELOG.md`)
+
+- `Watch::step`: after a window closes, the next snapshot must have the same holders as the verdict; otherwise
+  not judged yet.
+- LOCK TEST 7 window check: 11 cases (one new).
+
+### Tests
+
+- `tests/test.sh` (TCG, 4 CPUs): **PASS**, 578 s, 50/50 suites (LOCK TEST 7/7), ABI host 5/5, IVRS host 9/9, pkg
+  host 6/6, names host 5/5, audio WAV 1/1 (1000.00 Hz), audio without MSI 1/1, **397 tests**, soak leaks 0, errors 0.
+- `ACCEL=kvm tests/test.sh`: **PASS**, 466 s, the same counts, soak leaks 0, errors 0.
+- Mutants not run (nothing in the GUI or the sound service changed).
+- Before delivery: the kernel type-checked with and without `--cfg selftest` (no new warnings); `Watch` and its
+  window check compiled for the build host and run: 11/11 – and with the old line put back, the new case fails.
+
 ## v0.90.2 — 2026-12-09
 
 **Status: the lock detector judges the holder by the last window of the wait, not by its start. Stable on QEMU (TCG

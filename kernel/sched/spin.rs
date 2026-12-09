@@ -227,7 +227,9 @@ impl Watch {
             self.verdict = if ran { Verdict::Ran } else { Verdict::Stopped };
         }
         self.measured = len;
-        if !self.snap(now, &mask, &act) {
+        // The next window's snapshot reads the holders again: a lock that changed hands just
+        // now (to or from nobody too) has a new holder the verdict is not about.
+        if !self.snap(now, &mask, &act) || self.mask != m {
             self.verdict = Verdict::Pending;
             self.measured = 0;
         }
@@ -405,6 +407,18 @@ pub fn window_check() -> Result<usize, &'static str> {
     let mut x = Watch::new(2_000_000);
     x.step(0, mask, act);
     check(x.verdict == Verdict::Pending && !x.fresh, "mask changed during the snapshot: not taken")?;
+    // The holder is the same to the window's end, and changes just before the next snapshot:
+    // the verdict about the old holder is dropped (the new one is not judged yet).
+    let reads = Cell::new(0u32);
+    let late = || {
+        reads.set(reads.get() + 1);
+        if reads.get() <= 4 { 1 << 1 } else { 1 << 2 }
+    };
+    let mut y = Watch::new(2_000_000);
+    y.step(0, &late, act); // snapshot: reads 1, 2
+    work[1].set(9);
+    y.step(1005 * ms, &late, act); // window end: reads 3, 4 (same holder) – snapshot: 5, 6 (new)
+    check(y.verdict == Verdict::Pending && y.mask == 1 << 2 && y.measured == 0, "holder changed right after the window: not judged")?;
     // The window is half the time to the report, 50 ms … 1 s.
     check(
         Watch::new(150_000).window == 75_000 && Watch::new(20_000).window == 50_000 && Watch::new(10_000_000).window == 1_000_000,

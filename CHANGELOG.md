@@ -2,6 +2,16 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.90.3 — 2026-12-09 (lock detector: a verdict never carries over to a new holder)
+
+From a code review of v0.90.2: when a window closed, the verdict was about the holder seen up to its end, but the
+next window's snapshot read the holders again – a lock that changed hands exactly then got the new holder recorded
+with the old holder's verdict ("ran"), so a frozen new holder could have had the 10 s panic instead of 60 s. Now the
+snapshot's mask must be the one the verdict is about (also to or from nobody); otherwise "not judged yet".
+
+- Window check of LOCK TEST 7: 11 cases (new: the holder the same to the window's end, changed just before the next
+  snapshot – not judged). The same check fails on v0.90.2's code (run on the build host). Still 397 tests.
+
 ## v0.90.2 — 2026-12-09 (lock reports judge the holder by the last window of the wait)
 
 From a code review of v0.90.1: the detector took one snapshot of the holder's work when a wait began, so one timer
