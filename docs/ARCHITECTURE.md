@@ -132,7 +132,9 @@ part. Protection: NX, SMEP, SMAP, CR0.WP, W^X for programs.
   the block goes back) – never in the CPU lists' refill and drain, which move blocks inside the allocator; `PEAK_USED`
   only next to `USED.store`. The task's counters live in the task (written through the CPU's current-task pointer
   with IF = 0), interrupt allocations go to the CPU. Every counter saturates, overflow counters too; an overflow
-  marks the result unreliable. Limits: no owner per block (no headers, a block table would change what is measured),
+  marks the result unreliable. The arithmetic – saturating additions, `LIVE`'s add and remove, the margin
+  in i128, the overflow counters – is in `heapacct_math.rs`, one source: the kernel includes it and MEM HOST TEST compiles
+  it for the build host (with a broken copy that must fail). Limits: no owner per block (no headers, a block table would change what is measured),
   so `alloc` does not include work a call leaves to other tasks, and `rise` is too low when a task frees others'
   blocks and too high when others free the task's blocks (a producer and its consumer). The normal image has none of
   it.

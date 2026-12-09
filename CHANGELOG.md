@@ -2,6 +2,26 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.90.5 — 2026-12-09 (heap measurement tests: a real sleep, two CPUs, the overflow counters; MEM HOST TEST)
+
+From a code review of v0.90.4: three cases of ALLOC TEST 6/6 did not require what they were meant to check.
+
+- **Case 6** – a kernel task now really sleeps (1 ms at a time, up to 1000 times) inside its scope until it wakes
+  on another CPU; with 2+ CPUs not moving is a FAIL (before: `yield` only, and "not seen" still passed). The test
+  task waits in turns – asleep, so a task that slept elsewhere wakes on CPU 0, and busy, so one that slept on CPU 0
+  wakes elsewhere. Sleeping allocates nothing, so the scope is still checked to the byte.
+- **Case 7** – with 2+ CPUs the two tasks must run on two different CPUs (up to 5 tries; before: one was enough), and
+  both must have seen the two blocks held at the same time.
+- **Case 9** – also the overflow counters' functions (a task's / an interrupt's, `LIVE`, table, dead tasks) at
+  u64::MAX − 1 and u64::MAX, and `LIVE`'s own add and remove (below zero, past u64::MAX, above the heap) – on local
+  counters; the real ones at u64::MAX would spoil the run's `[RESULT-MEM]`.
+- **One source for the arithmetic:** `kernel/memory/heapacct_math.rs` (saturating additions, `LIVE`'s add and remove,
+  the margin, the overflow counters), included by `heapacct.rs`.
+- **MEM HOST TEST** (new, `tests/memhost.sh`, before QEMU): that file compiled for the host – 5 parts at the edges,
+  including `LIVE` from 4 threads at once – and 6/6: a broken copy (wrapping additions, an i64 margin, a wrapping
+  counter, `LIVE` below zero) must fail; a copy that passes, or cannot be made, fails the test. Counted like the other
+  host tests: 404 tests (398 + 6), the summary shows "MEM host: 6/6".
+
 ## v0.90.4 — 2026-12-09 (kernel heap measurement in the self-test build)
 
 Before the kernel heap gets limits per syscall, kernel task and interrupt, the self-test build measures how much

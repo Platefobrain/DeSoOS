@@ -44,119 +44,11 @@ use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 use crate::arch::x86_64::percpu::PerCpu;
 
 // ------------------------------------------------------------
-// Pure arithmetic (no state – also checked on the host and in ALLOC TEST 6/6)
+// Arithmetic and saturating counters – heapacct_math.rs (one source, also compiled for the
+// build host by MEM HOST TEST)
 // ------------------------------------------------------------
 
-/// `a + b`, saturating; `true` when it saturated.
-pub fn sat_add(a: u64, b: u64) -> (u64, bool) {
-    match a.checked_add(b) {
-        Some(v) => (v, false),
-        None => (u64::MAX, true),
-    }
-}
-
-/// `run + size`, saturating at i64::MAX; `true` when it saturated.
-pub fn run_add(run: i64, size: u64) -> (i64, bool) {
-    match i64::try_from(size).ok().and_then(|s| run.checked_add(s)) {
-        Some(v) => (v, false),
-        None => (i64::MAX, true),
-    }
-}
-
-/// `run − size`, saturating at i64::MIN; `true` when it saturated.
-pub fn run_sub(run: i64, size: u64) -> (i64, bool) {
-    match i64::try_from(size).ok().and_then(|s| run.checked_sub(s)) {
-        Some(v) => (v, false),
-        None => (i64::MIN, true),
-    }
-}
-
-/// The new `rise`: the highest positive `run` so far (never above `run` when it moves).
-pub fn rise_after(rise: u64, run: i64) -> u64 {
-    if run > 0 {
-        rise.max(run as u64)
-    } else {
-        rise
-    }
-}
-
-/// One set of counters: `alloc`, `run`, `rise`.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub struct Acc {
-    pub alloc: u64,
-    pub run: i64,
-    pub rise: u64,
-}
-
-impl Acc {
-    /// An allocation of `size`; returns how many counters saturated (0, 1 or 2).
-    pub fn on_alloc(&mut self, size: u64) -> u64 {
-        let (a, sa) = sat_add(self.alloc, size);
-        let (r, sr) = run_add(self.run, size);
-        self.alloc = a;
-        self.run = r;
-        self.rise = rise_after(self.rise, r);
-        sa as u64 + sr as u64
-    }
-
-    /// A free of `size`; returns how many counters saturated (0 or 1).
-    pub fn on_free(&mut self, size: u64) -> u64 {
-        let (r, s) = run_sub(self.run, size);
-        self.run = r;
-        s as u64
-    }
-}
-
-/// `LIVE` after an allocation: None = it would pass u64::MAX (a measurement error).
-pub fn live_add(live: u64, size: u64) -> Option<u64> {
-    live.checked_add(size)
-}
-
-/// `LIVE` after a free: None = it would go below zero (a measurement error).
-pub fn live_sub(live: u64, size: u64) -> Option<u64> {
-    live.checked_sub(size)
-}
-
-/// The least free heap by the logical `LIVE` state, in KiB (never wraps).
-pub fn free_min_kib(heap_max: u64, peak_live: u64) -> u64 {
-    heap_max.saturating_sub(peak_live) / 1024
-}
-
-/// How much was left above the kernel reserve at the peak, in KiB; negative = the kernel
-/// went into the reserve.  In i128: every u64 fits, so nothing wraps (`as i64` would).
-pub fn margin_kib(heap_max: u64, peak_live: u64, reserve: u64) -> i128 {
-    (heap_max as i128 - peak_live as i128 - reserve as i128) / 1024
-}
-
-/// `LIVE − (used − cached)` in bytes, in i128.
-pub fn drift(live: u64, used: u64, cached: u64) -> i128 {
-    live as i128 - (used as i128 - cached as i128)
-}
-
-// ------------------------------------------------------------
-// Saturating counters
-// ------------------------------------------------------------
-
-/// +1 on a counter only this CPU writes (with IF = 0): stays at u64::MAX.
-fn sat_inc_local(c: &AtomicU64) {
-    c.store(c.load(Relaxed).saturating_add(1), Relaxed);
-}
-
-/// +n on a counter several CPUs write: a `fetch_update` loop, never `fetch_add`;
-/// stays at u64::MAX.  `true` when it saturated.
-fn sat_add_shared(c: &AtomicU64, n: u64) -> bool {
-    let mut hit = false;
-    let _ = c.fetch_update(Relaxed, Relaxed, |v| {
-        let (s, sat) = sat_add(v, n);
-        hit = sat;
-        Some(s)
-    });
-    hit
-}
-
-fn sat_inc_shared(c: &AtomicU64) {
-    sat_add_shared(c, 1);
-}
+include!("heapacct_math.rs");
 
 // ------------------------------------------------------------
 // Counters of a task and of a CPU's interrupts
@@ -256,17 +148,7 @@ static TABLE_OVERFLOW: AtomicU64 = AtomicU64::new(0);
 pub fn on_alloc(size: usize) {
     let size = size as u64;
     crate::arch::x86_64::interrupts::without_interrupts(|| {
-        // `now` from the value the atomic operation returned – never a second read of LIVE.
-        match LIVE.fetch_update(Relaxed, Relaxed, |v| live_add(v, size)) {
-            Ok(prev) => {
-                let now = prev + size; // checked_add above succeeded
-                PEAK_LIVE.fetch_max(now, Relaxed);
-                if now > crate::memory::heap::HEAP_MAX_SIZE as u64 {
-                    sat_inc_shared(&LIVE_OVERFLOW);
-                }
-            }
-            Err(_) => sat_inc_shared(&LIVE_OVERFLOW), // LIVE unchanged
-        }
+        live_on_alloc(&LIVE, &PEAK_LIVE, &LIVE_OVERFLOW, size, crate::memory::heap::HEAP_MAX_SIZE as u64);
         charge(size, true);
     });
 }
@@ -277,9 +159,7 @@ pub fn on_alloc(size: usize) {
 pub fn on_free(size: usize) {
     let size = size as u64;
     crate::arch::x86_64::interrupts::without_interrupts(|| {
-        if LIVE.fetch_update(Relaxed, Relaxed, |v| live_sub(v, size)).is_err() {
-            sat_inc_shared(&LIVE_OVERFLOW); // LIVE unchanged
-        }
+        live_on_free(&LIVE, &LIVE_OVERFLOW, size);
         charge(size, false);
     });
 }

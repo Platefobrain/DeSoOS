@@ -322,6 +322,30 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.90.5 — 2026-12-09
+
+**Status: the heap measurement's tests require what they check (a real sleep onto another CPU, two CPUs at once, the
+overflow counters at u64::MAX); its arithmetic is also tested on the host. Stable on QEMU (TCG and KVM).**
+
+### What is new (details: `CHANGELOG.md`)
+
+- ALLOC TEST 6/6: case 6 – a real sleep, waking on another CPU required (2+ CPUs); case 7 – two different CPUs
+  required, both blocks held at once; case 9 – the overflow counters and `LIVE`'s edges.
+- `kernel/memory/heapacct_math.rs`: the arithmetic in one file, included by the kernel.
+- MEM HOST TEST (`tests/memhost.sh`): that file on the host, 6 parts, the last one a broken copy that must fail.
+
+### Tests
+
+- `tests/test.sh` (TCG, 4 CPUs): **PASS**, 571 s, 50/50 suites, ABI host 5/5, IVRS host 9/9, pkg host 6/6, names host
+  5/5, **MEM host 6/6** (the broken copy caught by 5 of 5 parts), audio WAV 1/1 (1000.26 Hz), audio without MSI 1/1,
+  **404 tests**, soak leaks 0, errors 0.
+- `ACCEL=kvm tests/test.sh`: **PASS**, 468 s, the same counts, soak leaks 0, errors 0. ALLOC TEST 6/6 (KVM): the
+  sleeping task woke on another CPU after 49 sleeps (CPU 0 → 3).
+- `[RESULT-MEM]` as in v0.90.4 (self-tests: 74 KiB above the reserve on both TCG and KVM, `over_admit` 3,
+  `ungated_alloc` 17; soak: `sysctl` up to 14.5 MiB in one call), all `reliable=yes`, `live_drift_b` 0.
+- Before delivery: the kernel type-checked with and without `--cfg selftest` (no warnings); `tests/memhost.sh` run on
+  the build host: 6/6, the broken copy caught by 5 of 5 parts; with one pattern made unfindable, the script fails.
+
 ## v0.90.4 — 2026-12-09
 
 **Status: the kernel heap is measured in the self-test build (per syscall, kernel task and interrupt); nothing

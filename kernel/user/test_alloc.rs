@@ -529,11 +529,13 @@ pub fn self_test() {
     //    counters of the task it ran in exactly; the global peak is only an extra check.
     let Some(m) = measure_cases() else { return };
     serial_println!(
-        "[ALLOC TEST] 6/6 heap measurement, 10 cases: write {} calls alloc_max {} B, scope across a CPU change {}, \
-CPU lists {}, refill/drain of {} blocks counted once, overflow 0 PASS",
+        "[ALLOC TEST] 6/6 heap measurement, 10 cases: write {} calls alloc_max {} B, slept {} x 1 ms until CPU {} -> {}, \
+CPU lists {}, refill/drain of {} blocks counted once, overflow counters stop at u64::MAX PASS",
         m.write_calls,
         m.write_max,
-        if m.migrated { "yes" } else { "not seen" },
+        m.sleeps,
+        m.from,
+        m.to,
         if m.cache_on { "on" } else { "off" },
         m.batch
     );
@@ -584,7 +586,9 @@ fn spin_until(ms: u64, mut cond: impl FnMut() -> bool) -> bool {
 struct Measured {
     write_calls: u64,
     write_max: u64,
-    migrated: bool,
+    sleeps: u64,
+    from: u64,
+    to: u64,
     cache_on: bool,
     batch: u32,
 }
@@ -657,12 +661,42 @@ fn m5_task(_: usize) {
     M5[3].store(1, Ordering::SeqCst);
 }
 
+// Case 6: a kernel task that really sleeps inside its scope, until it wakes on another CPU.
+static M6: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+const M6_SIZE: usize = 1000;
+const M6_SLEEPS: u64 = 1000;
+
+fn m6_task(_: usize) {
+    acct::scope_begin();
+    let p1 = take(M6_SIZE);
+    let (cpu0, mut cpu1) = (cpu::id(), cpu::id());
+    let mut sleeps = 0;
+    // Sleeping allocates nothing (the sleep queue's links live in the task).
+    while sleeps < M6_SLEEPS && cpu1 == cpu0 {
+        crate::time::sleep_ms(1);
+        sleeps += 1;
+        cpu1 = cpu::id();
+    }
+    let p2 = take(M6_SIZE);
+    let s = acct::scope_read();
+    give(p1, M6_SIZE);
+    give(p2, M6_SIZE);
+    M6[0].store(s.alloc, Ordering::SeqCst);
+    M6[1].store(s.run as u64, Ordering::SeqCst);
+    M6[2].store(cpu0 as u64, Ordering::SeqCst);
+    M6[3].store(cpu1 as u64, Ordering::SeqCst);
+    M6[4].store(sleeps, Ordering::SeqCst);
+    M6[5].store(1, Ordering::SeqCst);
+}
+
 // Case 7: two tasks hold N bytes at the same time.
 static M7_READY: AtomicU64 = AtomicU64::new(0);
 static M7_GO: AtomicU64 = AtomicU64::new(0);
 static M7_DONE: AtomicU64 = AtomicU64::new(0);
 static M7_LIVE: AtomicU64 = AtomicU64::new(0);
 static M7_CPUS: AtomicU64 = AtomicU64::new(0);
+/// Tasks that saw both blocks held at once (each counts itself once).
+static M7_BOTH: AtomicU64 = AtomicU64::new(0);
 static M7_S: [[AtomicU64; 3]; 2] = [const { [const { AtomicU64::new(0) }; 3] }; 2];
 const M7_SIZE: usize = 64 * 1024;
 
@@ -673,9 +707,11 @@ fn m7_task(i: usize) {
         let s = acct::scope_read();
         M7_CPUS.fetch_or(1 << cpu::id(), Ordering::SeqCst);
         M7_READY.fetch_add(1, Ordering::SeqCst);
-        spin_until(10_000, || M7_READY.load(Ordering::SeqCst) >= 2);
-        // Both hold their block now.
-        M7_LIVE.fetch_max(acct::live(), Ordering::SeqCst);
+        if spin_until(10_000, || M7_READY.load(Ordering::SeqCst) >= 2) {
+            // Both hold their block now (each counted itself only after taking it).
+            M7_BOTH.fetch_add(1, Ordering::SeqCst);
+            M7_LIVE.fetch_max(acct::live(), Ordering::SeqCst);
+        }
         spin_until(10_000, || M7_GO.load(Ordering::SeqCst) != 0);
         give(p, M7_SIZE);
         store_scope(&M7_S[i], s);
@@ -753,47 +789,70 @@ fn measure_cases() -> Option<Measured> {
     let peak = r0 + 3 * bs(M5_SIZE) as i64;
     mcheck!(r1 == r0 && rise as i64 >= peak, "case 5: life run {} -> {}, rise {} (expected the same run, rise >= {})", r0, r1, rise, peak);
 
-    // 6. A scope across a switch (and, if the scheduler moves us, another CPU).
-    acct::scope_begin();
-    let p1 = take(1000);
-    let cpu0 = cpu::id();
-    let mut moved = false;
-    for _ in 0..400 {
-        crate::sched::yield_now();
-        if cpu::id() != cpu0 {
-            moved = true;
-            break;
-        }
+    // 6. A scope across a real sleep, waking on another CPU: a kernel task sleeps 1 ms at a
+    //    time (up to 1000 times) until the scheduler runs it on a different CPU – required
+    //    when there are 2+ CPUs; the scope must hold both allocations, before and after.
+    for a in M6.iter() {
+        a.store(0, Ordering::SeqCst);
     }
-    let p2 = take(1000);
-    let s6 = acct::scope_read();
-    give(p1, 1000);
-    give(p2, 1000);
-    mcheck!(s6.alloc == 2 * bs(1000) && s6.run == 2 * bs(1000) as i64, "case 6: {:?} (expected alloc and run {})", s6, 2 * bs(1000));
+    mcheck!(crate::sched::spawn("acct-sleep", m6_task, 0).is_ok(), "case 6: spawn");
+    // A woken task goes to the waking CPU if it is idle (the PIT tick: CPU 0), otherwise to
+    // the first idle CPU.  So we wait in turns of 50 ms: asleep (CPU 0 idle – a task that slept
+    // elsewhere comes to CPU 0) and busy (this task keeps CPU 0 – one that slept on CPU 0 wakes
+    // elsewhere).
+    let end6 = ticks() + 20_000;
+    let mut busy = false;
+    while M6[5].load(Ordering::SeqCst) == 0 && ticks() < end6 {
+        let until = ticks() + 50;
+        while M6[5].load(Ordering::SeqCst) == 0 && ticks() < until {
+            if busy {
+                crate::sched::yield_now();
+                core::hint::spin_loop();
+            } else {
+                crate::time::sleep_ms(1);
+            }
+        }
+        busy = !busy;
+    }
+    mcheck!(M6[5].load(Ordering::SeqCst) == 1, "case 6: task did not finish");
+    let (a6, r6) = (M6[0].load(Ordering::SeqCst), M6[1].load(Ordering::SeqCst) as i64);
+    let (from6, to6, sleeps6) = (M6[2].load(Ordering::SeqCst), M6[3].load(Ordering::SeqCst), M6[4].load(Ordering::SeqCst));
+    let moved = from6 != to6;
+    mcheck!(n == 1 || moved, "case 6: no wake-up on another CPU in {} sleeps (CPU {})", sleeps6, from6);
+    mcheck!(a6 == 2 * bs(M6_SIZE) && r6 == 2 * bs(M6_SIZE) as i64, "case 6: alloc {} run {} after sleeping CPU {} -> {} (expected {})", a6, r6, from6, to6, 2 * bs(M6_SIZE));
 
-    // 7. Two CPUs at once: each task has exactly its own N bytes.
-    for s in M7_S.iter() {
-        for a in s.iter() {
-            a.store(0, Ordering::SeqCst);
-        }
-    }
-    M7_READY.store(0, Ordering::SeqCst);
-    M7_GO.store(0, Ordering::SeqCst);
-    M7_DONE.store(0, Ordering::SeqCst);
-    M7_LIVE.store(0, Ordering::SeqCst);
-    M7_CPUS.store(0, Ordering::SeqCst);
-    mcheck!(crate::sched::spawn("acct-two", m7_task, 0).is_ok() && crate::sched::spawn("acct-two", m7_task, 1).is_ok(), "case 7: spawn");
-    let both = wait_for(10_000, || M7_LIVE.load(Ordering::SeqCst) != 0);
-    M7_GO.store(1, Ordering::SeqCst);
-    mcheck!(both && wait_for(10_000, || M7_DONE.load(Ordering::SeqCst) == 2), "case 7: tasks did not finish");
+    // 7. Two CPUs at once: each task has exactly its own N bytes, both blocks held at the same
+    //    time, on two different CPUs (2+ CPUs: up to 5 tries – the scheduler cannot be told
+    //    where to run a task).
     let b7 = bs(M7_SIZE);
-    for i in 0..2 {
-        let s = load_scope(&M7_S[i]);
-        mcheck!(s == acct::Scope { alloc: b7, run: b7 as i64, rise: b7 }, "case 7: task {} {:?} (expected exactly {} B)", i, s, b7);
+    let mut cpus7 = 0;
+    let mut tries7 = 0;
+    while tries7 < 5 && (tries7 == 0 || (n > 1 && cpus7 < 2)) {
+        tries7 += 1;
+        for s in M7_S.iter() {
+            for a in s.iter() {
+                a.store(0, Ordering::SeqCst);
+            }
+        }
+        M7_READY.store(0, Ordering::SeqCst);
+        M7_GO.store(0, Ordering::SeqCst);
+        M7_DONE.store(0, Ordering::SeqCst);
+        M7_LIVE.store(0, Ordering::SeqCst);
+        M7_CPUS.store(0, Ordering::SeqCst);
+        M7_BOTH.store(0, Ordering::SeqCst);
+        mcheck!(crate::sched::spawn("acct-two", m7_task, 0).is_ok() && crate::sched::spawn("acct-two", m7_task, 1).is_ok(), "case 7: spawn");
+        let both = wait_for(10_000, || M7_BOTH.load(Ordering::SeqCst) == 2);
+        M7_GO.store(1, Ordering::SeqCst);
+        mcheck!(wait_for(10_000, || M7_DONE.load(Ordering::SeqCst) == 2), "case 7: tasks did not finish");
+        mcheck!(both, "case 7: the two blocks were not held at the same time ({} of 2 tasks saw both)", M7_BOTH.load(Ordering::SeqCst));
+        for i in 0..2 {
+            let s = load_scope(&M7_S[i]);
+            mcheck!(s == acct::Scope { alloc: b7, run: b7 as i64, rise: b7 }, "case 7: task {} {:?} (expected exactly {} B)", i, s, b7);
+        }
+        mcheck!(acct::peak_live() >= M7_LIVE.load(Ordering::SeqCst), "case 7: PEAK_LIVE {} below LIVE seen while both held ({})", acct::peak_live(), M7_LIVE.load(Ordering::SeqCst));
+        cpus7 = M7_CPUS.load(Ordering::SeqCst).count_ones();
     }
-    mcheck!(acct::peak_live() >= M7_LIVE.load(Ordering::SeqCst), "case 7: PEAK_LIVE {} below LIVE seen while both held ({})", acct::peak_live(), M7_LIVE.load(Ordering::SeqCst));
-    let cpus7 = M7_CPUS.load(Ordering::SeqCst).count_ones();
-    mcheck!(n == 1 || cpus7 >= 1, "case 7: no CPU recorded");
+    mcheck!(n == 1 || cpus7 >= 2, "case 7: both tasks ran on one CPU in {} tries", tries7);
 
     // 8. A known sequence: 64 + 32 + 16 KiB, free 32 KiB, 8 KiB.  PASS from the task's
     //    counters (exact); the global peak is an extra check only (others allocate too).
@@ -833,6 +892,46 @@ fn measure_cases() -> Option<Measured> {
         && sat.alloc == u64::MAX
         && sat.run == i64::MAX;
     mcheck!(edges, "case 9: counter arithmetic wrong at u64::MAX / i64::MIN / i64::MAX");
+    // The overflow counters themselves – the same functions on local counters (the real ones
+    // set to u64::MAX would spoil this run's [RESULT-MEM]): a task's / an interrupt's
+    // (`sat_inc_local`), LIVE_OVERFLOW / TABLE_OVERFLOW (`sat_inc_shared`), DEAD_OVERFLOW
+    // (`sat_add_shared`) – they reach u64::MAX and stay there.
+    let local = AtomicU64::new(u64::MAX - 1);
+    acct::sat_inc_local(&local);
+    let l1 = local.load(Ordering::SeqCst);
+    acct::sat_inc_local(&local);
+    let shared = AtomicU64::new(u64::MAX - 1);
+    acct::sat_inc_shared(&shared);
+    let s1 = shared.load(Ordering::SeqCst);
+    acct::sat_inc_shared(&shared);
+    let dead = AtomicU64::new(u64::MAX - 5);
+    let hit = acct::sat_add_shared(&dead, 10);
+    let errs = l1 == u64::MAX
+        && local.load(Ordering::SeqCst) == u64::MAX
+        && s1 == u64::MAX
+        && shared.load(Ordering::SeqCst) == u64::MAX
+        && hit
+        && dead.load(Ordering::SeqCst) == u64::MAX
+        && !acct::sat_add_shared(&AtomicU64::new(1), 2);
+    mcheck!(errs, "case 9: an overflow counter did not stop at u64::MAX");
+    // LIVE's own code on local counters: a free below zero and an add past u64::MAX leave it
+    // unchanged and count one overflow each; a value above the heap counts one too.
+    let (lv, pk, ov) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+    acct::live_on_free(&lv, &ov, 16);
+    let after_free = (lv.load(Ordering::SeqCst), ov.load(Ordering::SeqCst));
+    lv.store(u64::MAX - 8, Ordering::SeqCst);
+    acct::live_on_alloc(&lv, &pk, &ov, 16, 64 << 20);
+    let after_wrap = (lv.load(Ordering::SeqCst), ov.load(Ordering::SeqCst));
+    lv.store((64 << 20) - 8, Ordering::SeqCst);
+    acct::live_on_alloc(&lv, &pk, &ov, 16, 64 << 20);
+    let after_max = (lv.load(Ordering::SeqCst), pk.load(Ordering::SeqCst), ov.load(Ordering::SeqCst));
+    mcheck!(
+        after_free == (0, 1) && after_wrap == (u64::MAX - 8, 2) && after_max == ((64 << 20) + 8, (64 << 20) + 8, 3),
+        "case 9: LIVE edges free {:?} wrap {:?} above the heap {:?}",
+        after_free,
+        after_wrap,
+        after_max
+    );
 
     // 10. Every allocator path counted exactly once: (a) a block from a non-empty CPU
     //     list, (b) enough blocks of its class to empty the list and refill it, (c) a
@@ -865,5 +964,5 @@ fn measure_cases() -> Option<Measured> {
     mcheck!(held.iter().take(held_n).all(|&p| p != 0) && !big10.is_null() && !prime.is_null(), "case 10: allocation failed");
 
     crate::sched::reap();
-    Some(Measured { write_calls: c1 - c0, write_max: wmax, migrated: moved, cache_on: crate::memory::heap::heapacct_cache_on(), batch: held_n as u32 })
+    Some(Measured { write_calls: c1 - c0, write_max: wmax, sleeps: sleeps6, from: from6, to: to6, cache_on: crate::memory::heap::heapacct_cache_on(), batch: held_n as u32 })
 }
