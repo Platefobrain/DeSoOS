@@ -2,7 +2,8 @@
 # MEM HOST TEST: the kernel heap measurement's arithmetic (kernel/memory/heapacct_math.rs – the same
 # file the kernel includes) compiled for this computer with tests/memhost.rs – before QEMU, in seconds.
 # 1/6–5/6: the real file at its edges.  6/6: a broken copy (wrapping additions, an i64 margin, a
-# counter that wraps, a LIVE that goes below zero) must FAIL – if it passes, the checks prove nothing.
+# counter that wraps, a LIVE that goes below zero) must FAIL in all 5 parts – a part that lets it
+# through no longer checks what it says.
 # The QEMU half is ALLOC TEST 6/6.
 #
 #   tests/memhost.sh        (tests/test.sh runs it)
@@ -48,7 +49,13 @@ if [ "$broken" = 4 ]; then
     ok=0
   else
     caught=$(grep -c " FAIL$" "$OUT/broken.log" || true)
-    echo "[MEM HOST TEST] 6/6 a broken copy (wrapping add, i64 margin, wrapping counter, LIVE below zero) caught by ${caught} of 5 checks PASS"
+    if [ "$caught" = 5 ]; then
+      echo "[MEM HOST TEST] 6/6 a broken copy (wrapping add, i64 margin, wrapping counter, LIVE below zero) caught by all 5 checks PASS"
+    else
+      echo "[MEM HOST TEST] 6/6 the broken copy caught by only ${caught} of 5 checks - FAIL"
+      grep -a " PASS$" "$OUT/broken.log" || true
+      ok=0
+    fi
   fi
 fi
 [ "$ok" = 1 ]

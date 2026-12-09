@@ -322,6 +322,26 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.90.6 — 2026-12-09
+
+**Status: MEM HOST TEST requires the broken copy to be caught by all 5 parts. Stable on QEMU (TCG and KVM).**
+
+### What is new (details: `CHANGELOG.md`)
+
+- `tests/memhost.sh` 6/6: PASS only when the broken copy fails all 5 parts (before: any one); otherwise FAIL with the
+  parts that let it through.
+
+### Tests
+
+- `tests/test.sh` (TCG, 4 CPUs): **PASS**, 573 s, 50/50 suites, ABI host 5/5, IVRS host 9/9, pkg host 6/6, names host
+  5/5, **MEM host 6/6** ("caught by all 5 checks"), audio WAV 1/1 (1000.06 Hz), audio without MSI 1/1, **404 tests**,
+  soak leaks 0, errors 0.
+- `ACCEL=kvm tests/test.sh`: **PASS**, 469 s, the same counts, soak leaks 0, errors 0.
+- `[RESULT-MEM]` as before (self-tests 74 KiB above the reserve; soak `sysctl` up to 14.2 MiB in one call; the TCG
+  soak had `over_admit` 4 – which gated calls go over 128 KiB depends on the soak's random mix), all `reliable=yes`.
+- Before delivery: `tests/memhost.sh` run on the build host – 6/6, caught by all 5; with one check of `memhost.rs`
+  made unable to fail, the script fails ("caught by only 4 of 5").
+
 ## v0.90.5 — 2026-12-09
 
 **Status: the heap measurement's tests require what they check (a real sleep onto another CPU, two CPUs at once, the

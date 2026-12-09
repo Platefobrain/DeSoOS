@@ -2,6 +2,12 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.90.6 — 2026-12-09 (MEM HOST TEST: the broken copy must be caught by all 5 parts)
+
+From a code review of v0.90.5: `tests/memhost.sh` passed 6/6 when the broken copy of `heapacct_math.rs` failed at
+least one part – a part that had stopped checking anything would have gone unnoticed. Now all 5 parts must fail on
+it; otherwise 6/6 is a FAIL listing the parts that let it through. Still 404 tests.
+
 ## v0.90.5 — 2026-12-09 (heap measurement tests: a real sleep, two CPUs, the overflow counters; MEM HOST TEST)
 
 From a code review of v0.90.4: three cases of ALLOC TEST 6/6 did not require what they were meant to check.

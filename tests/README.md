@@ -58,7 +58,8 @@ MEM HOST TEST (`tests/memhost.sh`, `logs/test-mem.log`) compiles the kernel heap
 `kernel/memory/heapacct_math.rs`, the very file the kernel includes – for the host with `tests/memhost.rs`: 5 parts at
 the edges (u64::MAX − 1 / u64::MAX, i64::MIN / i64::MAX, LIVE below zero and past u64::MAX, a peak above the heap and at
 u64::MAX, the overflow counters, LIVE from 4 threads), and 6/6: a broken copy (wrapping additions, an i64 margin, a
-wrapping counter, LIVE below zero) must fail – if it passes, or cannot be made, the test fails.
+wrapping counter, LIVE below zero) must fail in all 5 parts – if a part lets it through, or the copy cannot be made,
+the test fails.
 
 PCI WAKE TEST (right after IOMMU TEST, before any service claims the network card): what `dev_claim` does to a device
 the firmware left asleep – the e1000e 00:03.0 is put in D3hot with memory decoding off, then `pci::Device::wake` must
