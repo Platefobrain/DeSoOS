@@ -216,8 +216,6 @@ pub fn on_free(size: usize) {
 // its noise) – so a call's `held` and `kept` are its own work.
 
 static DET_ALLOC: AtomicU64 = AtomicU64::new(0);
-static DET_LIVE: AtomicI64 = AtomicI64::new(0);
-static DET_PEAK: AtomicU64 = AtomicU64::new(0);
 static DET_SCOPES: AtomicU64 = AtomicU64::new(0);
 static GROW_REFUSED: AtomicU64 = AtomicU64::new(0);
 
@@ -239,15 +237,13 @@ fn detached_charge(size: u64, alloc: bool) {
         if sat_add_shared(&DET_ALLOC, size) {
             sat_inc_shared(&TABLE_OVERFLOW);
         }
-        let now = DET_LIVE.fetch_add(size as i64, Relaxed) + size as i64;
-        DET_PEAK.fetch_max(now.max(0) as u64, Relaxed);
-    } else {
-        DET_LIVE.fetch_sub(size as i64, Relaxed);
     }
 }
 
 /// While it lives, the current task's allocations are the kernel's own (see above).  Nested
-/// guards keep the outer state.
+/// guards keep the outer state.  The flag is in the task, so it follows the task across a
+/// switch or onto another CPU; interrupt handlers never see it (they are counted per CPU before
+/// this is looked at); two volumes growing at once are two tasks with their own flags.
 pub struct Detach {
     was: bool,
 }
@@ -825,12 +821,10 @@ pub fn report() {
     }
 
     serial_println!(
-        "[MEM] detached (DeSoFS cache index): grows={} refused={} alloc_kib={} live_kib={} peak_kib={}",
+        "[MEM] detached (DeSoFS cache index): grows={} refused={} alloc_kib={}",
         DET_SCOPES.load(Relaxed),
         GROW_REFUSED.load(Relaxed),
-        kib(DET_ALLOC.load(Relaxed)),
-        DET_LIVE.load(Relaxed).max(0) as u64 / 1024,
-        kib(DET_PEAK.load(Relaxed))
+        kib(DET_ALLOC.load(Relaxed))
     );
 
     let (res_now, res_under) = crate::memory::heap::reserved();

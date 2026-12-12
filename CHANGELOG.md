@@ -2,9 +2,29 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.90.11 — 2026-12-12 (heap reservations: no check against an old `used`)
+
+A fix after the review of v0.90.10, before syscalls reserve (plan `V091-PLAN-ver8`, §5 A).
+
+- **`heap::reserve`** (`kernel/memory/heap.rs`, also the normal image): it read `used` first and added to `RESERVED`
+  afterwards – a caller preempted in between could check against an old `used`, while another holder allocated and
+  dropped its ticket (`RESERVED` down, its blocks still in use), and get room that was gone. Now the bytes go into
+  `RESERVED` first, then `used` is read (acquire) and checked, and on failure they come out again; a holder allocates
+  before it drops its ticket and the drop is a release, so the check after the add sees those blocks. Two callers at
+  the very edge may both be refused (on the safe side). `USED` is written with release. Comments say why, and that the
+  CPU lists' bytes are an unlocked sum (bounded far below the 8 MiB reserve).
+- **DESOFS TEST 31**, third part (`reserve_race`): the heap promised away down to 640 KiB of room, 6 kernel tasks × 40
+  rounds reserve 192 KiB, allocate it holding the ticket, drop the ticket, keep the blocks a moment, free them; the
+  heap in use must never pass the limit minus the filler tickets (+1 MiB for the rest of the kernel), some
+  reservations must be refused, and at the end nothing is promised and nothing was given back twice. Still 404 tests.
+- `[MEM] detached …` keeps only `grows`, `refused`, `alloc_kib` (`live_kib` / `peak_kib` did not see the index freed
+  at unmount – the self-tests' 13 MiB was every test volume's growth added up). `Detach`'s comment says the flag is in
+  the task (it follows it across switches). ARCHITECTURE: the reservation order; the untested branch of `grow` (the
+  allocator gives more than asked and the cache budget cannot take it) named as untested.
+
 ## v0.90.10 — 2026-12-12 (heap reservations; the DeSoFS cache index grows only with room)
 
-The next part of v0.91.0 (plan `V091-PLAN-ver7`, §4 and §6.2.2). Also in the normal image.
+The next part of v0.91.0 (plan `V091-PLAN-ver7`, now `ver8`; §4 and §6.2.2). Also in the normal image.
 
 - **Reservations** (`kernel/memory/heap.rs`): `heap::reserve(bytes) -> Option<HeapTicket>` promises heap room before
   the work starts – used − cached + promised + bytes + the 8 MiB reserve must stay ≤ 64 MiB, checked and added in one

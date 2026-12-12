@@ -172,7 +172,7 @@ impl Heap {
                     }
 
                     self.used += size;
-                    USED.store(self.used, core::sync::atomic::Ordering::Relaxed);
+                    USED.store(self.used, core::sync::atomic::Ordering::Release);
                     #[cfg(selftest)]
                     super::heapacct::on_used(self.used);
                     return alloc_start as *mut u8;
@@ -298,7 +298,7 @@ impl Heap {
         }
 
         self.used -= size;
-        USED.store(self.used, core::sync::atomic::Ordering::Relaxed);
+        USED.store(self.used, core::sync::atomic::Ordering::Release);
         #[cfg(selftest)]
         super::heapacct::on_used(self.used);
         unsafe {
@@ -332,8 +332,8 @@ pub const KERNEL_RESERVE: usize = 8 * 1024 * 1024;
 /// kernel reserve.  Lock-free, a few loads; slightly stale values are fine – the
 /// reserve is far larger than any single request.
 pub fn admit(bytes: usize) -> bool {
-    let used = USED.load(core::sync::atomic::Ordering::Relaxed).saturating_sub(cached_bytes());
-    used.saturating_add(RESERVED.load(core::sync::atomic::Ordering::Relaxed))
+    let used = USED.load(core::sync::atomic::Ordering::Acquire).saturating_sub(cached_bytes());
+    used.saturating_add(RESERVED.load(core::sync::atomic::Ordering::Acquire))
         .saturating_add(bytes)
         .saturating_add(KERNEL_RESERVE)
         <= HEAP_MAX_SIZE
@@ -382,16 +382,48 @@ impl Drop for HeapTicket {
 
 /// Promises `bytes` if the heap (blocks in use, the CPU lists counted as free) plus everything
 /// already promised plus `bytes` stays below its maximum minus the kernel reserve.
+///
+/// The order matters: first the bytes go into RESERVED, then `used` is read and checked, and
+/// on failure the bytes come out again.  Reading `used` first and adding afterwards had a hole:
+/// a caller preempted between the two could check against an old `used` – meanwhile another
+/// holder allocated its bytes and dropped its ticket (RESERVED down, its blocks still in use) –
+/// and get room that was gone.  Now a holder always allocates before it drops its ticket, and
+/// the drop is a release on RESERVED; whoever adds to RESERVED after it (acquire) and only
+/// then reads `used` sees those allocations.  Two callers at the edge may both see each other's
+/// bytes and both be refused – on the safe side, only next to the limit.
+/// Known approximation: the CPU lists' bytes are summed without a lock (a few loads); they
+/// are bounded by the lists' size limits, far below the 8 MiB reserve.
 pub fn reserve(bytes: usize) -> Option<HeapTicket> {
     use core::sync::atomic::Ordering;
-    let used = USED.load(Ordering::Relaxed).saturating_sub(cached_bytes());
-    RESERVED
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |r| {
-            let total = used.checked_add(r)?.checked_add(bytes)?.checked_add(KERNEL_RESERVE)?;
-            if total <= HEAP_MAX_SIZE { r.checked_add(bytes) } else { None }
-        })
-        .ok()
-        .map(|_| HeapTicket { bytes })
+    let before = RESERVED.fetch_update(Ordering::AcqRel, Ordering::Acquire, |r| r.checked_add(bytes)).ok()?;
+    let used = USED.load(Ordering::Acquire).saturating_sub(cached_bytes());
+    let fits = used
+        .checked_add(before)
+        .and_then(|t| t.checked_add(bytes))
+        .and_then(|t| t.checked_add(KERNEL_RESERVE))
+        .is_some_and(|t| t <= HEAP_MAX_SIZE);
+    if fits {
+        Some(HeapTicket { bytes })
+    } else {
+        // Out again (never below 0: these bytes were added just above).
+        let _ = RESERVED.fetch_update(Ordering::AcqRel, Ordering::Acquire, |r| r.checked_sub(bytes));
+        None
+    }
+}
+
+/// Heap blocks in use, the CPU lists counted as free – tests.
+#[cfg_attr(not(selftest), allow(dead_code))]
+pub fn in_use() -> usize {
+    USED.load(core::sync::atomic::Ordering::Acquire).saturating_sub(cached_bytes())
+}
+
+/// Heap blocks in use (the CPU lists counted as free) plus everything promised – tests.
+#[cfg_attr(not(selftest), allow(dead_code))]
+pub fn committed() -> usize {
+    use core::sync::atomic::Ordering;
+    USED.load(Ordering::Acquire)
+        .saturating_sub(cached_bytes())
+        .saturating_add(RESERVED.load(Ordering::Acquire))
 }
 
 /// (bytes promised now, tickets given back too often) – tests and reports.

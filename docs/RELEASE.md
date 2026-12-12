@@ -322,6 +322,21 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.90.11 — 2026-12-12
+
+**Status: `heap::reserve` adds first and checks after (no check against an old `used`); a race test of reservations
+at the edge (DESOFS TEST 31, part 3). Tests PASS.**
+
+### Tests
+
+- `tests/test.sh`: TCG **PASS** 564 s, KVM **PASS** 471 s, 404 tests. DESOFS TEST 31: the gate closed with 44 MiB
+  promised (the index did not grow); the race – 6 tasks at 640 KiB of room: 123 reservations got, 117 refused, the
+  heap in use stayed 1078 KiB below the bound, nothing left promised. `[MEM] reserve: now_kib=0 underflow=0`.
+- `tests/memcal.sh`: **DONE**, 0 errors; the numbers as in v0.90.10.
+- Before delivery: the kernel type-checked with and without `--cfg selftest` (no warnings).
+
+---
+
 ## v0.90.10 — 2026-12-12
 
 **Status: heap reservations (`heap::reserve` / `HeapTicket`); the DeSoFS cache index grows only with room in the

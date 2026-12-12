@@ -119,7 +119,8 @@ impl Drop for LimitGuard {
 
 /// 31: the global limit.  With a 300 KiB limit a 1 MiB file is written and read twice:
 /// the caches never hold more (frames and index together), the reads are right, and
-/// unmounting gives every byte back.  Then the kernel heap gate (`grow_gate`).
+/// unmounting gives every byte back.  Then the kernel heap gate (`grow_gate`) and reservations
+/// racing at its edge (`reserve_race`).
 pub fn t_limit() -> T {
     let d = formatted(2048)?;
     let _rm = Rm(d);
@@ -184,7 +185,98 @@ fn grow_gate() -> Result<String, String> {
     c.insert(900, &sha, &data, true, false);
     let mut out = alloc::vec![0u8; 4096];
     ensure!(c.get(900, &sha, &mut out) && out == data, "with room again the block was not cached");
-    Ok(format!("heap gate closed ({} MiB promised): the index did not grow, the insert refused, with room again it worked", promised >> 20))
+    let race = reserve_race()?;
+    Ok(format!("heap gate closed ({} MiB promised): the index did not grow, the insert refused, with room again it worked; {}", promised >> 20, race))
+}
+
+/// 31, third part: reservations racing at the edge.  The heap is promised away down to
+/// RACE_ROOM; RACE_TASKS kernel tasks then each, RACE_ROUNDS times: reserve RACE_CHUNK,
+/// allocate it while holding the ticket, drop the ticket, keep the blocks a moment (the case a
+/// stale `used` used to miss), free them.  The room fits three tickets, not six, so some are
+/// refused.  After every allocation a task samples the heap in use: it must never pass the
+/// limit minus the filler tickets (they promise, they do not allocate) by more than
+/// RACE_SLACK – what the rest of the kernel allocates meanwhile without asking.  At the end
+/// nothing is promised and no ticket was given back twice.
+const RACE_TASKS: usize = 6;
+const RACE_ROUNDS: usize = 40;
+const RACE_CHUNK: usize = 192 * 1024;
+const RACE_ROOM: usize = 640 * 1024;
+const RACE_SLACK: usize = 1024 * 1024;
+static RACE_DONE: AtomicU64 = AtomicU64::new(0);
+static RACE_GOT: AtomicU64 = AtomicU64::new(0);
+static RACE_REFUSED: AtomicU64 = AtomicU64::new(0);
+static RACE_PEAK: AtomicU64 = AtomicU64::new(0);
+
+fn race_task(_: usize) {
+    use crate::memory::heap;
+    for _ in 0..RACE_ROUNDS {
+        match heap::reserve(RACE_CHUNK) {
+            Some(t) => {
+                RACE_GOT.fetch_add(1, Ordering::SeqCst);
+                let mut v: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
+                if v.try_reserve_exact(RACE_CHUNK - 4096).is_ok() {
+                    v.resize(RACE_CHUNK - 4096, 0x5A);
+                }
+                RACE_PEAK.fetch_max(heap::in_use() as u64, Ordering::SeqCst);
+                drop(t);
+                crate::sched::yield_now();
+                RACE_PEAK.fetch_max(heap::in_use() as u64, Ordering::SeqCst);
+                drop(v);
+            }
+            None => {
+                RACE_REFUSED.fetch_add(1, Ordering::SeqCst);
+                crate::sched::yield_now();
+            }
+        }
+    }
+    RACE_DONE.fetch_add(1, Ordering::SeqCst);
+}
+
+fn reserve_race() -> Result<String, String> {
+    use crate::memory::heap;
+    let (res0, under0) = heap::reserved();
+    let limit = heap::HEAP_MAX_SIZE - heap::KERNEL_RESERVE;
+    RACE_DONE.store(0, Ordering::SeqCst);
+    RACE_GOT.store(0, Ordering::SeqCst);
+    RACE_REFUSED.store(0, Ordering::SeqCst);
+    RACE_PEAK.store(0, Ordering::SeqCst);
+    // Promise everything above RACE_ROOM (1 MiB tickets, then 16 KiB).
+    let mut fill = alloc::vec::Vec::new();
+    let room = |c: usize| limit.saturating_sub(c);
+    while room(heap::committed()) > RACE_ROOM + (1 << 20) {
+        match heap::reserve(1 << 20) {
+            Some(t) => fill.push(t),
+            None => break,
+        }
+    }
+    while room(heap::committed()) > RACE_ROOM {
+        match heap::reserve(16 * 1024) {
+            Some(t) => fill.push(t),
+            None => break,
+        }
+    }
+    let filled: usize = fill.iter().map(|t| t.bytes()).sum();
+    let bound = limit.saturating_sub(filled) + RACE_SLACK;
+    let mut spawned = 0;
+    for i in 0..RACE_TASKS {
+        if crate::sched::spawn("reserve-race", race_task, i).is_ok() {
+            spawned += 1;
+        }
+    }
+    let t0 = crate::time::uptime_ms();
+    while RACE_DONE.load(Ordering::SeqCst) < spawned as u64 && crate::time::uptime_ms() - t0 < 60_000 {
+        crate::time::sleep_ms(1);
+    }
+    drop(fill);
+    crate::sched::reap();
+    let (res1, under1) = heap::reserved();
+    let (got, refused, peak) = (RACE_GOT.load(Ordering::SeqCst), RACE_REFUSED.load(Ordering::SeqCst), RACE_PEAK.load(Ordering::SeqCst) as usize);
+    ensure!(spawned == RACE_TASKS, "only {} of {} race tasks started", spawned, RACE_TASKS);
+    ensure!(RACE_DONE.load(Ordering::SeqCst) == spawned as u64, "race tasks did not finish in 60 s");
+    ensure!(got > 0 && refused > 0, "no race at the edge: {} reservations got, {} refused", got, refused);
+    ensure!(peak <= bound, "heap in use reached {} KiB, the gate allows {} KiB with {} KiB promised away (+{} KiB slack)", peak / 1024, limit / 1024, filled / 1024, RACE_SLACK / 1024);
+    ensure!(res1 == res0 && under1 == under0, "after the race: {} B promised (was {}), {} underflows (was {})", res1, res0, under1, under0);
+    Ok(format!("{} tasks racing at {} KiB of room: {} reservations got, {} refused, heap in use at most {} KiB below the bound, nothing left promised", spawned, RACE_ROOM / 1024, got, refused, bound.saturating_sub(peak) / 1024))
 }
 
 static FLUSHES: AtomicU64 = AtomicU64::new(0);

@@ -121,8 +121,11 @@ part. Protection: NX, SMEP, SMAP, CR0.WP, W^X for programs.
   caller (data copies, new objects, processes, memory areas, paths, text for the caller – `allocates()` in
   `syscalls.rs`) is refused with `ERROR_OUT_OF_MEMORY` beforehand while less than the reserve plus 128 KiB is left
   (`heap::admit`, lock-free: an atomic copy of the bytes in use, plus the bytes promised by reservations). A
-  **reservation** (`heap::reserve(bytes) -> Option<HeapTicket>`) promises room before the work starts: the check
-  and the addition are one compare-exchange loop on `RESERVED`, so two callers never both get the same last bytes;
+  **reservation** (`heap::reserve(bytes) -> Option<HeapTicket>`) promises room before the work starts: the bytes go
+  into `RESERVED` first (an atomic add), only then is `used` read and the limit checked, and on failure the bytes come
+  out again – so two callers never both get the same last bytes, and a caller preempted in the middle cannot check
+  against an old `used` (a holder allocates before it drops its ticket; the drop is a release on `RESERVED`, the
+  next add an acquire, so the next check sees those blocks); two callers at the very edge may both be refused;
   the ticket gives the bytes back exactly once, when it is dropped (a give-back below zero is counted, never
   wrapped). It allocates nothing – while the holder allocates, its blocks count twice, on the safe side. User so
   far: the DeSoFS cache index (below). Calls that give memory back or need none (exit,
@@ -2075,7 +2078,9 @@ and `dcp` show who. The kernel shell moves its directory to "/" only after a suc
   call inserts a block; before it grows it takes a kernel heap reservation for the new slots and table – with no
   room the index does not grow and the cache goes on replacing blocks (the insert is counted as refused), so the
   cache never eats the room programs were promised. In the self-test build these allocations are the cache's
-  (`heapacct::Detach`), not the calling syscall's: `[MEM] detached (DeSoFS cache index): grows=… refused=…`.
+  (`heapacct::Detach`, a flag in the task – it follows the task across switches), not the calling syscall's:
+  `[MEM] detached (DeSoFS cache index): grows=… refused=… alloc_kib=…`. Not tested: the branch where the allocator
+  gives the index more than asked and the cache budget cannot take the difference (hard to cause in QEMU).
 - **Replacement: Clock.** A hit sets the slot's reference bit; the hand skips and clears referenced slots.
   Metadata (root, pointer, node and directory blocks) enters referenced, data blocks not – a large file read once
   leaves first instead of pushing out the node tables and directories.
