@@ -11,8 +11,9 @@
 // run on the test disk (info, check, snapshots and their restore, sync, unmount / mount, RAM
 // disks of 1, 64 and 128 MiB – heap before / after each printed – format, repair on one);
 // close, kill, wait.  An error is printed and the next case goes on – the numbers of
-// the calls that worked still count.  Exit 0 = every case was tried; 1 = no SYSCTL handle or
-// the disk is not the test disk.
+// the calls that worked still count.  Exit 0 = every case was tried and none failed;
+// 2 = every case was tried, but some failed (the measurement is there, the run is not clean);
+// 1 = no SYSCTL handle or the disk is not the test disk (nothing measured).
 #![no_std]
 #![no_main]
 
@@ -132,8 +133,10 @@ fn main(args: Args) -> i32 {
     sysctls();
     endings();
 
-    println!("[MEMCAL] done: {} errors (the numbers of the calls that worked still count)", unsafe { ERRORS });
-    0
+    let errors = unsafe { ERRORS };
+    println!("[MEMCAL] done: {} errors (the numbers of the calls that worked still count)", errors);
+    // Tried everything is not the same as everything worked: errors end with 2, not 0.
+    if errors == 0 { 0 } else { 2 }
 }
 
 /// Files: create, 1 MiB in 64 KiB pieces, read back, stat, mkdir, a directory of 200 files

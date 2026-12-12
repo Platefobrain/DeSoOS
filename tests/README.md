@@ -162,8 +162,9 @@ window (no other allocation or free during it beyond 16 KiB) and what was still 
 `[MEM-CAL] SYS_x held_max_b=… clean=… noisy=… kept_max_b=…`; and what a call held when its task left the CPU in the
 middle (blocked or preempted): `[MEM-SWITCH] SYS_x held_blocked_max_b=… held_preempted_max_b=…`. The
 same lines come from every self-test run and soak (more calls, fewer clean windows). The numbers are the input for
-the v0.91 heap quotas. Log `logs/memcal.log`, the lines largest first `logs/memcal-result.txt`; exit code 0 done, 1
-FAIL, 2 HANG, 3 QEMU ended by itself, 4 too long.
+the v0.91 heap quotas. Log `logs/memcal.log`, the lines largest first `logs/memcal-result.txt` (written also when the
+run fails); exit code 0 done, 1 FAIL – also when `/bin/memcal` tried every case but some failed (it ends with 2 then,
+not 0), 2 HANG, 3 QEMU ended by itself, 4 too long.
 
 | File | What |
 |---|---|

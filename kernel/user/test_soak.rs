@@ -7,7 +7,7 @@ pub fn memcal() -> bool {
     crate::serial_println!("[MEMCAL TEST] Starting the heap calibration (/bin/memcal)");
     crate::selftest::begin();
     if !super::soak::run_memcal() {
-        crate::serial_println!("[MEMCAL TEST] FAIL: /bin/memcal did not end with code 0");
+        crate::serial_println!("[MEMCAL TEST] FAIL: /bin/memcal did not end with code 0 (2 = some cases failed, see [MEMCAL] lines; 1 = not started)");
         return false;
     }
     crate::serial_println!("[MEMCAL TEST] /bin/memcal ended with code 0 PASS");

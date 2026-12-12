@@ -322,6 +322,20 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.90.9 — 2026-12-12
+
+**Status: `/bin/memcal` ends with code 2 when a case failed (was always 0). `tests/memcal.sh` DONE.**
+
+### Tests
+
+- `tests/memcal.sh` (KVM, with a build): **DONE**, QEMU exit 33, 10 s, `[MEMCAL] done: 0 errors`, MEMCAL TEST PASS;
+  the numbers the same as in v0.90.8. `tests/test.sh` was not run for this change: it does not run `/bin/memcal`,
+  and the kernel change is the text of one FAIL line (v0.90.8: two runs PASS, 404).
+- Before delivery: the kernel type-checked with `--cfg selftest` (no warnings); `/bin/memcal` type-checked against
+  libdeso (no warnings).
+
+---
+
 ## v0.90.8 — 2026-12-12
 
 **Status: heap measurement before the v0.91 quotas (`kept`, switch-out) and `munmap` without heap. Self-test build

@@ -2,6 +2,14 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.90.9 — 2026-12-12 (/bin/memcal: errors are not a pass)
+
+- `/bin/memcal` (`user/tests/memcal.rs`) still tries every case when one fails, but ends with code 2 when any case
+  failed (0 only with no errors; 1 as before when it cannot start). Until now it always ended with 0, so the kernel's
+  MEMCAL TEST said PASS and `tests/memcal.sh` DONE even with errors – "every case was tried" and "every case worked"
+  are now two things. `logs/memcal-result.txt` is written either way. The kernel's FAIL line names both codes
+  (`kernel/user/test_soak.rs`).
+
 ## v0.90.8 — 2026-12-12 (heap measurement before the quotas: kept, switch-out; munmap without heap)
 
 The first part of v0.91.0 (plan `V091-PLAN-ver5`, §4 and §6.2): what the calibration did not say yet. Self-test build
