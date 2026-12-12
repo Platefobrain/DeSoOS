@@ -35,6 +35,8 @@ tests/audio-mutants.sh     the rules of the sound service switched off one at a 
 tests/audio-wav.py FILE    the tone AUDIO TEST played, in QEMU's recording (test.sh runs it after the first start)
 tests/soak.sh              the soak test: everything at once, 1 hour with KVM (DURATION=8h, SEED=, ACCEL=tcg,
                            SOAK_DISK=ram – on a RAM disk as on real hardware)
+tests/memcal.sh            the kernel heap calibration (a measurement, not a test): /bin/memcal on a quiet system,
+                           [MEM-CAL] lines largest first in logs/memcal-result.txt; ACCEL=tcg for comparison
 ```
 
 QEMU runs with `-device amd-iommu,intremap=off` (first on the command line; the other PCI devices have fixed slots:
@@ -148,10 +150,23 @@ A program already holding a port keeps it until it is restarted.
 and IPC) with a checkpoint every 30 minutes (leaks, `desofs check`). Log `logs/soak.log`; exit code 0 PASS, 1 FAIL, 2
 HANG (no line for 5 minutes), 3 QEMU ended by itself, 4 too long.
 
+`memcal.sh` starts QEMU with the fw_cfg phase `memcal`: the boot tests are skipped and `/bin/memcal`
+(`user/tests/memcal.rs`, under init like the soak) formats the virtio disk 0 and makes the heavy syscalls one after
+another, each case 5 times – files on DeSoFS and ramfs (64 KiB pieces, 200 files listed in parts), spawn of a small and
+the largest program and with many arguments, channels with the largest message and handles, a full pipe, mmap /
+munmap 16 MiB, shared memory, `tasks`, `sysinfo`, `wait_many`, the sysctl actions (info, sync, snapshots, unmount /
+check / mount, format and repair on a RAM disk), kill and wait. The kernel's heap measurement keeps, for every syscall
+and for the sub-rows `sysctl:<action>` and `unlink:<file system>`, the most heap one call held at once in a clean
+window (no other allocation or free during it beyond 16 KiB): `[MEM-CAL] SYS_x held_max_b=… clean=… noisy=…`. The
+same lines come from every self-test run and soak (more calls, fewer clean windows). The numbers are the input for
+the v0.91 heap quotas. Log `logs/memcal.log`, the lines largest first `logs/memcal-result.txt`; exit code 0 done, 1
+FAIL, 2 HANG, 3 QEMU ended by itself, 4 too long.
+
 | File | What |
 |---|---|
 | `test.sh` | the test run (above) |
 | `soak.sh` | the long soak test (above) |
+| `memcal.sh` | the kernel heap calibration (above): own disk images `build-memcal-*.img`, removed at the end |
 | `stress-qemu.sh` | the same stress test as on real hardware, in QEMU |
 | `memhost.sh`, `memhost.rs` | MEM HOST TEST (above): `kernel/memory/heapacct_math.rs` compiled for this computer into `build/memhost/`, and a broken copy that must fail |
 | `sdk-test.sh` | the SDK (`docs/abi/SDK.md`): `sdk/` alone copied to an empty temporary directory, an empty environment (new `HOME`, only `PATH`, working directory `/`) – `deso-build.sh new` + `build` of the template, a static ELF with the ABI 1.1 note, no repository path in the program or the log and no build path in the program, nothing in `HOME`, 4 refusals and a program with an interpreter (`PT_INTERP`) refused; `new --window` + `build` of the window template (the library `desogui` built next to `libdeso`) and of a second program from it; two misuses of desogui refused by the compiler (a window's width written – E0616, a canvas in memory outliving its buffer – E0597); the frozen SDK `sdk/compat/abi-1.0` alone builds `programs/compat10.rs` with its own `deso-build.sh`; then QEMU (`./build.sh --selftest` first) with a fresh DeSoFS volume, a network card and the programs in the fw_cfg files `opt/deso/sdkprog`, `opt/deso/compatprog`, `opt/deso/guiprog` and `opt/deso/guiprog2` – SDK TEST copies the first to `/disk/bin` through the shell and runs it by name (1/3), then runs compat10 from `/disk/bin` through the real init (2/3), then the two window programs from `/disk/bin` together under `init testgui` (a shell script: the first in the background, the second with `--once`, then `kill gui`): two windows at once, the second's first frame, the first sees windowd end – in that order (3/3) (18 checks, `logs/test-sdk.log`) |

@@ -126,13 +126,14 @@ pub fn sat_inc_shared(c: &core::sync::atomic::AtomicU64) {
 /// An allocation of `size` given to a caller: `live` += size with `checked_add` (never a second
 /// read: the peak comes from the value the atomic operation returned), `peak` = the highest
 /// value; a failed add (LIVE unchanged) or a value above `heap_max` adds one to `overflow`.
+/// Returns LIVE after the allocation (None – the add failed).
 pub fn live_on_alloc(
     live: &core::sync::atomic::AtomicU64,
     peak: &core::sync::atomic::AtomicU64,
     overflow: &core::sync::atomic::AtomicU64,
     size: u64,
     heap_max: u64,
-) {
+) -> Option<u64> {
     use core::sync::atomic::Ordering::Relaxed;
     match live.fetch_update(Relaxed, Relaxed, |v| live_add(v, size)) {
         Ok(prev) => {
@@ -141,8 +142,12 @@ pub fn live_on_alloc(
             if now > heap_max {
                 sat_inc_shared(overflow);
             }
+            Some(now)
         }
-        Err(_) => sat_inc_shared(overflow),
+        Err(_) => {
+            sat_inc_shared(overflow);
+            None
+        }
     }
 }
 

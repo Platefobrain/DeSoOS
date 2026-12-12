@@ -39,7 +39,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use crate::arch::x86_64::percpu::PerCpu;
 
@@ -85,11 +85,22 @@ pub struct TaskCounters {
     overflow: AtomicU64,
     /// Inside syscall_dispatch – a test scope must not be opened then.
     in_call: AtomicBool,
+    /// The current syscall's number and its sub-row (0 = none): `sysctl:<action>`,
+    /// `unlink:<file system>`.
+    nr: AtomicU32,
+    sub: AtomicU32,
 }
 
 impl TaskCounters {
     pub const fn new() -> Self {
-        TaskCounters { call: AccCell::new(), life: AccCell::new(), overflow: AtomicU64::new(0), in_call: AtomicBool::new(false) }
+        TaskCounters {
+            call: AccCell::new(),
+            life: AccCell::new(),
+            overflow: AtomicU64::new(0),
+            in_call: AtomicBool::new(false),
+            nr: AtomicU32::new(0),
+            sub: AtomicU32::new(0),
+        }
     }
 
     fn add_overflow(&self, n: u64) {
@@ -148,8 +159,9 @@ static TABLE_OVERFLOW: AtomicU64 = AtomicU64::new(0);
 pub fn on_alloc(size: usize) {
     let size = size as u64;
     crate::arch::x86_64::interrupts::without_interrupts(|| {
-        live_on_alloc(&LIVE, &PEAK_LIVE, &LIVE_OVERFLOW, size, crate::memory::heap::HEAP_MAX_SIZE as u64);
+        let now = live_on_alloc(&LIVE, &PEAK_LIVE, &LIVE_OVERFLOW, size, crate::memory::heap::HEAP_MAX_SIZE as u64);
         charge(size, true);
+        cal_note(size, now);
     });
 }
 
@@ -161,6 +173,7 @@ pub fn on_free(size: usize) {
     crate::arch::x86_64::interrupts::without_interrupts(|| {
         live_on_free(&LIVE, &LIVE_OVERFLOW, size);
         charge(size, false);
+        cal_note(size, None);
     });
 }
 
@@ -182,6 +195,83 @@ fn charge(size: u64, alloc: bool) {
             t.on_free(size)
         }
     }
+}
+
+// ------------------------------------------------------------
+// Calibration: how much heap one syscall holds at once
+// ------------------------------------------------------------
+//
+// Neither `alloc` (too high for "allocate, copy, free" loops) nor `rise` (too low when a call
+// first frees others' blocks) says how much heap a call holds at once.  This does, without an
+// owner per block: one call at a time "owns the window" – LIVE at its entry, the highest LIVE
+// while it allocates – and every allocation or free by anyone else (other tasks, interrupts)
+// during the window is noise.  A window with at most CAL_NOISE_MAX of noise is a clean sample:
+// its peak minus its entry is what the call held.  Every run collects samples (self-tests,
+// soak); the fw_cfg phase `memcal` (tests/memcal.sh, /bin/memcal) runs the heavy cases on a
+// quiet system.  A window held longer than CAL_STEAL_MS (a call asleep for a long time) is
+// taken over by the next call and its own sample dropped.
+
+static CAL_OWNER: AtomicUsize = AtomicUsize::new(0);
+static CAL_SINCE: AtomicU64 = AtomicU64::new(0);
+static CAL_ENTRY: AtomicU64 = AtomicU64::new(0);
+static CAL_PEAK: AtomicU64 = AtomicU64::new(0);
+static CAL_NOISE: AtomicU64 = AtomicU64::new(0);
+const CAL_STEAL_MS: u64 = 2000;
+const CAL_NOISE_MAX: u64 = 16 * 1024;
+
+fn me(t: &TaskCounters) -> usize {
+    t as *const TaskCounters as usize
+}
+
+/// After every allocation (`now` = LIVE after it) and free (None).  IF = 0.
+fn cal_note(size: u64, now: Option<u64>) {
+    let owner = CAL_OWNER.load(Relaxed);
+    if owner == 0 {
+        return;
+    }
+    let mine = !crate::arch::x86_64::cpu::in_interrupt() && crate::sched::heapacct_current().map(me) == Some(owner);
+    if mine {
+        if let Some(n) = now {
+            CAL_PEAK.fetch_max(n, Relaxed);
+        }
+    } else {
+        sat_add_shared(&CAL_NOISE, size);
+    }
+}
+
+/// Calls that do not take the window: they never return (exit) or mostly wait – holding it they
+/// would only keep others from being measured.
+fn cal_skips(nr: u64) -> bool {
+    use crate::user::syscalls::*;
+    matches!(nr, SYS_EXIT | SYS_WAIT | SYS_SLEEP | SYS_YIELD | SYS_READKEY | SYS_WAIT_MANY | SYS_IRQ_READ)
+}
+
+/// call_begin: take the window if it is free or held too long.  IF = 0.
+fn cal_try_own(t: &TaskCounters, nr: u64) {
+    if cal_skips(nr) {
+        return;
+    }
+    let now_ms = crate::time::uptime_ms();
+    let cur = CAL_OWNER.load(Relaxed);
+    if cur != 0 && now_ms.saturating_sub(CAL_SINCE.load(Relaxed)) <= CAL_STEAL_MS {
+        return;
+    }
+    if CAL_OWNER.compare_exchange(cur, me(t), Relaxed, Relaxed).is_ok() {
+        CAL_SINCE.store(now_ms, Relaxed);
+        CAL_NOISE.store(0, Relaxed);
+        let l = LIVE.load(Relaxed);
+        CAL_ENTRY.store(l, Relaxed);
+        CAL_PEAK.store(l, Relaxed);
+    }
+}
+
+/// call_end: the sample (held bytes, noise) if this call still owns the window.  IF = 0.
+fn cal_release(t: &TaskCounters) -> Option<(u64, u64)> {
+    if CAL_OWNER.load(Relaxed) != me(t) {
+        return None;
+    }
+    let sample = (CAL_PEAK.load(Relaxed).saturating_sub(CAL_ENTRY.load(Relaxed)), CAL_NOISE.load(Relaxed));
+    CAL_OWNER.compare_exchange(me(t), 0, Relaxed, Relaxed).ok().map(|_| sample)
 }
 
 /// Next to `USED.store` in the heap (under the heap lock): the highest `used`.
@@ -250,20 +340,55 @@ pub fn life_read() -> (Acc, u64) {
 
 /// Syscall numbers 0..ROWS-1, the last row is "other".
 const ROWS: usize = crate::user::prof::SYSCALLS + 1;
+/// Sub-rows after them: `sysctl:<action>` for actions 1..=16, then `unlink:<file system>`.
+const SYSCTL_ACTIONS: [&str; 16] = [
+    "reboot",
+    "halt",
+    "sync",
+    "stress",
+    "desofs_info",
+    "desofs_format",
+    "desofs_mount",
+    "desofs_unmount",
+    "desofs_check",
+    "desofs_repair",
+    "snapshot_create",
+    "snapshot_list",
+    "snapshot_mount",
+    "snapshot_delete",
+    "snapshot_restore",
+    "ramdisk",
+];
+const UNLINK_FS: [&str; 4] = ["desofs", "ramfs", "fat32", "other"];
+const SUB_SYSCTL: usize = ROWS;
+const SUB_UNLINK: usize = SUB_SYSCTL + SYSCTL_ACTIONS.len();
+const ALL_ROWS: usize = SUB_UNLINK + UNLINK_FS.len();
 
 struct Row {
     calls: AtomicU64,
     sum_alloc: AtomicU64,
     alloc_max: AtomicU64,
     rise_max: AtomicU64,
+    /// Calibration: the most held in a clean window, clean windows, noisy windows.
+    cal_max: AtomicU64,
+    cal_n: AtomicU64,
+    cal_noisy: AtomicU64,
 }
 
-static TABLE: [Row; ROWS] = [const {
-    Row { calls: AtomicU64::new(0), sum_alloc: AtomicU64::new(0), alloc_max: AtomicU64::new(0), rise_max: AtomicU64::new(0) }
-}; ROWS];
+static TABLE: [Row; ALL_ROWS] = [const {
+    Row {
+        calls: AtomicU64::new(0),
+        sum_alloc: AtomicU64::new(0),
+        alloc_max: AtomicU64::new(0),
+        rise_max: AtomicU64::new(0),
+        cal_max: AtomicU64::new(0),
+        cal_n: AtomicU64::new(0),
+        cal_noisy: AtomicU64::new(0),
+    }
+}; ALL_ROWS];
 
-fn table_record(nr: usize, s: &Scope) {
-    let row = &TABLE[nr.min(ROWS - 1)];
+fn table_record(i: usize, s: &Scope, cal: Option<(u64, u64)>) {
+    let row = &TABLE[i.min(ALL_ROWS - 1)];
     let c = sat_add_shared(&row.calls, 1);
     let a = sat_add_shared(&row.sum_alloc, s.alloc);
     if c || a {
@@ -271,33 +396,80 @@ fn table_record(nr: usize, s: &Scope) {
     }
     row.alloc_max.fetch_max(s.alloc, Relaxed);
     row.rise_max.fetch_max(s.rise, Relaxed);
+    match cal {
+        Some((held, noise)) if noise <= CAL_NOISE_MAX => {
+            row.cal_max.fetch_max(held, Relaxed);
+            if sat_add_shared(&row.cal_n, 1) {
+                sat_inc_shared(&TABLE_OVERFLOW);
+            }
+        }
+        Some(_) => {
+            if sat_add_shared(&row.cal_noisy, 1) {
+                sat_inc_shared(&TABLE_OVERFLOW);
+            }
+        }
+        None => {}
+    }
 }
 
-/// syscall_dispatch, on entry.
-pub fn call_begin() {
+/// syscall_dispatch, on entry; `a1` – the second argument (sysctl's action).
+pub fn call_begin(nr: usize, a1: u64) {
     crate::arch::x86_64::interrupts::without_interrupts(|| {
         if let Some(t) = crate::sched::heapacct_current() {
             t.call.set(Acc::default());
             t.in_call.store(true, Relaxed);
+            t.nr.store(nr as u32, Relaxed);
+            let sub = if nr as u64 == crate::user::syscalls::SYS_SYSCTL && (1..=SYSCTL_ACTIONS.len() as u64).contains(&a1) {
+                SUB_SYSCTL + a1 as usize - 1
+            } else {
+                0
+            };
+            t.sub.store(sub as u32, Relaxed);
+            cal_try_own(t, nr as u64);
         }
     });
 }
 
-/// syscall_dispatch, after the call: the scope goes to the table row of `nr`.
-pub fn call_end(nr: usize) {
-    let s = scope_read();
-    table_record(nr, &s);
+/// fs::remove: which file system an `unlink` / `unlinkat` lands on (its sub-row).
+pub fn note_fs(kind: &str) {
     crate::arch::x86_64::interrupts::without_interrupts(|| {
         if let Some(t) = crate::sched::heapacct_current() {
-            t.in_call.store(false, Relaxed);
+            let nr = t.nr.load(Relaxed) as u64;
+            if t.in_call.load(Relaxed) && (nr == crate::user::syscalls::SYS_UNLINK || nr == crate::user::syscalls::SYS_UNLINKAT) {
+                let k = UNLINK_FS.iter().position(|&f| f == kind).unwrap_or(UNLINK_FS.len() - 1);
+                t.sub.store((SUB_UNLINK + k) as u32, Relaxed);
+            }
         }
     });
+}
+
+/// syscall_dispatch, after the call: the scope (and a calibration sample) goes to the
+/// table row of `nr` and to its sub-row.
+pub fn call_end(nr: usize) {
+    let s = scope_read();
+    let (sub, cal) = crate::arch::x86_64::interrupts::without_interrupts(|| match crate::sched::heapacct_current() {
+        Some(t) => {
+            t.in_call.store(false, Relaxed);
+            (t.sub.load(Relaxed) as usize, cal_release(t))
+        }
+        None => (0, None),
+    });
+    table_record(nr.min(ROWS - 1), &s, cal);
+    if sub != 0 {
+        table_record(sub, &s, cal);
+    }
 }
 
 /// One table row: (calls, sum of alloc, highest alloc, highest rise).
 pub fn row(nr: usize) -> (u64, u64, u64, u64) {
     let r = &TABLE[nr.min(ROWS - 1)];
     (r.calls.load(Relaxed), r.sum_alloc.load(Relaxed), r.alloc_max.load(Relaxed), r.rise_max.load(Relaxed))
+}
+
+/// Calibration of a row (main or sub): (most held in a clean window, clean, noisy).
+fn row_cal(i: usize) -> (u64, u64, u64) {
+    let r = &TABLE[i.min(ALL_ROWS - 1)];
+    (r.cal_max.load(Relaxed), r.cal_n.load(Relaxed), r.cal_noisy.load(Relaxed))
 }
 
 // ------------------------------------------------------------
@@ -337,6 +509,8 @@ fn top_insert(top: &mut [TopEntry; TOP], name: &str, a: Acc) {
 /// reap, for every task it frees (interrupts on, no other lock held).
 pub fn task_dead(name: &str, kernel: bool, t: &TaskCounters) {
     sat_add_shared(&DEAD_OVERFLOW, t.overflow());
+    // A task killed inside a call that held the calibration window: the window is free again.
+    let _ = CAL_OWNER.compare_exchange(me(t), 0, Relaxed, Relaxed);
     if kernel {
         top_insert(&mut DEAD_TOP.lock(), name, t.life());
     }
@@ -397,6 +571,41 @@ pub fn report() {
         );
     }
 
+    // Sub-rows (sysctl actions, unlink by file system) – the same numbers per branch.
+    for i in SUB_SYSCTL..ALL_ROWS {
+        let r = &TABLE[i];
+        let calls = r.calls.load(Relaxed);
+        if calls == 0 {
+            continue;
+        }
+        serial_println!(
+            "[MEM] SYS_{} calls={} alloc_max_kib={} rise_max_kib={} alloc_avg_b={} gated=sub",
+            name(i),
+            calls,
+            kib(r.alloc_max.load(Relaxed)),
+            kib(r.rise_max.load(Relaxed)),
+            r.sum_alloc.load(Relaxed) / calls.max(1)
+        );
+    }
+    // Calibration: the most one call held at once, in clean windows (every row that has one).
+    for i in 0..ALL_ROWS {
+        let (held, n, noisy) = row_cal(i);
+        if n == 0 && noisy == 0 {
+            continue;
+        }
+        let r = &TABLE[i];
+        serial_println!(
+            "[MEM-CAL] SYS_{} held_max_b={} held_max_kib={} clean={} noisy={} alloc_max_kib={} rise_max_kib={}",
+            name(i),
+            held,
+            kib(held),
+            n,
+            noisy,
+            kib(r.alloc_max.load(Relaxed)),
+            kib(r.rise_max.load(Relaxed))
+        );
+    }
+
     // Kernel tasks: the ones still running and the ones that ended.
     let mut top = *DEAD_TOP.lock();
     for (n, kernel, life, _) in crate::sched::heapacct_tasks() {
@@ -451,7 +660,7 @@ pub fn report() {
         free_min_kib(heap_max, peak),
         margin_kib(heap_max, peak, reserve),
         crate::user::syscalls::heapacct_refused(),
-        if best_nr == usize::MAX { "none" } else { name(best_nr) },
+        if best_nr == usize::MAX { alloc::borrow::Cow::Borrowed("none") } else { name(best_nr) },
         kib(best),
         over_admit,
         ungated,
@@ -462,10 +671,15 @@ pub fn report() {
     );
 }
 
-fn name(nr: usize) -> &'static str {
-    if nr >= ROWS - 1 {
-        "other"
+fn name(i: usize) -> alloc::borrow::Cow<'static, str> {
+    use alloc::borrow::Cow;
+    if i >= SUB_UNLINK {
+        Cow::Owned(alloc::format!("unlink:{}", UNLINK_FS[(i - SUB_UNLINK).min(UNLINK_FS.len() - 1)]))
+    } else if i >= SUB_SYSCTL {
+        Cow::Owned(alloc::format!("sysctl:{}", SYSCTL_ACTIONS[i - SUB_SYSCTL]))
+    } else if i >= ROWS - 1 {
+        Cow::Borrowed("other")
     } else {
-        crate::user::prof::label(nr)
+        Cow::Borrowed(crate::user::prof::label(i))
     }
 }

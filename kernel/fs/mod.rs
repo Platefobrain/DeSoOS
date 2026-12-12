@@ -950,6 +950,9 @@ pub fn remove(path: &str) -> Result<()> {
     if is_reserved_rel(i, &rel) {
         return Err(FsError::Reserved);
     }
+    // Heap measurement: an unlink's sub-row by file system.
+    #[cfg(selftest)]
+    crate::memory::heapacct::note_fs(mounts()[i].fs.kind());
     if let Some(c) = mounts()[i].fs.concurrent() {
         return c.remove(&rel);
     }

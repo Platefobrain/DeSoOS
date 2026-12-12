@@ -322,6 +322,34 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.90.7 — 2026-12-10
+
+**Status: the kernel heap calibration (how much heap one syscall holds at once) – the input for the v0.91 quotas.
+Self-test build only. `tests/test.sh` PASS (TCG + KVM, 404); `tests/memcal.sh` DONE (0 errors) after fixing 5 bugs of its first run.**
+
+### What is new (details: `CHANGELOG.md`)
+
+- Clean windows in the heap measurement: `[MEM-CAL] SYS_x held_max_b=… clean=… noisy=…` in every run.
+- Sub-rows `sysctl:<action>` and `unlink:<file system>`.
+- `tests/memcal.sh` + `/bin/memcal`: the heavy syscalls on a quiet system (fw_cfg phase `memcal`).
+
+### Tests
+
+- `tests/test.sh`: TCG **PASS** 572 s, KVM **PASS** 468 s, 404 tests, MEM host 6/6. Soak `sysctl:desofs_check`
+  alloc 14000 KiB (the 13.8 MiB), held only 57–164 KiB.
+- `tests/memcal.sh` (KVM), first run: **FAIL** (exit 35) – `skip_boot()` did not know the `memcal` phase, so the boot
+  self-tests ran first (IOMMU and PCI WAKE fail without their QEMU devices; the system was not quiet either), and
+  `/bin/memcal` had 4 mistakes of its own: `dir_open` without `O_READ`, 33 arguments for `/bin/args` (the limit is 32),
+  `wait_many` with W_READABLE on pipe write ends, `sleep 5` (= 5 ms, finished before `kill`) – 25 errors. The numbers
+  that came: `unlink:desofs` held 537 KiB, `write` 288, `open` 281, `sysctl` 165, `read` 68. Fixed.
+- `tests/memcal.sh` (KVM), second run: **DONE**, 10 s in QEMU, `[MEMCAL] done: 0 errors`, every window clean
+  (noisy 0). Largest held: `unlink:desofs` 537 KiB, `write` 288, `open` 281, `sysctl:snapshot_*` / `desofs_*` 160–166,
+  `ramdisk` 129 (64 MiB disk), `read` 68, `readdir_part` 51, `mkdir` 25, `spawn` 7. With the soak and self-test
+  windows the largest are `write` 599 KiB (soak), `unlink:desofs` 537, `open` 281, `ramdisk` 193 (soak), `read` 164,
+  `mmap` 120, `munmap` 96 – the input for the v0.91 quotas.
+- Before delivery: the kernel type-checked with and without `--cfg selftest` (no warnings); `/bin/memcal` type-checked
+  against libdeso (no warnings); `tests/memhost.sh` 6/6 (caught by all 5).
+
 ## v0.90.6 — 2026-12-09
 
 **Status: MEM HOST TEST requires the broken copy to be caught by all 5 parts. Stable on QEMU (TCG and KVM).**

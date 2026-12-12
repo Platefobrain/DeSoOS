@@ -2,6 +2,29 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.90.7 — 2026-12-10 (kernel heap calibration: how much heap one call holds at once)
+
+The first step of v0.91 (kernel heap quotas). The measurement of v0.90.4 showed that neither `alloc` nor `rise` says
+how much heap a syscall holds at once (`spawn` 308 KiB / 4 KiB, `sysctl` 13.8 MiB / 192 KiB), so the quotas will come
+from a third number. Self-test build only – nothing changes in the normal image or in what the system does.
+
+- **Clean windows** (`kernel/memory/heapacct.rs`): one call at a time owns a window – LIVE at its entry, the highest
+  LIVE while it allocates; any allocation or free by another task or an interrupt during it is noise. With at most
+  16 KiB of noise the window is a clean sample: what the call held. Calls that never return or mostly wait do not take
+  the window; a window held over 2 s goes to the next call. `[MEM-CAL] SYS_x held_max_b=… clean=… noisy=…` for every
+  row, in every run (self-tests, soak).
+- **Sub-rows** `sysctl:<action>` (16 actions) and `unlink:<file system>` (desofs, ramfs, fat32, other) – `[MEM]` lines
+  for each branch, so the 13.8 MiB of `sysctl` gets a name.
+- **`tests/memcal.sh`** (new, not part of `tests/test.sh`): QEMU with the fw_cfg phase `memcal`; `/bin/memcal`
+  (`user/tests/memcal.rs`, new) makes the heavy syscalls one after another on a quiet system, 5 times each – files on
+  DeSoFS and ramfs, spawn of the largest program, the largest channel message, a full pipe, 16 MiB mmap, the sysctl
+  actions (format and repair only on a RAM disk it makes) – and the [MEM-CAL] lines go to `logs/memcal-result.txt`,
+  largest first.
+- Fixes after the first `tests/memcal.sh`: the `memcal` phase skips the boot self-tests (`skip_boot()`); `/bin/memcal`
+  opens the directory with `O_READ`, gives `/bin/args` the most the kernel takes (32 arguments, 4096 bytes), waits
+  for W_WRITABLE on pipe write ends, and its child sleeps 5000 ms (the argument is in ms).
+- `live_on_alloc` (`heapacct_math.rs`) returns LIVE after the allocation (the window's peak). Still 404 tests; 96 programs.
+
 ## v0.90.6 — 2026-12-09 (MEM HOST TEST: the broken copy must be caught by all 5 parts)
 
 From a code review of v0.90.5: `tests/memhost.sh` passed 6/6 when the broken copy of `heapacct_math.rs` failed at

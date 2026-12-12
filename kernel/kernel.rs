@@ -320,6 +320,16 @@ pub extern "sysv64" fn kernel_main(
         let ok = selftest::finish();
         selftest::exit_if_autotest(ok);
     }
+    // tests/memcal.sh: the heavy syscalls on a quiet system (heap calibration), then the report.
+    #[cfg(selftest)]
+    if let Some(bad) = selftest::memcal() {
+        input::start_repeat_task();
+        user::ublk::start_monitor();
+        let ok = !bad && user::memcal_run();
+        memory::heapacct::report();
+        let ok = selftest::finish() && ok;
+        selftest::exit_if_autotest(ok);
+    }
     #[cfg(selftest)]
     if let Some((secs, seed, ram)) = selftest::soak() {
         input::start_repeat_task();

@@ -132,7 +132,13 @@ part. Protection: NX, SMEP, SMAP, CR0.WP, W^X for programs.
   the block goes back) – never in the CPU lists' refill and drain, which move blocks inside the allocator; `PEAK_USED`
   only next to `USED.store`. The task's counters live in the task (written through the CPU's current-task pointer
   with IF = 0), interrupt allocations go to the CPU. Every counter saturates, overflow counters too; an overflow
-  marks the result unreliable. The arithmetic – saturating additions, `LIVE`'s add and remove, the margin
+  marks the result unreliable. **Calibration – how much heap one call holds at once:** `alloc` overstates "allocate, copy, free" loops and
+  `rise` understates calls that first free others' blocks, so neither is a quota. One call at a time owns a window
+  (LIVE at entry, the highest LIVE while it allocates); every allocation or free by anyone else during it is noise, and
+  a window with at most 16 KiB of noise is a clean sample (peak − entry). Calls that never return or mostly wait (exit,
+  wait, sleep, yield, readkey, wait_many, irq_read) do not take the window; one held over 2 s is taken over and its sample
+  dropped. Sub-rows `sysctl:<action>` and `unlink:<file system>`. `[MEM-CAL]` lines in every run; `tests/memcal.sh`
+  (fw_cfg phase `memcal`, `/bin/memcal`) runs the heavy cases on a quiet system. The arithmetic – saturating additions, `LIVE`'s add and remove, the margin
   in i128, the overflow counters – is in `heapacct_math.rs`, one source: the kernel includes it and MEM HOST TEST compiles
   it for the build host (with a broken copy that must fail). Limits: no owner per block (no headers, a block table would change what is measured),
   so `alloc` does not include work a call leaves to other tasks, and `rise` is too low when a task frees others'

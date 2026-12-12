@@ -33,6 +33,9 @@
 // * Soak phase (tests/soak.sh): `opt/deso/phase` = "soak <seconds> <seed> [ram]"; the boot
 //   tests are skipped and `init test /bin/soak <seconds>:<seed>[:ram]` runs instead – all workers
 //   at once for hours, checkpoints for leaks and DeSoFS (user/tests/soak.rs).
+// * Heap calibration phase (tests/memcal.sh): `opt/deso/phase` = "memcal"; the boot tests are
+//   skipped and `init test /bin/memcal` runs the heavy syscalls on a quiet system – the kernel
+//   heap measurement's clean windows give how much each call holds at once ([MEM-CAL] lines).
 // * Loop mode (`LOOP=nobkl:400 tests/test.sh`): the fw_cfg file `opt/deso/loop`
 //   holds "suite:rounds".  The suites up to SMP start run once (the system needs
 //   them), then only the named suite runs, round after round, until a round fails;
@@ -62,6 +65,8 @@ static PKG_PHASE: AtomicU32 = AtomicU32::new(0);
 static SOAK_SECS: AtomicU64 = AtomicU64::new(0);
 static SOAK_SEED: AtomicU64 = AtomicU64::new(0);
 static SOAK_RAM: AtomicBool = AtomicBool::new(false);
+/// Heap calibration phase (tests/memcal.sh).
+static MEMCAL_PHASE: AtomicBool = AtomicBool::new(false);
 /// IOMMU phase: an index into IOMMU_CASES + 1 (0 = not an IOMMU start, u32::MAX = bad).
 static IOMMU_PHASE: AtomicU32 = AtomicU32::new(0);
 /// Audio phase: only AUDIO TEST.
@@ -365,6 +370,18 @@ fn detect_phase() {
         unsafe { SDK_NAME = (b, if ok { name.len() as u8 } else { u8::MAX }) };
         return;
     }
+    if first == Some("memcal") {
+        if w.next().is_none() {
+            MEMCAL_PHASE.store(true, Ordering::SeqCst);
+            serial_println!("[TEST] Heap calibration phase: only MEMCAL TEST (/bin/memcal on a quiet system)");
+        } else {
+            serial_println!("[TEST] bad memcal phase {:?} - expected \"memcal\"", text);
+            STARTED.fetch_add(1, Ordering::SeqCst);
+            MEMCAL_PHASE.store(true, Ordering::SeqCst);
+            MEMCAL_BAD.store(true, Ordering::SeqCst);
+        }
+        return;
+    }
     if first == Some("soak") {
         let secs = w.next().and_then(|s| s.parse::<u64>().ok()).filter(|&s| (60..=7 * 24 * 3600).contains(&s));
         let seed = w.next().and_then(|s| s.parse::<u64>().ok());
@@ -388,6 +405,15 @@ fn detect_phase() {
             }
         }
     }
+}
+
+/// A bad memcal phase (fails at once instead of running the normal tests).
+static MEMCAL_BAD: AtomicBool = AtomicBool::new(false);
+
+/// The heap calibration start (tests/memcal.sh): Some(false) – run /bin/memcal; Some(true) –
+/// a bad phase.
+pub fn memcal() -> Option<bool> {
+    MEMCAL_PHASE.load(Ordering::SeqCst).then(|| MEMCAL_BAD.load(Ordering::SeqCst))
 }
 
 /// The second start of tests/test.sh: the other self-tests are skipped.
@@ -473,9 +499,9 @@ pub fn audio() -> bool {
     AUDIO_PHASE.load(Ordering::SeqCst)
 }
 
-/// Restart, SDK, PKG, IOMMU, audio or soak start: the boot self-tests are skipped.
+/// Restart, SDK, PKG, IOMMU, audio, soak or heap calibration start: the boot self-tests are skipped.
 pub fn skip_boot() -> bool {
-    restart() || usb_restart() || one_stick().is_some() || soak().is_some() || sdk().is_some() || pkg().is_some() || iommu().is_some() || audio()
+    restart() || usb_restart() || one_stick().is_some() || soak().is_some() || memcal().is_some() || sdk().is_some() || pkg().is_some() || iommu().is_some() || audio()
 }
 
 pub fn autotest() -> bool {

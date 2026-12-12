@@ -1118,6 +1118,8 @@ pub use test_gui::self_test as gui_self_test;
 #[cfg(selftest)]
 pub use test_soak::run as soak_run;
 #[cfg(selftest)]
+pub use test_soak::memcal as memcal_run;
+#[cfg(selftest)]
 pub use test_smp::self_test as smp_self_test;
 #[cfg(selftest)]
 pub use test_lock::{self_test as lock_self_test, stress_self_test};

@@ -21,8 +21,21 @@ pub fn run(secs: u64, seed: u64, ram: bool) -> bool {
 /// `mode`: "" (virtio disk 0), ":ram" (a RAM disk, QEMU), ":hw" (a RAM disk, real hardware).
 fn run_mode(secs: u64, seed: u64, mode: &str) -> bool {
     let arg = alloc::format!("{}:{}{}", secs, seed, mode);
+    // /bin/soak ends by itself after `secs` (+ the final checkpoint and audit); a margin of
+    // 10 minutes plus 5 % for slow machines, then it counts as a hang.
+    run_under_init("/bin/soak", &arg, secs * 1000 + secs * 50 + 600_000)
+}
+
+/// The heap calibration (tests/memcal.sh): `init test /bin/memcal run`, at most 10 minutes.
+#[cfg_attr(not(selftest), allow(dead_code))]
+pub fn run_memcal() -> bool {
+    run_under_init("/bin/memcal", "run", 600_000)
+}
+
+/// `init test <prog> <arg>` with the handles the real init gets; true = code 0 within `limit_ms`.
+fn run_under_init(prog: &str, arg: &str, limit_ms: u64) -> bool {
     let opts = SpawnOptions { hw_root: true, sysctl: true, input: true, blk: true, ..SpawnOptions::default() };
-    let id = match exec("/bin/init", &["init", "test", "/bin/soak", &arg], "/", &opts) {
+    let id = match exec("/bin/init", &["init", "test", prog, arg], "/", &opts) {
         Ok(id) => id,
         Err(e) => {
             serial_println!("[SOAK] cannot start /bin/init: {:?}", e);
@@ -30,13 +43,11 @@ fn run_mode(secs: u64, seed: u64, mode: &str) -> bool {
         }
     };
     procs::set_init_pid(id);
-    // /bin/soak ends by itself after `secs` (+ the final checkpoint and audit); a margin of
-    // 10 minutes plus 5 % for slow machines, then it counts as a hang.
-    let deadline = crate::time::uptime_ms() + secs * 1000 + secs * 50 + 600_000;
+    let deadline = crate::time::uptime_ms() + limit_ms;
     let mut hung = false;
     while sched::task_info(id).is_some() {
         if crate::time::uptime_ms() > deadline {
-            serial_println!("[SOAK] /bin/soak did not finish in time - stopped");
+            serial_println!("[SOAK] {} did not finish in time - stopped", prog);
             let _ = sched::request_exit(id);
             hung = true;
             crate::time::sleep_ms(2000);
@@ -47,7 +58,7 @@ fn run_mode(secs: u64, seed: u64, mode: &str) -> bool {
     procs::set_init_pid(0);
     let kind = exit_info(id).map(|i| i.kind);
     if hung || kind != Some(ExitKind::Exit(0)) {
-        serial_println!("[SOAK] init / soak ended with {:?}", kind);
+        serial_println!("[SOAK] init / {} ended with {:?}", prog, kind);
         return false;
     }
     true
