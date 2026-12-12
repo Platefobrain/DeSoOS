@@ -59,6 +59,22 @@ impl WaitQueue {
         self.wait_until_hlt(cond, deadline)
     }
 
+    /// `wait_until` with `before_sleep` called under the scheduler lock right before each real
+    /// sleep (`sched::wait_event_hooked`); returns (the condition held, the task slept).  Without
+    /// the scheduler (early boot, the idle task – never inside a syscall) the hook is not called.
+    pub fn wait_until_hooked(&self, mut cond: impl FnMut() -> bool, timeout_ms: Option<u64>, before_sleep: &mut dyn FnMut()) -> (bool, bool) {
+        let was_enabled = interrupts::are_enabled();
+        assert!(was_enabled, "wait_until with interrupts disabled");
+        let deadline = match timeout_ms {
+            Some(ms) => crate::time::ticks() + crate::time::ms_to_ticks(ms) + 1,
+            None => u64::MAX,
+        };
+        if can_block() {
+            return super::wait_event_hooked(self.channel(), deadline, &mut cond, before_sleep);
+        }
+        (self.wait_until_hlt(cond, deadline), false)
+    }
+
     /// Without the scheduler (early boot) or in the idle task: `sti; hlt`.
     fn wait_until_hlt(&self, mut cond: impl FnMut() -> bool, deadline: u64) -> bool {
         let result = loop {

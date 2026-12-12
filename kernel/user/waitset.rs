@@ -35,6 +35,12 @@ pub struct Observers {
 }
 
 impl Observers {
+    /// Waiters registered now (MEM TEST: nothing left after a wait_many ended).
+    #[cfg_attr(not(selftest), allow(dead_code))]
+    pub fn len(&self) -> usize {
+        self.count.load(Ordering::SeqCst)
+    }
+
     pub const fn new() -> Observers {
         Observers { list: IrqSpinLock::new("waiters", level::WAITERS, Vec::new()), count: AtomicUsize::new(0) }
     }

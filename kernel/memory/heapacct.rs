@@ -186,7 +186,77 @@ pub fn on_alloc(size: usize) {
         }
         charge(size, true);
         cal_note(size, now);
+        if let Some(now) = now {
+            WINDOW_PEAK.fetch_max(now, Relaxed);
+            if now > GATE_LINE {
+                reserve_note(size, now);
+            }
+        }
     });
+}
+
+// ------------------------------------------------------------
+// Who goes into the kernel reserve
+// ------------------------------------------------------------
+//
+// Programs are stopped at the gate (HEAP_MAX − KERNEL_RESERVE); the kernel itself may go past
+// it – bounded calls, kernel tasks, interrupts – that is what the reserve is for.  A gated call
+// may go past it only within its ticket (what it holds in this call, `run`, at most its quota):
+// more is a broken quota.  Every allocation that lands above the line is counted by who made
+// it, and the deepest one is remembered (`[MEM] reserve entered:` in the report).
+
+const GATE_LINE: u64 = (crate::memory::heap::HEAP_MAX_SIZE - crate::memory::heap::KERNEL_RESERVE) as u64;
+/// MEM TEST: the highest LIVE since the last reset (`window_peak_reset`).
+static WINDOW_PEAK: AtomicU64 = AtomicU64::new(0);
+
+/// MEM TEST: starts a window; returns the peak of the previous one.
+pub fn window_peak_reset() -> u64 {
+    WINDOW_PEAK.swap(LIVE.load(Relaxed), Relaxed)
+}
+/// Bytes allocated above the line: by gated calls, other calls, kernel tasks, interrupts.
+static RES_GATED: AtomicU64 = AtomicU64::new(0);
+static RES_CALL: AtomicU64 = AtomicU64::new(0);
+static RES_TASK: AtomicU64 = AtomicU64::new(0);
+static RES_IRQ: AtomicU64 = AtomicU64::new(0);
+/// Gated calls above the line holding more than their ticket, and the last one's number.
+static RES_GATED_OVER: AtomicU64 = AtomicU64::new(0);
+static RES_GATED_OVER_NR: AtomicU64 = AtomicU64::new(0);
+/// The deepest allocation: LIVE after it, who (0 irq, 1 kernel task, 2 call), the call's number.
+static RES_DEEP_LIVE: AtomicU64 = AtomicU64::new(0);
+static RES_DEEP_WHO: AtomicU64 = AtomicU64::new(0);
+static RES_DEEP_NR: AtomicU64 = AtomicU64::new(0);
+
+/// IF = 0 (inside on_alloc).
+fn reserve_note(size: u64, now: u64) {
+    let (who, nr) = if crate::arch::x86_64::cpu::in_interrupt() {
+        RES_IRQ.fetch_add(size, Relaxed);
+        (0u64, 0u64)
+    } else if let Some(t) = crate::sched::heapacct_current() {
+        if t.in_call.load(Relaxed) {
+            let nr = t.nr.load(Relaxed) as u64;
+            let (class, quota) = crate::user::syscalls::heapacct_class(nr);
+            if class == crate::user::abi_generated::HEAP_GATED {
+                RES_GATED.fetch_add(size, Relaxed);
+                if t.call.get().run.max(0) as u64 > quota {
+                    RES_GATED_OVER.fetch_add(1, Relaxed);
+                    RES_GATED_OVER_NR.store(nr, Relaxed);
+                }
+            } else {
+                RES_CALL.fetch_add(size, Relaxed);
+            }
+            (2, nr)
+        } else {
+            RES_TASK.fetch_add(size, Relaxed);
+            (1, 0)
+        }
+    } else {
+        RES_TASK.fetch_add(size, Relaxed);
+        (1, 0)
+    };
+    if RES_DEEP_LIVE.fetch_max(now, Relaxed) < now {
+        RES_DEEP_WHO.store(who, Relaxed);
+        RES_DEEP_NR.store(nr, Relaxed);
+    }
 }
 
 /// A caller gives back a block of `size` bytes.  From `GlobalAlloc::dealloc` only,
@@ -582,6 +652,12 @@ fn table_record(i: usize, s: &Scope, cal: Option<CalSample>, sw: SwSample) {
     }
 }
 
+/// The current task's allocations in its current call so far (bytes; 0 outside a task) –
+/// MEM TEST (W1: nothing allocated after a wait_many woke up).
+pub fn call_alloc_now() -> u64 {
+    crate::arch::x86_64::interrupts::without_interrupts(|| crate::sched::heapacct_current().map(|t| t.call.get().alloc).unwrap_or(0))
+}
+
 /// syscall_dispatch, on entry; `a1` – the second argument (sysctl's action).
 pub fn call_begin(nr: usize, a1: u64) {
     crate::arch::x86_64::interrupts::without_interrupts(|| {
@@ -708,6 +784,168 @@ fn kib(b: u64) -> u64 {
     b / 1024
 }
 
+// ------------------------------------------------------------
+// Quota check (control C of the plan): measured against the classes and quotas
+// ------------------------------------------------------------
+
+/// Kernel tasks that are part of the system (not of a test): each may hold at most
+/// TASK_RISE_MAX over its life.
+const SYSTEM_TASKS: [&str; 5] = ["input-repeat", "screen-switch", "iommu-events", "usb-disks", "statusbar"];
+const TASK_RISE_MAX: u64 = 256 * 1024;
+/// Interrupts: at most this much held per CPU.
+const IRQ_RISE_MAX: u64 = 64 * 1024;
+/// A bounded call off the CPU: at most this much held.
+const SWITCH_MAX: u64 = 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Gated,
+    Bounded,
+    None,
+}
+
+/// The class and quota (bytes) of a table row as the kernel applies them; None – not checked
+/// (a split call's main row – its branches have their own rows; `sysctl:ramdisk` – its quota
+/// depends on the size; the row for numbers past the table).
+fn row_quota(i: usize) -> Option<(Class, u64)> {
+    use crate::user::abi_generated::{HEAP_BOUNDED, HEAP_CLASS, HEAP_GATED, HEAP_NONE};
+    use crate::user::heapgate::{self as g, Need};
+    if i < ROWS - 1 {
+        let q = g::quota_kib(i as u64) as u64 * 1024;
+        return match HEAP_CLASS.get(i).copied() {
+            Some(HEAP_GATED) => Some((Class::Gated, q)),
+            Some(HEAP_BOUNDED) => Some((Class::Bounded, q)),
+            Some(HEAP_NONE) => Some((Class::None, 0)),
+            _ => None,
+        };
+    }
+    let bounded = Some((Class::Bounded, g::SPLIT_BOUNDED_KIB as u64 * 1024));
+    if (SUB_SYSCTL..SUB_UNLINK).contains(&i) {
+        let k = i - SUB_SYSCTL;
+        if SYSCTL_ACTIONS[k] == "ramdisk" {
+            return None;
+        }
+        return match g::sysctl_need(k as u64 + 1, 0) {
+            Need::Gated(b) => Some((Class::Gated, b as u64)),
+            Need::Free => bounded,
+        };
+    }
+    if (SUB_UNLINK..ALL_ROWS).contains(&i) {
+        return match g::unlink_kib(UNLINK_FS[i - SUB_UNLINK]) {
+            Some(k) => Some((Class::Gated, k as u64 * 1024)),
+            None => bounded,
+        };
+    }
+    None
+}
+
+/// The result of the check: every violation as a line, and the counts.
+pub struct QuotaCheck {
+    pub lines: Vec<String>,
+    /// gated / bounded rows whose need is above their quota.  The need is the smaller of two
+    /// upper bounds: the clean-window peak (the heap's growth while the call ran – too high when
+    /// a kernel task or a woken receiver allocated in the window) and the rise (the call's own
+    /// allocations less its own frees – too high when another task freed its blocks, e.g. a
+    /// pipe write's buffers taken by the reader).  With no clean window: the rise alone.
+    pub quota_over: u32,
+    /// Rows where one bound was above the quota and the other within it (a note).
+    pub rise_note: u32,
+    /// `none` rows that allocated.
+    pub none_alloc: u32,
+    /// bounded rows that held more than 1 KiB off the CPU.
+    pub switch_over: u32,
+    /// The bounded sum from the measurement: CPUs × the most a bounded call held + processes ×
+    /// the most one held off the CPU (KiB, rounded up).
+    pub bounded_sum_kib: u64,
+    /// System kernel tasks / CPUs' interrupts over their limit.
+    pub task_over: u32,
+    pub irq_over: u32,
+    /// Gated calls that went into the kernel reserve holding more than their ticket.
+    pub reserve_over: u64,
+}
+
+impl QuotaCheck {
+    pub fn ok(&self) -> bool {
+        self.quota_over == 0
+            && self.none_alloc == 0
+            && self.switch_over == 0
+            && self.bounded_sum_kib <= crate::user::abi_generated::HEAP_SUM.4 as u64
+            && self.task_over == 0
+            && self.irq_over == 0
+            && self.reserve_over == 0
+    }
+}
+
+/// Control C: the measurement of this run against the classes and quotas.
+pub fn quota_check() -> QuotaCheck {
+    let mut c = QuotaCheck { lines: Vec::new(), quota_over: 0, rise_note: 0, none_alloc: 0, switch_over: 0, bounded_sum_kib: 0, task_over: 0, irq_over: 0, reserve_over: 0 };
+    let (mut b_held, mut b_switch) = (0u64, 0u64);
+    for i in 0..ALL_ROWS {
+        let r = &TABLE[i];
+        if r.calls.load(Relaxed) == 0 {
+            continue;
+        }
+        let Some((class, quota)) = row_quota(i) else { continue };
+        let (held, clean) = (row_cal(i).0, row_cal(i).1);
+        let (amax, rmax) = (r.alloc_max.load(Relaxed), r.rise_max.load(Relaxed));
+        let sw = r.sw_block_max.load(Relaxed).max(r.sw_preempt_max.load(Relaxed));
+        match class {
+            Class::Gated | Class::Bounded => {
+                let need = if clean == 0 { rmax } else { held.min(rmax) };
+                if need > quota {
+                    c.quota_over += 1;
+                    c.lines.push(alloc::format!("[MEM] over quota: SYS_{} held_max_b={} clean={} rise_max_b={} quota_b={}", name(i), held, clean, rmax, quota));
+                } else if held.max(rmax) > quota {
+                    c.rise_note += 1;
+                    c.lines.push(alloc::format!("[MEM] one bound over quota (not a failure, the other within it): SYS_{} held_max_b={} clean={} rise_max_b={} quota_b={}", name(i), held, clean, rmax, quota));
+                }
+                if class == Class::Bounded {
+                    b_held = b_held.max(need);
+                    b_switch = b_switch.max(sw);
+                    if sw > SWITCH_MAX {
+                        c.switch_over += 1;
+                        c.lines.push(alloc::format!("[MEM] bounded held off the CPU: SYS_{} switch_held_max_b={} limit_b={}", name(i), sw, SWITCH_MAX));
+                    }
+                }
+            }
+            Class::None => {
+                if amax > 0 {
+                    c.none_alloc += 1;
+                    c.lines.push(alloc::format!("[MEM] none allocated: SYS_{} alloc_max_b={} calls={}", name(i), amax, r.calls.load(Relaxed)));
+                }
+            }
+        }
+    }
+    let (cpus, procs, ..) = crate::user::abi_generated::HEAP_SUM;
+    c.bounded_sum_kib = (cpus as u64 * b_held + procs as u64 * b_switch).div_ceil(1024);
+    if c.bounded_sum_kib > crate::user::abi_generated::HEAP_SUM.4 as u64 {
+        c.lines.push(alloc::format!("[MEM] bounded sum: {} KiB measured ({} CPUs x {} B + {} processes x {} B) - over {} KiB", c.bounded_sum_kib, cpus, b_held, procs, b_switch, crate::user::abi_generated::HEAP_SUM.4));
+    }
+    let mut tasks: Vec<(String, u64)> = crate::sched::heapacct_tasks().into_iter().filter(|t| t.1).map(|t| (t.0, t.2.rise)).collect();
+    for e in DEAD_TOP.lock().iter().filter(|e| e.len != 0) {
+        tasks.push((String::from(core::str::from_utf8(&e.name[..e.len as usize]).unwrap_or("?")), e.rise));
+    }
+    for (n, rise) in tasks {
+        if SYSTEM_TASKS.contains(&n.as_str()) && rise > TASK_RISE_MAX {
+            c.task_over += 1;
+            c.lines.push(alloc::format!("[MEM] kernel task over its limit: {} life_rise_b={} limit_b={}", n, rise, TASK_RISE_MAX));
+        }
+    }
+    let online = crate::arch::x86_64::smp::online_count().clamp(1, crate::arch::x86_64::cpu::MAX_CPUS);
+    for cpu in 0..online {
+        let a = irq_acc(cpu);
+        if a.rise > IRQ_RISE_MAX {
+            c.irq_over += 1;
+            c.lines.push(alloc::format!("[MEM] interrupts over their limit: cpu{} rise_b={} limit_b={}", cpu, a.rise, IRQ_RISE_MAX));
+        }
+    }
+    c.reserve_over = RES_GATED_OVER.load(Relaxed);
+    if c.reserve_over > 0 {
+        c.lines.push(alloc::format!("[MEM] a gated call went into the kernel reserve over its ticket: {} times, the last SYS_{}", c.reserve_over, name(RES_GATED_OVER_NR.load(Relaxed) as usize)));
+    }
+    c
+}
+
 /// The `[MEM]` lines and the `[RESULT-MEM]` line – at the end of the self-tests and of
 /// the soak.
 pub fn report() {
@@ -717,23 +955,12 @@ pub fn report() {
 
     // Per syscall.
     let (mut best_nr, mut best) = (usize::MAX, 0u64);
-    // over_quota: rows of a gated or bounded call whose clean-window held peak is above the
-    // quota in abi.toml; ungated_alloc: rows of a `none` call that allocated at all.
-    let (mut over_quota, mut ungated) = (0u32, 0u32);
     for nr in 0..ROWS {
         let (calls, sum, amax, rmax) = row(nr);
         if calls == 0 {
             continue;
         }
-        let (class, quota) = if nr < ROWS - 1 { crate::user::syscalls::heapacct_class(nr as u64) } else { (0, 0) };
-        if quota > 0 && row_cal(nr).0 > quota {
-            over_quota = over_quota.saturating_add(1);
-            serial_println!("[MEM] over quota: SYS_{} held_max_b={} quota_b={}", name(nr), row_cal(nr).0, quota);
-        }
-        if nr < ROWS - 1 && class == crate::user::abi_generated::HEAP_NONE && amax > 0 {
-            ungated = ungated.saturating_add(1);
-            serial_println!("[MEM] none allocated: SYS_{} alloc_max_b={} calls={}", name(nr), amax, calls);
-        }
+        let class = if nr < ROWS - 1 { crate::user::syscalls::heapacct_class(nr as u64).0 } else { 0 };
         if amax > best || best_nr == usize::MAX {
             (best_nr, best) = (nr, amax);
         }
@@ -840,8 +1067,9 @@ pub fn report() {
     {
         use crate::user::heapgate as g;
         serial_println!(
-            "[MEM] gate: refused={} wait_last={} wait_given={} wait_again={} wait_refused={} cleaned={}",
+            "[MEM] gate: refused={} wait_nosleep={} wait_last={} wait_given={} wait_again={} wait_refused={} cleaned={}",
             g::REFUSED.load(Relaxed),
+            g::WAIT_NOSLEEP.load(Relaxed),
             g::WAIT_LAST.load(Relaxed),
             g::WAIT_GIVEN.load(Relaxed),
             g::WAIT_AGAIN.load(Relaxed),
@@ -861,6 +1089,29 @@ pub fn report() {
     }
     serial_println!("{} (rise/alloc)", irq_line);
 
+    // Who went into the kernel reserve (programs are stopped at its edge; the kernel may not).
+    serial_println!(
+        "[MEM] reserve entered: gated_kib={} other_calls_kib={} kernel_tasks_kib={} irq_kib={} deepest_kib={} by={}",
+        kib(RES_GATED.load(Relaxed)),
+        kib(RES_CALL.load(Relaxed)),
+        kib(RES_TASK.load(Relaxed)),
+        kib(RES_IRQ.load(Relaxed)),
+        kib(RES_DEEP_LIVE.load(Relaxed).saturating_sub(GATE_LINE)),
+        match (RES_DEEP_LIVE.load(Relaxed), RES_DEEP_WHO.load(Relaxed)) {
+            (0, _) => alloc::borrow::Cow::Borrowed("none"),
+            (_, 0) => alloc::borrow::Cow::Borrowed("irq"),
+            (_, 1) => alloc::borrow::Cow::Borrowed("kernel-task"),
+            _ => alloc::borrow::Cow::Owned(alloc::format!("SYS_{}", name(RES_DEEP_NR.load(Relaxed) as usize))),
+        }
+    );
+
+    // Control C: the measurement against the classes and quotas (FAIL in MEM TEST 3/5 and in
+    // tests/test.sh / tests/soak.sh when quota_ok=no).
+    let q = quota_check();
+    for l in &q.lines {
+        serial_println!("{}", l);
+    }
+
     let peak = PEAK_LIVE.load(Relaxed);
     let (used, cached) = crate::memory::heap::heapacct_used_cached();
     let d = drift(LIVE.load(Relaxed), used as u64, cached as u64);
@@ -878,7 +1129,7 @@ pub fn report() {
     let reliable = if why.is_empty() { String::from("yes") } else { alloc::format!("no reason={}", why.join(",")) };
     serial_println!("[MEM] overflow task={} irq={} live={} table={}", o_task, o_irq, o_live, o_table);
     serial_println!(
-        "[RESULT-MEM] ver={} heap_peak_kib={}/{} heap_free_min_kib={} reserve_margin_min_kib={} refused={} call_alloc_max=SYS_{}:{}_kib over_quota={} ungated_alloc={} irq_rise_kib={} live_drift_b={} overflow={} reliable={}",
+        "[RESULT-MEM] ver={} heap_peak_kib={}/{} heap_free_min_kib={} reserve_margin_min_kib={} refused={} call_alloc_max=SYS_{}:{}_kib quota_over={} rise_note={} ungated_alloc={} switch_over={} bounded_sum_kib={} task_over={} irq_over={} reserve_over={} reserved_max_kib={} quota_ok={} irq_rise_kib={} live_drift_b={} overflow={} reliable={}",
         crate::shell::VERSION,
         kib(peak),
         kib(PEAK_USED.load(Relaxed)),
@@ -887,8 +1138,16 @@ pub fn report() {
         crate::user::syscalls::heapacct_refused(),
         if best_nr == usize::MAX { alloc::borrow::Cow::Borrowed("none") } else { name(best_nr) },
         kib(best),
-        over_quota,
-        ungated,
+        q.quota_over,
+        q.rise_note,
+        q.none_alloc,
+        q.switch_over,
+        q.bounded_sum_kib,
+        q.task_over,
+        q.irq_over,
+        q.reserve_over,
+        kib(crate::memory::heap::reserved_max() as u64),
+        if q.ok() { "yes" } else { "no" },
         kib(irq_max),
         d,
         overflow,

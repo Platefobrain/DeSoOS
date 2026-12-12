@@ -47,6 +47,11 @@ pub(super) fn formatted(blocks: u64) -> Result<usize, String> {
     Ok(d)
 }
 
+/// MEM TEST: a fresh DeSoFS volume on a RAM disk of `blocks` blocks (its disk number).
+pub fn formatted_ram(blocks: u64) -> Result<usize, String> {
+    formatted(blocks)
+}
+
 pub(super) fn mount(d: usize) -> Result<Volume, String> {
     Volume::mount(d).map_err(|e| format!("mount: {}", e))
 }

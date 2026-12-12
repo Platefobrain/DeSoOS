@@ -70,6 +70,10 @@ pub struct FbConsole {
     utf8_need: usize,
     /// Lines that scrolled off the top (oldest first).
     history: VecDeque<Vec<Cell>>,
+    /// The history's lines not used yet, all allocated when the console is made: a scroll
+    /// never allocates (a write of many lines from a program would otherwise add a line
+    /// buffer per line to the kernel heap – 600 KiB in one call, beyond its quota).
+    spare: Vec<Vec<Cell>>,
     /// How many lines the view is shifted back (0 = live).
     view: usize,
     /// The GUI is shown: the text keeps changing, no pixel is written (crate::screen).
@@ -106,7 +110,8 @@ impl FbConsole {
             utf8: [0; 4],
             utf8_len: 0,
             utf8_need: 0,
-            history: VecDeque::new(),
+            history: VecDeque::with_capacity(SCROLLBACK_LINES),
+            spare: (0..SCROLLBACK_LINES).map(|_| Vec::with_capacity(cols)).collect(),
             view: 0,
             hidden: false,
         };
@@ -256,12 +261,16 @@ impl FbConsole {
 
     fn scroll(&mut self) {
         let cols = self.cols;
-        // Top line into the history (when the history is full we reuse the
-        // buffer of the oldest line – no new allocation).
-        let mut line = if self.history.len() >= SCROLLBACK_LINES {
-            self.history.pop_front().unwrap_or_default()
-        } else {
-            Vec::with_capacity(cols)
+        // Top line into the history: a spare line made with the console, or – when the
+        // history is full – the buffer of the oldest line.  No allocation either way.
+        let mut line = match self.spare.pop() {
+            Some(l) if self.history.len() < SCROLLBACK_LINES => l,
+            other => {
+                if let Some(l) = other {
+                    self.spare.push(l);
+                }
+                self.history.pop_front().unwrap_or_default()
+            }
         };
         line.clear();
         line.extend_from_slice(&self.cells[..cols]);
@@ -447,12 +456,12 @@ impl FbConsole {
         self.history.len()
     }
 
-    /// Kernel heap the history takes (it grows up to SCROLLBACK_LINES lines, then stays):
+    /// Kernel heap the history takes (all SCROLLBACK_LINES lines allocated with the console):
     /// a cache, not a leak – `counters` reports it on its own.
     pub fn history_bytes(&self) -> usize {
         use crate::memory::heap_block_bytes as b;
-        let lines: usize = self.history.iter().map(|l| b(l.capacity() * core::mem::size_of::<Cell>(), core::mem::align_of::<Cell>())).sum();
-        lines + b(self.history.capacity() * core::mem::size_of::<Vec<Cell>>(), core::mem::align_of::<Vec<Cell>>())
+        let lines: usize = self.history.iter().chain(self.spare.iter()).map(|l| b(l.capacity() * core::mem::size_of::<Cell>(), core::mem::align_of::<Cell>())).sum();
+        lines + b(self.history.capacity() * core::mem::size_of::<Vec<Cell>>(), core::mem::align_of::<Vec<Cell>>()) + b(self.spare.capacity() * core::mem::size_of::<Vec<Cell>>(), core::mem::align_of::<Vec<Cell>>())
     }
 
     /// How many lines the view is shifted back (0 = live).

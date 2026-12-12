@@ -588,8 +588,8 @@ fn write_fd(p: &mut Process, fd: u64, data: &[u8]) -> SysResult {
             // grow the kernel heap without end.
             let mut o = out.lock();
             let room = CAPTURE_MAX.saturating_sub(o.len()).min(data.len());
-            if room > 0 && o.try_reserve(room).is_ok() {
-                o.extend_from_slice(&data[..room]);
+            if room > 0 {
+                o.push(&data[..room]);
             }
         } else {
             crate::console::write_from_process(&String::from_utf8_lossy(data));
@@ -1950,9 +1950,9 @@ fn audit_refusal(p: &mut Process, frame: &SyscallFrame, sandboxed: bool) {
 /// none / split) and how many calls the gate refused.
 #[cfg(selftest)]
 pub fn heapacct_class(nr: u64) -> (u8, u64) {
-    use super::abi_generated::{HEAP_CLASS, HEAP_MAX_KIB};
+    use super::abi_generated::HEAP_CLASS;
     let n = nr as usize;
-    if n < HEAP_CLASS.len() { (HEAP_CLASS[n], HEAP_MAX_KIB[n] as u64 * 1024) } else { (0, 0) }
+    if n < HEAP_CLASS.len() { (HEAP_CLASS[n], super::heapgate::quota_kib(nr) as u64 * 1024) } else { (0, 0) }
 }
 
 #[cfg(selftest)]
@@ -2112,6 +2112,10 @@ extern "sysv64" fn syscall_dispatch(frame: &mut SyscallFrame) {
     };
     // The call's heap ticket goes back (once; exit paths: heapgate::cleanup).
     super::heapgate::end(p);
+    #[cfg(selftest)]
+    if nr as u64 == SYS_WAIT_MANY {
+        super::heapgate::w1_end(p);
+    }
     p.syscalls += 1;
     // Heap measurement: the scope into the table row of this syscall number.
     #[cfg(selftest)]

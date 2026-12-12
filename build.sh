@@ -85,6 +85,19 @@ if [ -n "${DESO_GUI_MUTANT:-}" ]; then
   GUI_MUTANT_CFG=(--cfg "gui_mutant=\"$DESO_GUI_MUTANT\"")
 fi
 GUI_MUTANT_CHECK='cfg(gui_mutant, values("presentshown", "nosizecheck", "noconsole", "keysall", "noclamp", "rwmap", "nograb", "nolost", "nohover"))'
+# DESO_MEM_MUTANT (tests/mem-mutants.sh): one rule of the kernel heap gate switched off – only
+# with --selftest, only a known name; the kernel gets it.
+MEM_MUTANT_CFG=()
+MEM_MUTANTS="noadmit noreserve leakreserve doublerelease ungated smallquota sleepheld bigbounded holdwait"
+if [ -n "${DESO_MEM_MUTANT:-}" ]; then
+  case " $MEM_MUTANTS " in
+    *" $DESO_MEM_MUTANT "*) ;;
+    *) echo "DESO_MEM_MUTANT: one of $MEM_MUTANTS (got: $DESO_MEM_MUTANT)"; exit 1 ;;
+  esac
+  [ "$MODE" = "selftest" ] || { echo "DESO_MEM_MUTANT only with --selftest"; exit 1; }
+  MEM_MUTANT_CFG=(--cfg "mem_mutant=\"$DESO_MEM_MUTANT\"")
+fi
+MEM_MUTANT_CHECK='cfg(mem_mutant, values("noadmit", "noreserve", "leakreserve", "doublerelease", "ungated", "smallquota", "sleepheld", "bigbounded", "holdwait"))'
 # DESO_AUDIO_MUTANT (tests/audio-mutants.sh): one rule of the sound service switched off – only
 # with --selftest, only a known name; audiod gets it.
 AUDIO_MUTANT_CFG=()
@@ -376,11 +389,13 @@ rustc \
   --check-cfg "$RELIAB_CHECK" \
   --check-cfg "$IOMMU_MUTANT_CHECK" \
   --check-cfg "$GUI_MUTANT_CHECK" \
+  --check-cfg "$MEM_MUTANT_CHECK" \
   --cfg desocrypto_no_simd \
   "${SELFTEST_CFG[@]}" \
   "${RELIAB_CFG[@]}" \
   "${IOMMU_MUTANT_CFG[@]}" \
   "${GUI_MUTANT_CFG[@]}" \
+  "${MEM_MUTANT_CFG[@]}" \
   -o build/kernel.elf \
   kernel/kernel.rs
 

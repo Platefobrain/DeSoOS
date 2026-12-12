@@ -132,6 +132,9 @@ mod test_audio;
 // The long test (tests/soak.sh): init + /bin/soak instead of the self-tests.
 #[cfg(selftest)]
 mod test_soak;
+// MEM TEST: kernel heap classes, reservations, waits (/bin/memtest2).
+#[cfg(selftest)]
+mod test_mem;
 // SMP stress test (self-test and the `stress` command).
 pub mod stress;
 // The soak test's start: tests/soak.sh and DESO_AUTOSOAK builds.
@@ -357,7 +360,7 @@ fn apply_test_io(process: &mut Process, opts: &SpawnOptions) {
         process.stdout = Some(alloc::sync::Arc::new(crate::sched::spin::IrqSpinLock::new(
             "stdout-capture",
             crate::sched::spin::level::OUTPUT,
-            Vec::new(),
+            process::OutChunks::new(),
         )));
     }
 }
@@ -862,19 +865,19 @@ pub(crate) fn record_exit(kind: ExitKind, rip: u64, rax: u64, rbx: u64) {
 
 /// Output of processes started with `capture` (tests): last CAPTURED_LOG.
 const CAPTURED_LOG: usize = 256;
-static CAPTURED: crate::sched::sync::Mutex<Vec<(TaskId, Vec<u8>)>> = crate::sched::sync::Mutex::new_named("captured output", Vec::new());
+static CAPTURED: crate::sched::sync::Mutex<Vec<(TaskId, process::OutChunks)>> = crate::sched::sync::Mutex::new_named("captured output", Vec::new());
 
 /// Output captured so far from a process still running (SpawnOptions::capture; its children
 /// share the buffer) – tests that talk to a running program.
 #[cfg(selftest)]
 pub fn live_output(id: TaskId) -> Option<Vec<u8>> {
-    sched::with_process(id, |p| p.stdout.as_ref().map(|s| s.lock().iter().copied().collect::<Vec<u8>>())).flatten()
+    sched::with_process(id, |p| p.stdout.as_ref().map(|s| s.lock().to_vec())).flatten()
 }
 
 /// Captured output of a terminated process (SpawnOptions::capture).
 #[allow(dead_code)]
 pub fn captured_output(id: TaskId) -> Option<Vec<u8>> {
-    CAPTURED.lock().iter().rev().find(|(i, _)| *i == id).map(|(_, v)| v.clone())
+    CAPTURED.lock().iter().rev().find(|(i, _)| *i == id).map(|(_, v)| v.to_vec())
 }
 
 /// Terminates the current process: message, captured output, status for
@@ -910,7 +913,8 @@ pub(crate) fn exit_current() -> ! {
             // inheriting the buffer pushed the parent's entry out of the log (SMP TEST 4
             // on 8 CPUs: 16 shells x a few children > 32 entries, "output lacks").
             if p.stdout_creator || alloc::sync::Arc::strong_count(&out) == 1 {
-                let text = out.lock().clone();
+                // Moved, not copied (the exit path takes no new heap for it).
+                let text = core::mem::take(&mut *out.lock());
                 let mut log = CAPTURED.lock();
                 if log.len() >= CAPTURED_LOG {
                     log.remove(0);
@@ -1108,6 +1112,8 @@ pub use test_pkgb::run as pkg_b_test;
 pub use test_net::self_test as net_self_test;
 #[cfg(selftest)]
 pub use test_audio::self_test as audio_self_test;
+#[cfg(selftest)]
+pub use test_mem::self_test as mem_self_test;
 #[cfg(selftest)]
 pub use test_tls::self_test as tls_self_test;
 #[cfg(selftest)]

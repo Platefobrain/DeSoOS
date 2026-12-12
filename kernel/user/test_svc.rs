@@ -234,17 +234,21 @@ fn kedu_irq(_vector: u8) {
 }
 
 /// Repeats `round` for at least 200 ms; ns per round.
+// Time by HPET, not by the PIT tick: the tick comes only to CPU 0, and a CPU 0 waiting for the
+// BKL with interrupts off stops it – a 200 ms run or a 1 s limit counted in ticks then never
+// ends (a hang on TCG).
 fn timed_kernel(mut round: impl FnMut() -> bool) -> Result<u64, &'static str> {
-    let t0 = ticks();
+    use crate::arch::x86_64::clock;
+    let t0 = clock::stamp();
     let mut n = 0u64;
     loop {
         if !round() {
             return Err("interrupt lost (1 s timeout)");
         }
         n += 1;
-        let e = ticks() - t0;
-        if e >= 200 {
-            return Ok(e * 1_000_000 / n);
+        let e = clock::elapsed_us(t0);
+        if e >= 200_000 {
+            return Ok(e * 1000 / n);
         }
     }
 }
@@ -267,11 +271,15 @@ fn kernel_edu_bench(addr: crate::drivers::pci::Address) -> Result<(u64, u64), &'
     let result = (|| {
         d.enable_msi(vector).map_err(|_| "enable MSI")?;
         let wait_bit = |bit: u32| -> bool {
+            // The 1 s limit by HPET (see timed_kernel); each wait at most 10 ms of ticks.
+            let start = crate::arch::x86_64::clock::stamp();
             while rd(0x24) & bit == 0 {
-                if !KEDU_WAIT.wait_until(|| KEDU_IRQS.load(SeqCst) > 0, Some(1000)) {
+                if crate::arch::x86_64::clock::elapsed_us(start) >= 1_000_000 {
                     return false;
                 }
-                KEDU_IRQS.swap(0, SeqCst);
+                if KEDU_WAIT.wait_until(|| KEDU_IRQS.load(SeqCst) > 0, Some(10)) {
+                    KEDU_IRQS.swap(0, SeqCst);
+                }
             }
             wr(0x64, bit);
             true

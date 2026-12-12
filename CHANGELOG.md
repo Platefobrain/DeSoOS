@@ -2,6 +2,88 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.91.5 — 2026-12-12 (the edu benchmark timed by HPET; ALLOC case 6 without required migration)
+
+- v0.91.4 tests: KVM 50/51 – USER TEST PASS (the frame count works), `quota_ok=yes`; FAIL only ALLOC TEST case 6
+  ("no wake-up on another CPU in 1000 sleeps"). TCG: timeout in SVC TEST 7/7 – the kernel edu benchmark
+  (`test_svc::kernel_edu_bench`, from the NMI RIPs): CPU 1 held the BKL in the loop waiting for the edu status bit
+  with a 1 s limit in PIT ticks, CPU 0 waited for the BKL with interrupts off, so the tick (only on CPU 0) stood at
+  110000 and the limit never came; the BKL kept moving (a livelock, not a deadlock). Not new code – first seen now.
+- The benchmark is timed by HPET (`clock::stamp` / `elapsed_us`): the 200 ms run and the 1 s limit end whatever
+  the tick does; each wait for the interrupt is at most 10 ms, so the loop always checks the limit.
+- ALLOC TEST case 6: the scheduler cannot be told where to run a task (no pinning), so a wake-up never seen on
+  another CPU is printed in the PASS line ("no wake-up on another CPU seen"), not a failure – as the review of
+  c348c6c proposed; the counters across the 1000 sleeps are checked as before.
+
+## v0.91.4 — 2026-12-12 (USER TEST counts the frames the heap maps)
+
+- v0.91.3 tests: TCG and KVM FAIL 50/51 in USER TEST 4/9 only ("faulting processes leaked frames"); MEM TEST and
+  the quota check PASS in both – `write` held at most 156 KiB (the scrollback fix worked; its 609 KiB rise is now only
+  a note). With the scrollback allocated at boot the heap's layout changed and it grew by a few pages during the
+  test; USER TEST compared free frames alone. It now compares free frames + the frames the kernel heap maps (as the
+  stress and init tests already do): a growing heap moves frames, a leaking process loses them.
+
+## v0.91.3 — 2026-12-12 (the screen scrollback allocated with the console)
+
+- v0.91.2 tests: TCG FAIL in MEM TEST 3/5 – `write` still kept 608 KiB after one call (`kept_max_kib=608`, held =
+  rise = 609 KiB). Not the captured output this time: the screen scrollback (1000 lines) grew by one line buffer
+  (columns × 8 B) per line that scrolled off, so one `write` of a few hundred lines to the console added hundreds
+  of buffers. All 1000 lines are now allocated when the console is made (`spare` in `drivers/fbcon.rs`); a scroll
+  never allocates. The cause is read from the code (the log names only the row): the next run's quota line says
+  whether it was the only one.
+- v0.91.2 tests: KVM – USB TEST (check 23, 4 HID reports in 400 ms) and SCREEN TEST (mouse movement from the QEMU
+  monitor) failed; MEM TEST, the quotas and the rest PASS (`quota_ok=yes`). `mem-mutants.sh`: PASS – 9/9 caught,
+  the control start PASS.
+
+## v0.91.2 — 2026-12-12 (captured output in pieces; control C by the smaller bound; MEM TEST leak check by rounds)
+
+- v0.91.1 tests: TCG FAIL in MEM TEST 3/5 – `write` held 609 KiB in a clean window and kept it after the call
+  (`kept_max_kib=608`): captured output of kernel-started programs was one growing `Vec`, each doubling copied it
+  (300 KiB of output + a short write = a 600 KiB block). Captured output is now kept in 16 KiB pieces
+  (`process::OutChunks`, each allocated once at full size): a write adds at most its length plus one piece; at exit
+  the pieces are moved to the log, not copied.
+- v0.91.1 tests: KVM short soak FAIL – `chan_send` clean-window peak 452 KiB with its own rise 8 KiB (another task
+  allocated in the window). Control C now takes the smaller of the clean-window peak and the rise (both upper
+  bounds; with no clean window the rise); one bound over and the other within is a note
+  (`[MEM] one bound over quota`).
+- `mem-mutants.sh` control: MEM TEST "the heap did not come back" (+2178 KiB after 944 waiters). 5/5 now runs a
+  second round of the same number of waiters: the heap must not grow again (≤ 512 KiB, else a leak, with the bytes
+  per process); what the first round left as capacity is allowed in the final comparison, and printed.
+
+## v0.91.1 — 2026-12-12 (control C by the clean-window peak; MEM TEST 5/5 leaves room for a child)
+
+- v0.91.0 tests: TCG FAIL in MEM TEST 3/5 – control C: `[MEM] over quota: SYS_write held_max_b=159760
+  rise_max_b=623584 quota_b=262144`. The write held at most 156 KiB at once; the 609 KiB rise was a long pipe write
+  whose buffers the reader freed meanwhile (the rise does not see frees by other tasks). Control C now fails a row
+  on its clean-window peak, on its rise only when it had no clean window; a rise above the quota with the peak within
+  it is a note (`[MEM] rise over quota`, `rise_note=` in `[RESULT-MEM]`). MEM TEST 3/5 runs one write alone first,
+  so `write` always has a measured peak (the `smallquota` mutant stays caught).
+- v0.91.0 tests: KVM FAIL in MEM TEST 5/5 (and the control start of `mem-mutants.sh`) – the program started while
+  the waiters slept could not start its own child: 1000 waiters + the system were above the limit for ordinary
+  programs (1024 − 64 reserved for init). The waiters now stop 16 processes below that limit (n ≥ 800 still
+  required); `memtest2 alive` says what failed.
+
+## v0.91.0 — 2026-12-12 (no program can use up the kernel heap: tickets back under the scheduler lock, control C, MEM TEST)
+
+- v0.90.16 tests: TCG and KVM PASS (results in RELEASE, marked as v0.90.16's).
+- A waiting call gives its heap ticket back in a hook the scheduler calls right before the task really sleeps,
+  under the scheduler lock (`WaitQueue::wait_until_hooked`, `sched::wait_event_hooked`); a wait whose condition
+  already holds keeps it (`wait_nosleep`); after a real sleep it reserves again before taking data. Before, the
+  ticket went back before the wait started – a call that did not sleep worked without a reservation.
+- `wait_many`: approved exception W1 – gives the ticket back for good (`heapgate::wait_last`), allocates nothing
+  after the wake; checked by MEM TEST 5/5.
+- Control C (`heapacct::quota_check`): every run checked against the quotas – a row over its quota, a `none` row that
+  allocated, a bounded row holding more than 1 KiB off the CPU, the bounded sum, system kernel tasks (256 KiB),
+  interrupts (64 KiB per CPU), gated calls in the kernel reserve beyond their ticket; the rows are printed,
+  `quota_ok=no` fails `tests/test.sh` and `tests/soak.sh`. `[MEM] reserve entered:` counts who allocated above the
+  line. `over_quota` renamed `quota_over`.
+- MEM TEST (group 51, 5 tests; `kernel/user/test_mem.rs`, `/bin/memtest2`): the line, every gated call refused at a
+  full heap, bounded calls there, 32 writers at once, killed writers, 1000 waiters, W1 – woken, timed out, killed.
+  Phase `mem` (`opt/deso/phase`).
+- `tests/mem-mutants.sh`, `DESO_MEM_MUTANT` (build.sh, `--cfg mem_mutant`): noadmit, noreserve, leakreserve,
+  doublerelease, ungated, smallquota, sleepheld, bigbounded, holdwait – each must make MEM TEST fail.
+- `docs/SECURITY.md`: the threat model of kernel heap exhaustion. `tests/test.sh` timeout 840 s (was 720).
+
 ## v0.90.16 — 2026-12-12 (whole-disk checksums in parts; MM TEST and oomtest follow the new growth)
 
 - v0.90.15 tests: TCG FAIL (47/50), KVM panic. MM TEST 9/10 expected the heap to grow by the whole 4 MiB – since

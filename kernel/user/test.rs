@@ -40,10 +40,17 @@ fn run_wait(name: &str, data: u64) -> Option<ExitInfo> {
 }
 
 /// All frames came back (idle may be reaping right now – we wait).
+/// Free frames plus the frames the kernel heap maps: a heap that grew (or shrank) during
+/// a test moved frames between the two, it did not leak them – a process that leaks
+/// frames lowers the sum.
+fn frames_now() -> u64 {
+    crate::sched::stack::free_frames_flushed() + (crate::memory::heap::mapped_bytes() / 4096) as u64
+}
+
 fn frames_back(before: u64) -> bool {
     wait_for(200, || {
         sched::reap();
-        crate::sched::stack::free_frames_flushed() == before
+        frames_now() == before
     })
 }
 
@@ -57,7 +64,7 @@ pub fn self_test() {
     use crate::arch::x86_64::{exceptions, gdt, idt};
     serial_println!("[USER TEST] Starting user mode tests...");
     crate::selftest::begin();
-    let frames = crate::sched::stack::free_frames_flushed();
+    let frames = frames_now();
 
     // 1. GDT/TSS/IDT/CR0/CR4.
     let udata = gdt::descriptor(3);
@@ -258,7 +265,7 @@ pub fn fpu_self_test() {
     use crate::arch::x86_64::fpu;
     serial_println!("[FPU TEST] Starting FPU/SSE context tests...");
     crate::selftest::begin();
-    let frames = crate::sched::stack::free_frames_flushed();
+    let frames = frames_now();
 
     // 1. CR0/CR4 and the initial image.
     fcheck!(fpu::cr4() & (1 << 9) != 0 && fpu::cr4() & (1 << 10) != 0, "CR4.OSFXSR/OSXMMEXCPT off");

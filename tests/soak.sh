@@ -224,13 +224,23 @@ VER=$(grep -a -m1 -o "DeSo OS v[0-9.]*" "$LOG" | head -n1 | sed 's/DeSo OS //')
 grep -a "^\[RESULT-SOAK\]" "$LOG" | tail -n1 | tr -d '\r' | sed "s/\$/ ver=${VER:-?} accel=$ACCEL cpus=$SMP mem=512M wall_s=$TIME/" || true
 # The kernel heap measurement of the soak (memory/heapacct.rs) – tests/test.sh shows it too.
 grep -a "^\[RESULT-MEM\]" "$LOG" | tail -n1 | tr -d '\r' | sed "s/\$/ run=soak accel=$ACCEL cpus=$SMP/" || true
+# Control C (the measurement against the quotas): the rows that broke a rule, and a FAIL.
+grep -a -E "^\[MEM\] (over quota|one bound over quota|none allocated|bounded held off the CPU|bounded sum|kernel task over|interrupts over|a gated call went)" "$LOG" | tr -d '\r' | head -n 20 || true
+QUOTA_BAD=0
+if grep -aq "^\[RESULT-MEM\].* quota_ok=no" "$LOG"; then
+  QUOTA_BAD=1
+fi
 
 case "$RESULT" in
   hang) echo "HANG - no new line for ${HANG_S} s (QEMU was still running; monitor dump in logs/soak.log)"; exit 2 ;;
   timeout) echo "TIMEOUT - the soak did not end within ${TIMEOUT} s"; exit 4 ;;
 esac
 case "$CODE" in
-  33) echo "PASS - soak ${SECS} s, SEED=$SEED"; exit 0 ;;
+  33) if [ "$QUOTA_BAD" = 1 ]; then
+        echo "FAIL - the kernel heap quotas (quota_ok=no in [RESULT-MEM], rows above), SEED=$SEED"
+        exit 1
+      fi
+      echo "PASS - soak ${SECS} s, SEED=$SEED"; exit 0 ;;
   35) echo "FAIL - SEED=$SEED (repeat: SEED=$SEED DURATION=$DURATION tests/soak.sh)"
       grep -a -E "\[SOAK\] ERROR|FAIL|PANIC|\[EXC\]" "$LOG" | head -n 20 | tr -d '\r'
       exit 1 ;;

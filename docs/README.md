@@ -7,6 +7,7 @@ The documentation of the whole system. Change history is in `../CHANGELOG.md`; e
 |---|---|
 | `GUIDE.md` | Building (every option), running in QEMU, the self-tests, stress and soak tests, real hardware step by step (is my data safe, the USB stick, firmware settings), the shell's commands, the project layout |
 | `ARCHITECTURE.md` | How DeSo OS is built and how its parts work together: boot, memory, scheduler, syscalls and handles, IPC, user-space services and drivers, permissions (DCP), files, DeSoFS, network, USB, cryptography, certificates |
+| `SECURITY.md` | The threats the system answers, one entry each: what an attacker can do, what stops it, the test that shows it, what is not covered (first entry: programs using up the kernel heap, v0.91) |
 | `RELEASE.md` | One report per release: tests passed (QEMU TCG / KVM), real hardware, performance against the previous release, known problems; at the top – the current limitations of the system |
 | `abi/README.md` | The DeSo OS ABI: what a program may rely on (system calls, handles and rights, constants, the loader's limits), the rules for changing it, the locks and the tests |
 | `abi/STARTUP.md` | How a program starts and ends (part of ABI 1.0): the file, the first instruction, the stack, the slots, exit codes |

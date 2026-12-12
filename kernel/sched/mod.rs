@@ -732,7 +732,17 @@ fn set_bkl_dropped(v: bool) {
 /// the scheduler lock: only atomics / short reads, no KMutex or BKL.
 /// Requires the scheduler and a task that may sleep (sync::WaitQueue checks).
 pub fn wait_event(channel: usize, deadline: u64, cond: &mut dyn FnMut() -> bool) -> bool {
+    wait_event_hooked(channel, deadline, cond, &mut || {}).0
+}
+
+/// `wait_event` with `before_sleep` called each time the task really goes to sleep – under the
+/// scheduler lock, after `cond` said no, right before the task blocks (so the condition check,
+/// the hook and the sleep are one step a wake-up cannot fall between).  The hook must not
+/// allocate or take other locks (the heap gate gives a ticket back there – atomics only).
+/// Returns (the condition held / the deadline passed, the task slept at least once).
+pub fn wait_event_hooked(channel: usize, deadline: u64, cond: &mut dyn FnMut() -> bool, before_sleep: &mut dyn FnMut()) -> (bool, bool) {
     let had_bkl = bkl::held();
+    let mut slept = false;
     let result = loop {
         let woke_or_timeout = without_interrupts(|| {
             let _g = lock_sched_at(&"wait_event");
@@ -742,6 +752,8 @@ pub fn wait_event(channel: usize, deadline: u64, cond: &mut dyn FnMut() -> bool)
             if crate::time::ticks() >= deadline {
                 return Some(false);
             }
+            before_sleep();
+            slept = true;
             block_current(channel, deadline);
             None
         });
@@ -765,7 +777,7 @@ pub fn wait_event(channel: usize, deadline: u64, cond: &mut dyn FnMut() -> bool)
             bkl::owner_site()
         );
     }
-    result
+    (result, slept)
 }
 
 /// Tests: (scheduler lock owner: CPU number + 1, depth on this CPU).

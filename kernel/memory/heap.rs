@@ -450,6 +450,11 @@ impl Drop for HeapTicket {
 pub fn reserve(bytes: usize) -> Option<HeapTicket> {
     use core::sync::atomic::Ordering;
     let before = RESERVED.fetch_update(Ordering::AcqRel, Ordering::Acquire, |r| r.checked_add(bytes)).ok()?;
+    #[cfg(selftest)]
+    let promised_before = before;
+    // Mutant (MEM TEST 4/5 must catch it): the check forgets what is already promised.
+    #[cfg(mem_mutant = "noreserve")]
+    let before = 0;
     let used = USED.load(Ordering::Acquire).saturating_sub(cached_bytes());
     let fits = used
         .checked_add(before)
@@ -457,11 +462,47 @@ pub fn reserve(bytes: usize) -> Option<HeapTicket> {
         .and_then(|t| t.checked_add(KERNEL_RESERVE))
         .is_some_and(|t| t <= HEAP_MAX_SIZE);
     if fits {
+        RESERVED_MAX.fetch_max(before + bytes, Ordering::Relaxed);
+        // MEM TEST 4/5: the heap in use plus everything promised at a grant – never above the
+        // line, unless the check is broken (mutant `noreserve`).
+        #[cfg(selftest)]
+        COMMIT_MAX.fetch_max(used + promised_before + bytes, Ordering::Relaxed);
         Some(HeapTicket { bytes })
     } else {
         // Out again (never below 0: these bytes were added just above).
         let _ = RESERVED.fetch_update(Ordering::AcqRel, Ordering::Acquire, |r| r.checked_sub(bytes));
         None
+    }
+}
+
+/// MEM TEST: the highest `used + promised` at a grant since the last reset.
+#[cfg(selftest)]
+static COMMIT_MAX: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(selftest)]
+pub fn commit_max_reset() -> usize {
+    COMMIT_MAX.swap(0, core::sync::atomic::Ordering::Relaxed)
+}
+
+/// The line every grant must stay under: the heap's maximum minus the kernel reserve.
+#[cfg_attr(not(selftest), allow(dead_code))]
+pub const GATE_LINE: usize = HEAP_MAX_SIZE - KERNEL_RESERVE;
+
+/// The most promised at once (tests, `[RESULT-MEM]` `reserved_max_kib`).
+static RESERVED_MAX: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[cfg_attr(not(selftest), allow(dead_code))]
+pub fn reserved_max() -> usize {
+    RESERVED_MAX.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Mutant `doublerelease` (MEM TEST 5/5 must catch it): the bytes of a ticket given back once
+/// more – never below 0, a give-back that does not fit is counted as `underflow`.
+#[cfg(mem_mutant = "doublerelease")]
+pub fn release_again(bytes: usize) {
+    use core::sync::atomic::Ordering;
+    if RESERVED.fetch_update(Ordering::AcqRel, Ordering::Acquire, |r| r.checked_sub(bytes)).is_err() {
+        RESERVE_UNDERFLOW.fetch_add(1, Ordering::Relaxed);
     }
 }
 

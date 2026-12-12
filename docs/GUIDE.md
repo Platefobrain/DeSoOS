@@ -92,7 +92,7 @@ Disks attached by `run-qemu.sh`:
 tests/test.sh                # build --selftest + run tests in headless QEMU
 tests/test.sh --no-build     # run only (after your own ./build.sh --selftest)
 tests/test.sh --verbose      # show the whole log live
-TIMEOUT=900 tests/test.sh    # change the timeout (default 720 s)
+TIMEOUT=900 tests/test.sh    # change the timeout (default 840 s)
 ACCEL=kvm tests/test.sh      # with KVM; SMP=N also works (default 4)
 LOOP=nobkl:400 tests/test.sh # loop mode: one suite 400 times, stops at the first failure
 ```
@@ -426,7 +426,7 @@ programs; `run <program> <n>` starts n copies (1..16), e.g. `run xmm 16 &`.
   SDK of ABI 1.0 frozen, built and run by `tests/sdk-test.sh` on every later system.
 - `common/` - code shared by different parts of DeSo OS: ELF parsing (boot loader, kernel), DeSoCrypto
   (`common/desocrypto/`, kernel and programs) and DeSoTLS (`common/desotls/`, programs; the kernel only in its tests).
-- `tests/` - `test.sh`, `sdk-test.sh` (the SDK outside the repository), `repo-build-test.sh` (the package repository build), `reliability-mutants.sh` (the service-reliability rules switched off must be caught), `iommu-modes.sh` and `iommu-mutants.sh` (the IOMMU modes; its rules switched off), `gui-mutants.sh` (the GUI's rules switched off), `soak.sh`, `stress-qemu.sh`, `mkfat32.py`, `mkdesofs.py` (DeSoFS reference image), `qemu-hotplug.py`.
+- `tests/` - `test.sh`, `sdk-test.sh` (the SDK outside the repository), `repo-build-test.sh` (the package repository build), `reliability-mutants.sh` (the service-reliability rules switched off must be caught), `iommu-modes.sh` and `iommu-mutants.sh` (the IOMMU modes; its rules switched off), `gui-mutants.sh` (the GUI's rules switched off), `mem-mutants.sh` (the kernel heap gate's rules switched off), `soak.sh`, `stress-qemu.sh`, `mkfat32.py`, `mkdesofs.py` (DeSoFS reference image), `qemu-hotplug.py`.
 - `docs/` - documentation of the whole system: architecture, release reports, DeSoFS (`docs/desofs/FORMAT.md` – the
   on-disk format).
 - `abi/` - the ABI description `abi.toml` (system calls, handles and rights, constants, the loader's limits) and the

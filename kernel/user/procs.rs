@@ -338,7 +338,12 @@ pub fn wait(me: TaskId, pid: TaskId, flags: u64) -> Result<(TaskId, u64), i64> {
         if flags & WNOHANG != 0 {
             return Ok((0, 0));
         }
+        // Mutant (MEM TEST 3/5 must catch it): wait holds 4 KiB of the heap while it sleeps.
+        #[cfg(mem_mutant = "sleepheld")]
+        let held = alloc::vec![0u8; 4096];
         child_q(me).wait_until(|| p.child_gen.load(Ordering::SeqCst) != seen || sched::should_exit(), None);
+        #[cfg(mem_mutant = "sleepheld")]
+        drop(held);
         if sched::should_exit() {
             return Err(ERROR_INTERRUPTED);
         }

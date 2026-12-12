@@ -15,8 +15,9 @@ timings move by ±15% from run to run on the same build).
 **Memory**
 - kernel heap: programs are stopped 8 MiB before it is full, and every `gated` syscall reserves its quota first
   (`heap` in `abi.toml`); the kernel's own allocations (scheduler, drivers, services' kernel side) are not fallible –
-  they rely on that 8 MiB; no test fills the heap from inside the kernel yet (MEM TEST comes next) and the quotas
-  are not yet checked against each run's measurement
+  they rely on that 8 MiB; quotas are measured (MEM TEST, control C in every run), not proven – a new path with a
+  bigger need shows up as a failed run; the heap is first-fit and fragments (no multi-MiB blocks in the kernel);
+  details and what is not covered: [SECURITY](SECURITY.md)
 - splitting a 2 MiB direct-map page (map_mmio) is one-way – 4 KiB pages are not merged back later
 - the heap shrinks only from the end; large blocks (> 2 KiB) still under a single heap lock (address-ordered list, first-fit)
 - core TSCs are not synchronized (test laptop) – times measured on a single CPU (statistics, profile); no TSC synchronization
@@ -315,23 +316,132 @@ timings move by ±15% from run to run on the same build).
   there is a ping of the router (no download server); no random allocation failures (fault injection) and no
   `sysfuzz` worker yet
 - RAM disks (`desofs ramdisk`) cannot be removed – their memory comes back at the next start
-- the kernel heap per syscall: quotas reserved by `gated` calls, `bounded` sum checked from the description; not
-  yet: a check of each run's measured peaks against the quotas (`quota_over` as a failure), limits per kernel task or
-  interrupt
+- the kernel heap: no per-user or per-process heap limit – the gate is per call, the reserve global
 - soak leak checks compare kernel counters and handle counts at checkpoints (with tolerances: free frames 1 MiB,
   kernel heap 512 KiB, the console scrollback counted apart) – no per-allocation tracking like kmemleak; a slow leak
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
 
 ---
 
-## v0.90.16 — 2026-12-12
+## v0.91.5 — 2026-12-12
 
-**Status: whole-disk checksums in parts (no 8 MiB heap block), MM TEST 9/10 and oomtest part 4 follow the new heap
-growth, `irq_read` bounded. Tests not run yet.**
+**Status: the kernel edu benchmark timed by HPET (no hang when the PIT tick stops); ALLOC TEST case 6 does not
+require a wake-up on another CPU. v0.91 complete: no program can use up the kernel heap.**
 
 ### Tests
 
-- Not run yet: `tests/test.sh; ACCEL=kvm tests/test.sh`.
+- TCG (2026-12-12): 598 s, **PASS** – 51/51 suites, 409 tests, MEM host 6/6, short soak PASS (leaks 0, errors 0).
+  `[RESULT-MEM]` self-tests: `quota_ok=yes`, `quota_over=0`, `ungated_alloc=0`, `reserve_margin_min_kib=-15`
+  (`by=kernel-task`); soak: `quota_ok=yes`, `live_drift_b=-111728` (the logical count 109 KiB below the heap's own –
+  read at different moments while tasks run, `reliable=yes`).
+- KVM (2026-12-12): 489 s, **PASS** – 51/51 suites, 409 tests, short soak PASS. `quota_ok=yes`, `quota_over=0`,
+  `reserve_margin_min_kib=-34` (`by=kernel-task`).
+- `irq_kernel_ns` / `fact_kernel_ns` in `[RESULT-SVC]` are measured by HPET now (TCG 17402 / 37922 ns, KVM
+  109980 / 111940 ns; before by PIT ticks: TCG ~3300 / ~32000, KVM ~34000 / ~55000) – a new method, not to be
+  compared with older releases.
+- `mem-mutants.sh`: 9/9 caught (run on v0.91.2; MEM TEST unchanged since).
+
+---
+
+## v0.91.4 — 2026-12-12
+
+**Status: USER TEST counts the frames the kernel heap maps (heap growth is not a leak).**
+
+### Tests (results of v0.91.4)
+
+- TCG (2026-12-12): TIMEOUT (840 s, 315 tests PASS) – a livelock in SVC TEST 7/7 (the kernel edu benchmark waited
+  with a limit in PIT ticks while CPU 0 waited for the BKL with interrupts off: the tick stood at 110000). Fixed in
+  v0.91.5.
+- KVM (2026-12-12): 332 s, FAIL 50/51 (385 tests PASS) – ALLOC TEST case 6 ("no wake-up on another CPU in 1000
+  sleeps"); USER TEST PASS, `quota_ok=yes`, `quota_over=0`. Changed in v0.91.5.
+- Second run (2026-12-12): **TCG 594 s PASS, KVM 486 s PASS** – 51/51 suites, 409 tests, MEM host 6/6, short soak
+  PASS (leaks 0, errors 0). `[RESULT-MEM]` self-tests: `quota_ok=yes`, `quota_over=0`, `ungated_alloc=0`,
+  `reserve_margin_min_kib` −3 (TCG) / −34 (KVM), every entry into the reserve by kernel tasks (the test's own fill);
+  soak: `quota_ok=yes`. Together with `mem-mutants.sh` 9/9 (v0.91.2): the v0.91 kernel heap work passes on both.
+
+---
+
+## v0.91.3 — 2026-12-12
+
+**Status: the screen scrollback allocated in full with the console (a scroll never allocates).**
+
+### Tests (results of v0.91.3)
+
+- TCG (2026-12-12): 408 s, FAIL 50/51 (379 tests PASS) – USER TEST 4/9 "faulting processes leaked frames" (the heap
+  grew during the test); MEM TEST PASS, `quota_ok=yes`, `quota_over=0` – `write` held at most 156 KiB (`rise_note=2`:
+  write's 609 KiB rise, getcwd 16400 B peak with a 16 B rise). Fixed in v0.91.4.
+- KVM (2026-12-12): 325 s, FAIL 50/51 (379 tests PASS) – the same USER TEST 4/9; `quota_ok=yes`.
+
+---
+
+## v0.91.2 — 2026-12-12
+
+**Status: captured output in 16 KiB pieces (no doubling copies on the heap), control C by the smaller of the
+clean-window peak and the rise, MEM TEST 5/5 tells a leak from a high-water mark by a second round.**
+
+### Tests (results of v0.91.2)
+
+- TCG (2026-12-12): 397 s, FAIL 50/51 (383 tests PASS) – MEM TEST 3/5, control C: `[MEM] over quota: SYS_write
+  held_max_b=623584 clean=18607 rise_max_b=623584 quota_b=262144`, `kept_max_kib=608` – the screen scrollback.
+  Fixed in v0.91.3.
+- KVM (2026-12-12): 323 s, FAIL 49/51 (379 tests PASS) – USB TEST check 23 (4 HID reports in 400 ms) and SCREEN
+  TEST (no mouse movement from the QEMU monitor), both known to fail when the host is busy; MEM TEST PASS,
+  `quota_ok=yes`, `quota_over=0`, `reserve_margin_min_kib=-35`.
+- `ACCEL=kvm tests/mem-mutants.sh` (2026-12-12): **PASS – 9/9 mutants caught**, the control start PASS (MEM TEST
+  5/5 with the second round of waiters).
+
+---
+
+## v0.91.1 — 2026-12-12
+
+**Status: control C judges a row by its clean-window peak (a long pipe write's rise is a note), MEM TEST 5/5 leaves
+room for the child of the program it starts.**
+
+### Tests (results of v0.91.1)
+
+- TCG (2026-12-12): 395 s, FAIL 50/51 (383 tests PASS) – MEM TEST 3/5, control C: `[MEM] over quota: SYS_write
+  held_max_b=623568 clean=18393 rise_max_b=623584 quota_b=262144` – `kept_max_kib=608`: the captured output buffer
+  doubling. Fixed in v0.91.2.
+- KVM (2026-12-12): 487 s, 409 tests PASS (MEM TEST 5/5 PASS with 944 waiters, `quota_ok=yes` in the self-tests),
+  FAIL in the short soak – `[MEM] over quota: SYS_chan_send held_max_b=462848 clean=182159 rise_max_b=8192
+  quota_b=49152`. `[RESULT-SOAK]` leaks 0, errors 0. Fixed in v0.91.2.
+- `mem-mutants.sh` control start: 1/5–5/5 PASS, then "the heap did not come back: 8153 KiB before, 10331 KiB after".
+  Fixed in v0.91.2 (a second round of waiters decides leak or capacity).
+
+---
+
+## v0.91.0 — 2026-12-12
+
+**Status: no program can use up the kernel heap – waiting calls give their ticket back under the scheduler lock,
+every run is checked against the quotas (control C as a failure), MEM TEST (group 51) and nine mutants. Tests not
+run yet.**
+
+### Tests (results of v0.91.0)
+
+- TCG (2026-12-12): 400 s, FAIL 50/51 (383 tests PASS) – MEM TEST 3/5, control C: `[MEM] over quota: SYS_write
+  held_max_b=159760 rise_max_b=623584 quota_b=262144` (the row behind v0.90.16's `over_quota=1`: held 156 KiB at
+  once, the rise counts a long pipe write's buffers the reader freed). `[RESULT-MEM]` `reserve_margin_min_kib=-8`,
+  `[MEM] reserve entered: kernel_tasks_kib=132 deepest_kib=8 by=kernel-task`. Fixed in v0.91.1.
+- KVM (2026-12-12): 329 s, FAIL 50/51 (385 tests PASS) – MEM TEST 5/5: the program started while the waiters slept
+  ended with code 1 (its child refused – the process limit for ordinary programs). `[RESULT-MEM]` `quota_over=0`,
+  `quota_ok=yes`, `reserve_margin_min_kib=-30` (`by=kernel-task`, 203 KiB in all). MEM TEST 1/5–4/5 PASS (54 of 54
+  gated calls refused; 32 writers: 12 done, 372 refused, the most at a grant 57341 KiB ≤ 57344).
+- `mem-mutants.sh`: stopped at the control start (the same 5/5). Fixed in v0.91.1.
+
+---
+
+## v0.90.16 — 2026-12-12
+
+**Status: whole-disk checksums in parts (no 8 MiB heap block), MM TEST 9/10 and oomtest part 4 follow the new heap
+growth, `irq_read` bounded.**
+
+### Tests (results of v0.90.16)
+
+- TCG (2026-12-12): 574 s, PASS – 404 tests, MEM host 6/6, short soak PASS. `[RESULT-MEM]` `over_quota=1` (the row
+  not printed by that version), `ungated_alloc=0`.
+- KVM (2026-12-12): 464 s, PASS – 404 tests, MEM host 6/6, short soak PASS. `[RESULT-MEM]` `over_quota=0`,
+  `ungated_alloc=0`, `reserve_margin_min=-35` (KiB: at its lowest the heap went 35 KiB into the kernel reserve –
+  not counted by who; v0.91.0 counts it, `[MEM] reserve entered`).
 
 ---
 

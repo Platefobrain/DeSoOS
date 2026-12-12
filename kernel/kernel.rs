@@ -293,6 +293,14 @@ pub extern "sysv64" fn kernel_main(
         let ok = selftest::finish();
         selftest::exit_if_autotest(ok);
     }
+    // tests/mem-mutants.sh: MEM TEST alone, then the heap report.
+    #[cfg(selftest)]
+    if selftest::mem() {
+        user::mem_self_test();
+        memory::heapacct::report();
+        let ok = selftest::finish();
+        selftest::exit_if_autotest(ok);
+    }
     // tests/pkg-test.sh: desopkg against the test repository (every core: TLS and SHA-256).
     #[cfg(selftest)]
     if let Some(part) = selftest::pkg() {
@@ -452,6 +460,11 @@ pub extern "sysv64" fn kernel_main(
     #[cfg(selftest)]
     if !selftest::looping() {
         user::stress_self_test();
+    }
+    // The kernel heap gate – last of the suites: control C sees the whole run.
+    #[cfg(selftest)]
+    if !selftest::looping() {
+        user::mem_self_test();
     }
 
     #[cfg(selftest)]

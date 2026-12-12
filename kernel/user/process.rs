@@ -23,7 +23,62 @@ use crate::sched::TaskId;
 pub type InBuf = Arc<Mutex<VecDeque<u8>>>;
 /// Tests: process output to a buffer instead of the screen (shared with children).
 /// SpinLock (not a sleeping Mutex) – `write` runs without the BKL.
-pub type OutBuf = Arc<crate::sched::spin::IrqSpinLock<Vec<u8>>>;
+pub type OutBuf = Arc<crate::sched::spin::IrqSpinLock<OutChunks>>;
+
+/// Captured output in pieces of OUT_CHUNK bytes, each allocated once at its full size: a
+/// write adds at most its own length plus one piece to the kernel heap.  One growing `Vec`
+/// would copy itself on every doubling – a write of a few bytes to 300 KiB of output held
+/// 300 + 600 KiB at once.
+pub const OUT_CHUNK: usize = 16 * 1024;
+
+#[derive(Default)]
+pub struct OutChunks {
+    parts: Vec<Vec<u8>>,
+    len: usize,
+}
+
+impl OutChunks {
+    pub const fn new() -> Self {
+        OutChunks { parts: Vec::new(), len: 0 }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Appends what fits in new pieces it can get; returns the bytes kept.
+    pub fn push(&mut self, mut data: &[u8]) -> usize {
+        let mut kept = 0;
+        while !data.is_empty() {
+            let room = self.parts.last().map(|p| p.capacity() - p.len()).unwrap_or(0);
+            if room == 0 {
+                let mut piece = Vec::new();
+                if piece.try_reserve_exact(OUT_CHUNK).is_err() || self.parts.try_reserve(1).is_err() {
+                    break;
+                }
+                self.parts.push(piece);
+                continue;
+            }
+            let n = room.min(data.len());
+            if let Some(last) = self.parts.last_mut() {
+                last.extend_from_slice(&data[..n]);
+            }
+            self.len += n;
+            kept += n;
+            data = &data[n..];
+        }
+        kept
+    }
+
+    /// A copy in one `Vec` (tests reading the output).
+    pub fn to_vec(&self) -> Vec<u8> {
+        let mut v = Vec::with_capacity(self.len);
+        for p in &self.parts {
+            v.extend_from_slice(p);
+        }
+        v
+    }
+}
 
 /// Open file – an object shared by all descriptors that
 /// point to it (dup, dup2, child descriptors on spawn): one
@@ -299,6 +354,9 @@ pub struct Process {
     /// its end, before an unbounded wait, in `heapgate::cleanup` on exit; its Drop is the
     /// backstop when the process is freed).
     pub heap_ticket: Option<crate::memory::heap::HeapTicket>,
+    /// MEM TEST (W1): the call's allocation counter when a wait_many woke up (selftest build).
+    #[cfg(selftest)]
+    pub w1_alloc_at_wake: Option<u64>,
     /// Child of init (shell, services) – may dip into the process reserve.
     pub(super) trusted: bool,
     /// ROLE_PROGRAM / ROLE_SERVICE / ROLE_DISKS.
@@ -406,6 +464,8 @@ impl Process {
             stdout: None,
             stdout_creator: false,
             heap_ticket: None,
+            #[cfg(selftest)]
+            w1_alloc_at_wake: None,
             syscalls: 0,
             initial_rsp: super::USER_STACK_TOP,
             cwd: String::from("/"),

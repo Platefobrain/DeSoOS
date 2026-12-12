@@ -32,6 +32,11 @@ tests/audio-mutants.sh     the rules of the sound service switched off one at a 
                            nobdlcheck, nostop, nowrap, rawvolume, nocrst, nojackmute, unsolanswer, timeoutempty) – each short QEMU start with only
                            AUDIO TEST must fail with its line; a control start first; ACCEL=kvm faster;
                            a mutant not caught keeps logs/audio-mutant-NAME-FAIL-DATE-TIME.log
+tests/mem-mutants.sh       the kernel heap gate's rules switched off one at a time (DESO_MEM_MUTANT, 9: noadmit,
+                           noreserve, leakreserve, doublerelease, ungated, smallquota, sleepheld, bigbounded,
+                           holdwait) – each short QEMU start with only MEM TEST must fail with its line; a control
+                           start first; ACCEL=kvm faster; a mutant not caught keeps
+                           logs/mem-mutant-NAME-FAIL-DATE-TIME.log
 tests/audio-wav.py FILE    the tone AUDIO TEST played, in QEMU's recording (test.sh runs it after the first start)
 tests/soak.sh              the soak test: everything at once, 1 hour with KVM (DURATION=8h, SEED=, ACCEL=tcg,
                            SOAK_DISK=ram – on a RAM disk as on real hardware)
@@ -128,12 +133,23 @@ last known good time, and the ESP is unchanged byte for byte; `logs/test-onestic
 lines (services, USB, rights, crypto, random numbers, certificates, TLS, DeSoFS, soak, kernel heap) copied into `docs/RELEASE.md`.
 `[RESULT-MEM]` (run=boot from the self-tests, run=soak from the short soak) is the kernel heap measurement of the
 self-test build (`kernel/memory/heapacct.rs`): peak, least free heap and margin above the 8 MiB reserve, the
-syscall with the most allocated, `over_quota` (gated / bounded syscalls whose clean-window peak is above their
-`heap_max`), `ungated_alloc` (`none` syscalls that allocated), interrupts,
+syscall with the most allocated, control C – `quota_over` (gated / bounded rows whose need – the smaller of the clean-window
+peak and the rise, with no clean window the rise – is above their `heap_max`), `rise_note` (rows with one of the two
+above the quota and the other within it: a `[MEM] one bound over quota` line, not a failure – the peak also counts
+what other tasks allocated in the window, the rise what other tasks freed of the call's blocks), `ungated_alloc` (`none` rows that allocated), `switch_over` (bounded rows holding more than
+1 KiB off the CPU), `bounded_sum_kib` (from the measurement, at most 4096), `task_over` / `irq_over` (system kernel
+tasks over 256 KiB, interrupts over 64 KiB per CPU), `reserve_over` (gated calls in the kernel reserve beyond their
+ticket), `reserved_max_kib`, and `quota_ok` – **`quota_ok=no` in the self-test run is a FAIL of `test.sh`** (the rows
+that broke a rule are printed on the screen; the short soak fails the same way in `soak.sh`) –, interrupts,
 `live_drift_b`, `overflow` and `reliable`; the `[MEM]` lines above it in `logs/test.log` give every syscall, the
-kernel tasks with the highest peak, each CPU's interrupts and `[MEM] gate:` (refusals, tickets given back before
-an unbounded wait and reserved again, refused after it, given back at exit). `reliable=no` – `test.sh` prints a warning, the numbers
-are not to be used. ALLOC TEST 6/6 checks the measurement itself (10 cases); MEM HOST TEST its arithmetic on the host. Logs: `logs/test.log`,
+kernel tasks with the highest peak, each CPU's interrupts, `[MEM] gate:` (refusals, waits that ended without
+sleeping, tickets given back before an unbounded wait and reserved again, refused after it, given back for good by
+wait_many, given back at exit) and `[MEM] reserve entered:` (who allocated above the line: gated calls, other calls,
+kernel tasks, interrupts, and the deepest one). `reliable=no` – `test.sh` prints a warning, the numbers
+are not to be used. ALLOC TEST 6/6 checks the measurement itself (10 cases); MEM HOST TEST its arithmetic on the host. MEM TEST (group 51, the last suite; `kernel/user/test_mem.rs` + `/bin/memtest2`) checks the
+gate: 1/5 it closes at its line, 2/5 every gated call is refused at a full heap, 3/5 the bounded calls work there,
+the table and control C, 4/5 32 writers with room for two, 5/5 killed writers, up to 1000 waiters (twice: the second round must not grow the heap), `wait_many`
+(exception W1) woken / timed out / killed, the heap back where it was. Logs: `logs/test.log`,
 `logs/test-audio-nomsi.log`, `logs/test-restart.log`, `logs/test-soak.log`; a run that does not pass also keeps a copy
 the next run does not overwrite – `logs/fail-DATE-TIME.log` (`test.log`) and `logs/fail-DATE-TIME-PHASE.log` for the
 other logs it wrote (`DESO_KEEP_FAIL_LOGS=0` – no copy; the mutant scripts set it, a caught mutant is a failing run). Exit code: 0 PASS, 1 FAIL, 2 timeout, 3 QEMU stopped otherwise or a host test server could not get its ports.
@@ -177,6 +193,7 @@ not 0), 2 HANG, 3 QEMU ended by itself, 4 too long.
 | `soak.sh` | the long soak test (above) |
 | `memcal.sh` | the kernel heap calibration (above): own disk images `build-memcal-*.img`, removed at the end |
 | `stress-qemu.sh` | the same stress test as on real hardware, in QEMU |
+| `mem-mutants.sh` | the kernel heap gate's rules must be caught when switched off: a control start (MEM TEST alone, `opt/deso/phase` = "mem", must PASS 5/5), then for each mutant (`DESO_MEM_MUTANT`, build.sh: the kernel gets `--cfg mem_mutant`) a self-test build and one short start that must fail with its line – `noadmit` (the gate lets every call through – MEM TEST 2/5), `noreserve` (the check forgets the promises – 4/5, a grant above the line), `leakreserve` / `doublerelease` (a killed call's ticket kept / given back twice – 5/5), `ungated` (write treated as `none` – 2/5), `smallquota` (write's quota 16 KiB – 3/5, `[MEM] over quota`), `sleepheld` (wait holds 4 KiB asleep – 3/5, `[MEM] bounded held off the CPU`), `bigbounded` (close's quota 1 MiB – 3/5, the table's sum), `holdwait` (a waiting call keeps its ticket – 5/5, promised while 1000 wait); logs `logs/mem-mutant-*.log`, a mutant not caught also `logs/mem-mutant-NAME-FAIL-DATE-TIME.log`; ends with a self-test build without a mutant |
 | `memhost.sh`, `memhost.rs` | MEM HOST TEST (above): `kernel/memory/heapacct_math.rs` compiled for this computer into `build/memhost/`, and a broken copy that must fail |
 | `sdk-test.sh` | the SDK (`docs/abi/SDK.md`): `sdk/` alone copied to an empty temporary directory, an empty environment (new `HOME`, only `PATH`, working directory `/`) – `deso-build.sh new` + `build` of the template, a static ELF with the ABI 1.1 note, no repository path in the program or the log and no build path in the program, nothing in `HOME`, 4 refusals and a program with an interpreter (`PT_INTERP`) refused; `new --window` + `build` of the window template (the library `desogui` built next to `libdeso`) and of a second program from it; two misuses of desogui refused by the compiler (a window's width written – E0616, a canvas in memory outliving its buffer – E0597); the frozen SDK `sdk/compat/abi-1.0` alone builds `programs/compat10.rs` with its own `deso-build.sh`; then QEMU (`./build.sh --selftest` first) with a fresh DeSoFS volume, a network card and the programs in the fw_cfg files `opt/deso/sdkprog`, `opt/deso/compatprog`, `opt/deso/guiprog` and `opt/deso/guiprog2` – SDK TEST copies the first to `/disk/bin` through the shell and runs it by name (1/3), then runs compat10 from `/disk/bin` through the real init (2/3), then the two window programs from `/disk/bin` together under `init testgui` (a shell script: the first in the background, the second with `--once`, then `kill gui`): two windows at once, the second's first frame, the first sees windowd end – in that order (3/3) (18 checks, `logs/test-sdk.log`) |
 | `make-usb-test.sh` | `make-usb.sh --with-disk` on the host (above): 16 refusals and checks against a fake `/sys`, `/proc`, `lsblk` and `findmnt` (`DESO_SYS`, `DESO_PROC`), the model line shown before the question (5 cases: lsblk model, vendor, both, udev's `ID_VENDOR` / `ID_MODEL` from a fake `DESO_UDEV`, nothing → `?`); `tools/mkusb.py`'s identity check of the opened device on a fake udev directory (11 cases) and on this computer's USB disks; `tools/mkdesofs.py` – image files only (8 cases); the image (`fsck.vfat` when installed; too small refused, a 70000 MiB stick gets a 64 GiB partition 2); build `v1` → start → the ESP updated to `v2` (`DESO_BUILD_TAG`) → partition 2 unchanged → start: `ver` = v2, the file and the LKG kept. Log `logs/test-make-usb.log` |

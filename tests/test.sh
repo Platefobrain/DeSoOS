@@ -57,7 +57,7 @@ BUILD=1
 VERBOSE=0
 LOOP="${LOOP:-}"
 # Loop mode takes longer – a larger default timeout (set TIMEOUT to change it).
-if [ -n "$LOOP" ]; then TIMEOUT="${TIMEOUT:-3600}"; else TIMEOUT="${TIMEOUT:-720}"; fi
+if [ -n "$LOOP" ]; then TIMEOUT="${TIMEOUT:-3600}"; else TIMEOUT="${TIMEOUT:-840}"; fi
 # Number of QEMU cores.  More virtual CPUs than host threads =
 # long stalls (the host suspends the virtual CPU whose turn it is to take
 # the Big Kernel Lock; the watchdog reports it) – on a weak host: SMP=2 ./test.sh
@@ -577,6 +577,15 @@ grep -a "^\[RESULT-MEM\]" "$ROOT/logs/test-soak.out" 2>/dev/null | tail -n1 || t
 if grep -aq "^\[RESULT-MEM\].* reliable=no" "$LOG" "$ROOT/logs/test-soak.out" 2>/dev/null; then
   echo "MEM: the heap measurement is UNRELIABLE (reliable=no above) - do not use these numbers"
 fi
+# Control C (the measurement against the classes and quotas, memory/heapacct.rs quota_check):
+# the rows that broke a rule are shown here, and quota_ok=no in the self-test run is a FAIL (the
+# short soak checks its own in tests/soak.sh).  Also who went into the kernel reserve.
+grep -a -E "^\[MEM\] (over quota|one bound over quota|none allocated|bounded held off the CPU|bounded sum|kernel task over|interrupts over|a gated call went)" "$LOG" | tr -d '\r' | sort -u | head -n 20 || true
+grep -a "^\[MEM\] reserve entered" "$LOG" | tail -n1 | tr -d '\r' || true
+QUOTA_BAD=0
+if grep -aq "^\[RESULT-MEM\].* quota_ok=no" "$LOG"; then
+  QUOTA_BAD=1
+fi
 # Loop mode – rounds passed and round times.
 grep -a "^\[RESULT-LOOP\]" "$LOG" | tail -n1 || true
 grep -a "^\[LOOP\] .*FAILED" "$LOG" | tail -n1 || true
@@ -654,6 +663,11 @@ fi
 if [ "$CODE" = 33 ] && [ "$CODE2" = 33 ] && [ "$CODE3" != 0 ]; then
   echo "FAIL - short soak: tests/soak.sh ended with code $CODE3 (1 FAIL, 2 HANG, 3 QEMU, 4 timeout). Its summary:"
   tail -n 25 "$ROOT/logs/test-soak.out"
+  exit 1
+fi
+
+if [ "$CODE" = 33 ] && [ "$QUOTA_BAD" = 1 ]; then
+  echo "FAIL - the kernel heap quotas: quota_ok=no in [RESULT-MEM] (the rows above)"
   exit 1
 fi
 

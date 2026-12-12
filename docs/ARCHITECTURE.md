@@ -152,16 +152,40 @@ part. Protection: NX, SMEP, SMAP, CR0.WP, W^X for programs.
   once: at the end of `syscall_dispatch`; in `heapgate::cleanup`, the first thing `exit_current` does (exit, kill, a
   CPU exception – every way out); by its Drop when the process is freed (only the backstop). **Unbounded waits give
   it back** (`heapgate::wait`: a read from an empty pipe, a write to a full one, a receive from an empty channel, a
-  blocking send to a full one, a line or a key from the console): the ticket goes before the sleep and the same bytes are
-  reserved again after the wake, before any data is taken – refused = `ERROR_OUT_OF_MEMORY` (a short count for a pipe
-  write that had written), the data stays; a task told to exit does not reserve again. `wait_many` gives it back for
-  good (`heapgate::wait_last`): after the wake it only reads its objects' readiness, so a reservation there would
-  only fail a call that needs nothing. The check and the
-  sleep are one step under the scheduler lock (`WaitQueue::wait_until`), so no wake-up is lost; without a ticket
-  (a kernel task) it is just the wait. So 1000 sleeping readers hold no reservation and the others still
-  get theirs. Waits for the disk keep the ticket (they end on their own). **The bounded sum:** 16 CPUs × 16 KiB on
+  blocking send to a full one, a line or a key from the console): the ticket goes in a hook the scheduler calls
+  right before the task really sleeps – under the scheduler lock, after the condition said no
+  (`WaitQueue::wait_until_hooked` / `sched::wait_event_hooked`), so the condition check, the give-back and the sleep
+  are one step and a wait whose condition already holds keeps its ticket (counted as `wait_nosleep`). After a real
+  sleep the same bytes are reserved again, before any data is taken – refused = `ERROR_OUT_OF_MEMORY` (a short count
+  for a pipe write that had written), the data stays; a task told to exit does not reserve again. The hook may run
+  more than once (a wake that was not for the task): it gives the ticket back the first time only. **Exception W1
+  (approved 2026-12-12, plan ver11):** `wait_many` gives it back for good (`heapgate::wait_last`) – after the wake it
+  only reads its objects' readiness and leaves their observer lists (no allocation), so a reservation there would
+  only fail a call that needs nothing (the main loops of `windowd` and `usbd` end on its error); MEM TEST 5/5 checks
+  the mask, no reservation and no allocation after the wake, and no observer left after a wake, a time-out and a
+  kill. Without a ticket (a kernel task) it is just the wait. So 1000 sleeping readers hold no reservation and the
+  others still get theirs. Waits for the disk keep the ticket (they end on their own). **The bounded sum:** 16 CPUs × 16 KiB on
   the CPU + 1024 processes × 1 KiB off it = 1.25 MiB, at most 4 MiB (half the reserve) – checked by
   `tools/abigen.py` and by ABI TEST 1/3 at start.
+- **Control C – every run checked against the quotas** (`heapacct::quota_check`, self-test build; at the end of the
+  self-tests, of the soak and of the calibration, and in MEM TEST 3/5): a gated or bounded row whose need is above its quota – the
+  smaller of its clean-window peak and its rise, both upper bounds (with no clean window: its rise), a `none` row that allocated, a bounded row holding more than 1 KiB off the CPU, the
+  measured bounded sum above 4 MiB, a system kernel task (`input-repeat`, `screen-switch`, `iommu-events`,
+  `usb-disks`, `statusbar`) over 256 KiB, interrupts over 64 KiB per CPU, a gated call that went into the kernel
+  reserve holding more than its ticket – each a line `[MEM] …` and `quota_ok=no` in `[RESULT-MEM]`, a FAIL of
+  `tests/test.sh` / `tests/soak.sh`. Every allocation above the line is counted by who made it
+  (`[MEM] reserve entered:` – gated calls, other calls, kernel tasks, interrupts, the deepest one): the reserve is
+  for the kernel, a gated call may be there only within its ticket. Why the smaller of the two: the clean-window peak is
+  the heap's growth while the call ran – too high when a kernel task or a woken receiver allocated in the window
+  (`chan_send` 452 KiB in the soak, its own rise 8 KiB); the rise is the call's own allocations less its own frees –
+  too high when another task freed its blocks (a long pipe write whose buffers the reader took). A row with one bound
+  over and the other within gets a `[MEM] one bound over quota` note. MEM TEST 3/5 runs one lone write first, so
+  `write` always has a clean-window peak to check.
+- **MEM TEST** (group 51, `user/test_mem.rs` + `/bin/memtest2`, the last suite): the gate closes at its line; every
+  gated call (from the generated table, with handles of the kinds its rights row asks for) and every gated branch of
+  `sysctl` / `unlink` is refused at a full heap; the bounded calls work there; 32 writers with room for two – no grant
+  ever above the line, the heap never closer than 4 MiB to its maximum; killed writers leave nothing promised; up to
+  1000 waiters hold no reservation; W1. `tests/mem-mutants.sh` – nine broken builds, each must make it fail.
   This covers every way a program can grow the heap at once (many processes with many memory areas, blocked pipe
   writers, empty files, many objects – each with its own budget, but all of them together could exceed the heap);
   the budgets stay as the first line.
@@ -199,7 +223,9 @@ part. Protection: NX, SMEP, SMAP, CR0.WP, W^X for programs.
   corrupt before anything is allocated. Directory entries are read one at a time (`for_each_entry` – lookups build
   no list); a listing takes at most as many entries as can fit (`read_dir_max`: `readdir` asks for buffer / 7 + 1, a
   larger directory is `ERROR_BUFFER_TOO_SMALL` before any list is built), and the text for the caller stops at its
-  buffer. Captured output of kernel-started programs keeps at most 1 MiB.
+  buffer. Captured output of kernel-started programs keeps at most 1 MiB, in 16 KiB pieces each allocated once at its full size
+  (`OutChunks`) – one growing `Vec` copied itself on every doubling, so a short write to 300 KiB of output held
+  900 KiB at once (control C caught it: `write` 609 KiB on TCG); at exit the pieces are moved to the log, not copied.
 
 ### Kernel memory reserve
 
@@ -957,7 +983,8 @@ When the last `DEVICE` handle disappears (process exit, close), the kernel, in t
   device). Any program may ask. The shell runs these by name
   (`mem`, `lspci -v > file`). `counters` is for programs (the soak test): one `name value` per line – `frames_free`
   (after the task stack cache is emptied), `heap_used`, `heap_mapped`, `heap_console` (the screen scrollback inside
-  the heap: a cache of at most 1000 lines that fills up and stays – not a leak), `tasks`, `tasks_dead`, `processes`,
+  the heap: 1000 lines, all allocated when the console is made, so a scroll never allocates – a program writing
+  hundreds of lines in one `write` added a line buffer per line before, 608 KiB in one call on TCG, above the quota), `tasks`, `tasks_dead`, `processes`,
   `zombies`, `ipc_bytes`, `ramfs_bytes`, and `mem_<pid>_<name>` (heap + other areas of every process).
 - **`sysctl(handle, action, arg, fd)`** (47) – `reboot`, `halt`, `sync`, `stress [s]` (actions 1–4) and `desofs`
   (5 info, 6 format, 7 mount, 8 unmount, 9 check, 10 repair, 16 ramdisk – `arg` = size in MiB; `arg` = disk number in bits 0–31, bit 32 = "yes" for
