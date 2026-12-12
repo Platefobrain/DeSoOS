@@ -125,7 +125,9 @@ part. Protection: NX, SMEP, SMAP, CR0.WP, W^X for programs.
   into `RESERVED` first (an atomic add), only then is `used` read and the limit checked, and on failure the bytes come
   out again – so two callers never both get the same last bytes, and a caller preempted in the middle cannot check
   against an old `used` (a holder allocates before it drops its ticket; the drop is a release on `RESERVED`, the
-  next add an acquire, so the next check sees those blocks); two callers at the very edge may both be refused;
+  next add an acquire, so the next check sees those blocks); two callers at the very edge may both be refused. MEM
+  HOST TEST 5/6 checks a model of it: every interleaving of 3 tasks, the limit after every step, and the two broken
+  orders (read first, drop the ticket before allocating) caught;
   the ticket gives the bytes back exactly once, when it is dropped (a give-back below zero is counted, never
   wrapped). It allocates nothing – while the holder allocates, its blocks count twice, on the safe side. User so
   far: the DeSoFS cache index (below). Calls that give memory back or need none (exit,

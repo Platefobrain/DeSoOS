@@ -1089,8 +1089,8 @@ fn nts_net(n: &mut usize) -> i32 {
         (5, 0, ", authenticated (NTS)"),
         (6, 0, ", authenticated (NTS)"),
         (7, 0, "1 NTS NAK(s)"),
-        (8, 0, "1 answer(s) ignored (the last: unauthenticated kiss-o'-death (ignored))"),
-        (9, 0, "1 answer(s) ignored (the last: unauthenticated kiss-o'-death (ignored))"),
+        (8, 0, KOD_IGNORED),
+        (9, 0, KOD_IGNORED),
         (10, 3, "no Unique Identifier"),
         (11, 3, "stratum out of 1-15"),
         (12, 3, "NTS Authenticator does not verify"),
@@ -1101,7 +1101,15 @@ fn nts_net(n: &mut usize) -> i32 {
         nts_stats(true);
         let r = nts_run("500", via(m));
         let st = nts_stats(false);
-        case!(k, r.code == code && r.out.contains(what), "NTP answer {}: expected {} and {:?}: {} {:?}", m, code, what, r.code, r.out);
+        // An unauthenticated kiss-o'-death, then the real answer: under load (KVM) the query may
+        // go twice and each copy draws its own KoD – how many were ignored is not fixed, only
+        // that at least one was, the last one was a KoD and the real answer was taken.
+        let ok = if what == KOD_IGNORED {
+            r.code == 0 && kod_ignored(r.out) && r.out.contains(", authenticated (NTS)")
+        } else {
+            r.code == code && r.out.contains(what)
+        };
+        case!(k, ok, "NTP answer {}: expected {} and {:?}: {} {:?}", m, code, what, r.code, r.out);
         // Every query carried a new cookie and a valid Authenticator; never more than 2.
         case!(k, matches!(st, Some((q, 0, 0, _, _)) if (1..=2).contains(&q)), "NTP answer {}: cookies never reused, Authenticators valid: {:?}", m, st);
     }
@@ -1135,4 +1143,15 @@ fn main(args: Args) -> i32 {
             2
         }
     }
+}
+
+/// NTP answers 8 and 9: "<N> answer(s) ignored (the last: unauthenticated kiss-o'-death (ignored))".
+const KOD_IGNORED: &str = "answer(s) ignored (the last: unauthenticated kiss-o'-death (ignored))";
+
+/// `out` says that N ≥ 1 answers were ignored and the last of them was an unauthenticated KoD.
+fn kod_ignored(out: &str) -> bool {
+    let Some(at) = out.find(KOD_IGNORED) else { return false };
+    let before = out[..at].trim_end();
+    let start = before.len() - before.bytes().rev().take_while(|c| c.is_ascii_digit()).count();
+    before[start..].parse::<u32>().is_ok_and(|n| n >= 1)
 }

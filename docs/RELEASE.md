@@ -322,6 +322,35 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.90.13 — 2026-12-12
+
+**Status: NTP TEST takes any number (≥ 1) of ignored kiss-o'-death answers in NTP answers 8 and 9. KVM PASS.**
+
+### Tests
+
+- v0.90.12 (no kernel change): TCG **PASS** 575 s, 404 tests, `MEM host: 6/6` (the reservation model); KVM **FAIL**
+  308 s – NTP TEST case 121 only ("3 answer(s) ignored" where exactly "1" was expected; `nettime` itself right: code
+  0, authenticated); fixed in this version.
+- `ACCEL=kvm tests/test.sh`: **PASS** 467 s, 404 tests, `MEM host: 6/6`, NTP TEST 200 checks / 140 cases. TCG was
+  not run again for this test-only change (v0.90.12 TCG PASS).
+- Before delivery: `/bin/ntptest` type-checked against libdeso (no warnings of its own); the new check tried on the
+  build host – "1", "3", "12" taken, "0", no number and no KoD line refused.
+
+---
+
+## v0.90.12 — 2026-12-12
+
+**Status: a model check of the heap reservation in MEM HOST TEST 5/6. Nothing in the kernel changes. Tests not run
+yet.**
+
+### Tests
+
+- Not run yet: `tests/test.sh; ACCEL=kvm tests/test.sh` (expected 404, `MEM host: 6/6`).
+- Before delivery: `tests/memhost.sh` on the build host – 6/6; the model alone: the kernel's order holds in all 1 889
+  states, the old order and an early ticket drop each reach a state over the limit; no compiler warnings.
+
+---
+
 ## v0.90.11 — 2026-12-12
 
 **Status: `heap::reserve` adds first and checks after (no check against an old `used`); a race test of reservations

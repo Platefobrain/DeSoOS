@@ -59,7 +59,9 @@ built tables: 9 parts – good shapes, groups, ambiguous answers, every refusal,
 MEM HOST TEST (`tests/memhost.sh`, `logs/test-mem.log`) compiles the kernel heap measurement's arithmetic –
 `kernel/memory/heapacct_math.rs`, the very file the kernel includes – for the host with `tests/memhost.rs`: 5 parts at
 the edges (u64::MAX − 1 / u64::MAX, i64::MIN / i64::MAX, LIVE below zero and past u64::MAX, a peak above the heap and at
-u64::MAX, the overflow counters, LIVE from 4 threads), and 6/6: a broken copy (wrapping additions, an i64 margin, a
+u64::MAX, the overflow counters, LIVE from 4 threads; part 5 also a model of the heap reservation – every interleaving
+of 3 tasks reserving, allocating, dropping and freeing must stay within the limit after every step, and two broken
+orders – read `used` before adding, drop the ticket before allocating – must be caught), and 6/6: a broken copy (wrapping additions, an i64 margin, a
 wrapping counter, LIVE below zero) must fail in all 5 parts – if a part lets it through, or the copy cannot be made,
 the test fails.
 

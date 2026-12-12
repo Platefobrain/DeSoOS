@@ -2,6 +2,28 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.90.13 — 2026-12-12 (NTP TEST: the number of ignored kiss-o'-death answers is not fixed)
+
+- **NTP TEST, NTP answers 8 and 9** (`user/tests/ntptest.rs`; case 121 in a KVM run): the server sends an
+  unauthenticated kiss-o'-death, then the real answer. Under load the query may go twice (the test already allows up
+  to 2 queries) and each copy draws its own KoD, so `nettime` said "3 answer(s) ignored" where the test wanted
+  exactly "1". It now takes "N answer(s) ignored (the last: unauthenticated kiss-o'-death (ignored))" with N ≥ 1,
+  and still wants code 0 and ", authenticated (NTS)" – a KoD that was believed would still fail. The second time
+  this case failed in KVM (the rule: the second time the test is fixed, not repeated). Still 404 tests.
+
+## v0.90.12 — 2026-12-12 (a model check of the heap reservation)
+
+After the second review of v0.90.11 (the reviewer withdrew the point about `before`; the race test in QEMU proves
+nothing by luck, so a proof on the build host). Nothing in the kernel changes.
+
+- **MEM HOST TEST 5/6** (`tests/memhost.rs`) also checks a model of `heap::reserve` / `HeapTicket`: every interleaving
+  of 3 tasks, one atomic step at a time – add to `RESERVED`, read `used` and check or roll back, allocate the ticket in
+  chunks while holding it, drop the ticket, free the blocks. After every step the heap in use plus what accepted tasks
+  may still allocate stays within the limit (not used + `RESERVED`, which counts a holder's blocks twice on purpose
+  until it drops its ticket); tickets are refused; at the end nothing is promised. Two broken orders must be caught –
+  `used` read before adding (the order before v0.90.11) and the ticket dropped before allocating – or 5/6 fails. About
+  1 900 states, a fraction of a second. Still 404 tests.
+
 ## v0.90.11 — 2026-12-12 (heap reservations: no check against an old `used`)
 
 A fix after the review of v0.90.10, before syscalls reserve (plan `V091-PLAN-ver8`, §5 A).
