@@ -35,6 +35,9 @@ static RW: RwSpinLock = RwSpinLock::new("test-rw");
 /// no spinning (its CPU does no work the lock code can see), 4 writing – 500 ms working,
 /// then 700 ms with interrupts off (a CPU that stops while it holds the lock).
 static RW_MODE: AtomicU64 = AtomicU64::new(0);
+/// The rw holder's timeline for a failure message: (µs since it took the lock, its CPU's timer
+/// ticks) when it took it, when interrupts went off, when it let go.
+static RW_T: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
 fn wait_for(ms: u64, cond: impl Fn() -> bool) -> bool {
     let end = ticks() + ms;
@@ -105,9 +108,15 @@ fn rw_holder(_: usize) {
             _ => (400_000, 0),
         };
         let start = crate::arch::x86_64::clock::stamp();
+        let me = cpu::id();
+        let ticks_now = || if me == 0 { crate::time::ticks() } else { smp::counters(me).0 };
+        RW_T[0].store(0, Ordering::SeqCst);
+        RW_T[1].store(ticks_now(), Ordering::SeqCst);
         while crate::arch::x86_64::clock::elapsed_us(start) < on {
             core::hint::spin_loop();
         }
+        RW_T[2].store(crate::arch::x86_64::clock::elapsed_us(start), Ordering::SeqCst);
+        RW_T[3].store(ticks_now(), Ordering::SeqCst);
         if off > 0 {
             interrupts::disable();
             let start = crate::arch::x86_64::clock::stamp();
@@ -115,7 +124,12 @@ fn rw_holder(_: usize) {
                 crate::arch::x86_64::tlb::poll_from_wait();
                 core::hint::spin_loop();
             }
+            RW_T[4].store(crate::arch::x86_64::clock::elapsed_us(start), Ordering::SeqCst);
+            RW_T[5].store(ticks_now(), Ordering::SeqCst);
             interrupts::enable();
+        } else {
+            RW_T[4].store(RW_T[2].load(Ordering::SeqCst), Ordering::SeqCst);
+            RW_T[5].store(ticks_now(), Ordering::SeqCst);
         }
         HOLDING.store(false, Ordering::SeqCst);
         drop(w);
@@ -302,14 +316,30 @@ pub fn self_test() {
             // The report comes before the holder lets go (400 ms, 1200 ms in mode 4) -> then we
             // get in.  Mode 4, windows of 200 ms: the report (400 ms) sees work, the window
             // 600-800 ms none – one "holder now" line.
+            let waited0 = crate::arch::x86_64::clock::stamp();
             bkl::unlocked(|| drop(RW.write_reporting_after(report_us)));
+            let waited_ms = crate::arch::x86_64::clock::elapsed_us(waited0) / 1000;
+            let timeline = || {
+                let t: [u64; 6] = core::array::from_fn(|i| RW_T[i].load(Ordering::SeqCst));
+                alloc::format!(
+                    "the waiter (CPU {}) waited {} ms; the holder (CPU {}): interrupts off at {} ms (its timer ticks {} -> {}), let go at {} ms (ticks {} while interrupts were off)",
+                    cpu::id(),
+                    waited_ms,
+                    HOLD_CPU.load(Ordering::SeqCst),
+                    t[2] / 1000,
+                    t[1],
+                    t[3],
+                    t[4] / 1000,
+                    t[5].wrapping_sub(t[3])
+                )
+            };
             let (_, _, dl1) = spin::stats();
             let (cpu, ran) = spin::last_holder_report();
             let lines = spin::holder_now_lines() - lines0;
             check!(dl1 == dl0 + 1, "{}: deadlock report count {} -> {}", what, dl0, dl1);
             check!(cpu as u64 == HOLD_CPU.load(Ordering::SeqCst), "{}: report names CPU {}, the holder is CPU {}", what, cpu, HOLD_CPU.load(Ordering::SeqCst));
-            check!(ran == Some(want_ran), "{}: last verdict ran {:?}, want {}", what, ran, want_ran);
-            check!(mode != 4 || lines >= 1, "{}: no \"holder now\" line after the report (the report already said it stopped?)", what);
+            check!(ran == Some(want_ran), "{}: last verdict ran {:?}, want {}; {} \"holder now\" lines; {}", what, ran, want_ran, lines, timeline());
+            check!(mode != 4 || lines >= 1, "{}: no \"holder now\" line after the report (the report already said it stopped?); {}", what, timeline());
             check!(wait_for(2_000, || DONE.load(Ordering::SeqCst) == 1), "rw holder ({}) did not finish", what);
             check!(RW.state() == (false, 0), "{}: RW not free afterwards: {:?}", what, RW.state());
         }

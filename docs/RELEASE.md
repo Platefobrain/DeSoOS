@@ -322,6 +322,35 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.91.10 — 2026-12-12
+
+**Status: SCREEN TEST and LOCK TEST 7/7 print the state behind a failure (the TCG failures of v0.91.9).**
+
+### Tests
+
+- TCG (2026-12-12): 583 s, **PASS** – 51/51 suites, 413 tests, ramfs host 4/4, MEM host 6/6, short soak PASS,
+  `quota_ok=yes`. SCREEN TEST 3/6 (200 switches, 6609 ms) and LOCK TEST 7/7 passed – the new failure lines were not
+  needed. LOCK TEST 7/7 passed with CPU 0 as the waiter, so "the waiter on CPU 0" (all three failures of v0.91.9) is
+  not the cause by itself. The v0.91.9 TCG failures stay unexplained; the next one prints its state.
+- KVM not run (the change is in two tests' failure messages only; v0.91.9 KVM PASS).
+
+---
+
+## v0.91.9 — 2026-12-12
+
+**Status: RAMFS HOST TEST – ramfs holes and chunk edges checked on the host from the repository (413 tests).**
+
+### Tests (results of v0.91.9)
+
+- KVM (2026-12-12): 484 s, **PASS** – 51/51 suites, 413 tests, ramfs host 4/4, MEM host 6/6, short soak PASS,
+  `quota_ok=yes`.
+- TCG (2026-12-12, three runs): FAIL each time – SCREEN TEST in the switch loop (rounds 3, 54, 2: "Ctrl+Alt+F2 did not
+  show the GUI"), runs 2 and 3 also LOCK TEST 7/7 ("writer that stopped after working: last verdict ran Some(true),
+  want false"). Quotas clean in all (`quota_ok=yes`), ramfs host 4/4. Cause not known – the messages did not say;
+  v0.91.10 makes them say.
+
+---
+
 ## v0.91.8 — 2026-12-12
 
 **Status: ramfs files with holes – one write allocates only its own bytes whatever its offset (the 609 KiB write

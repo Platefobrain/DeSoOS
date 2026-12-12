@@ -2,6 +2,33 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.91.10 — 2026-12-12 (SCREEN TEST and LOCK TEST 7/7 say why they failed)
+
+- v0.91.9 tests: KVM PASS (413, ramfs host 4/4). TCG three times in a row FAIL in SCREEN TEST (rounds 3, 54, 2 of
+  the 200 switches: "Ctrl+Alt+F2 did not show the GUI") and twice in LOCK TEST 7/7 ("writer that stopped after
+  working: last verdict ran Some(true), want false" – no "still waits … holder now" line, so the waiter got the lock
+  before the 800 ms window). v0.91.8 passed TCG an hour earlier; v0.91.9 changes neither the screen nor the locks nor
+  the clocks. Both tests wait for events within a time; the cause is not known.
+- SCREEN TEST: a failed switch now prints the last key press (switches before / after, how many ms of the 2000), the
+  owner, whether the GUI is shown, whether the switch task runs, and whether `screentest draw` is alive (its state)
+  or gone (its exit and output).
+- LOCK TEST 7/7: a failed verdict prints how long the waiter waited, the "holder now" lines, and the holder's
+  timeline – when it turned interrupts off and let go (by HPET), and its CPU's timer ticks meanwhile (should stand
+  still while interrupts are off).
+
+## v0.91.9 — 2026-12-12 (RAMFS HOST TEST: holes and chunk edges in the repository)
+
+- Review of v0.91.8 (9.5/10): the 20 000-operation model check of the ramfs holes was run once outside the
+  repository; the chunk edges deserve their own cases. Now RAMFS HOST TEST (`tests/ramfshost.sh` + `ramfshost.rs`,
+  run by `tests/test.sh` before QEMU, `logs/test-ramfs.log`): 1/4 chunk edges (first / last byte of a chunk, across
+  two chunks, into a hole, at the end, truncate inside a chunk and grow back – zeros, not the old bytes – truncate to 0
+  and to a chunk edge), 2/4 20 000 random writes / truncates / reads against a plain `Vec` with a fixed seed, 3/4
+  storage (24 MiB grown stores nothing, a 22-byte far write under 64 KiB, each write within its bytes + the zeros
+  before them), 4/4 three broken copies (stale bytes after a truncate, no zeros in a hole, a grow that fills the gap)
+  each caught. 4 tests more: 413.
+- The data part of ramfs files moved to `kernel/fs/ramfs_data.rs` (`FileData`, no kernel dependencies, `include!`d by
+  `ramfs.rs` – the host test compiles the same file); no change in behaviour.
+
 ## v0.91.8 — 2026-12-12 (ramfs holes: a far write allocates nothing for the gap)
 
 - v0.91.7 tests (TCG): control C named the call – `[MEM] over quota call: SYS_write need_b=623584 by 'sysfuzz' a0=0

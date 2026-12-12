@@ -160,8 +160,38 @@ impl Fb {
 }
 
 /// Ctrl+Alt+F1 (console) / F2 (GUI) through the key path; true – the switch task did it.
+/// The last press: (switches before, after, ms it took) – for a failure message.
+static PRESS: [core::sync::atomic::AtomicU64; 3] = [const { core::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// The state behind a failed switch: the last press, the screen, the owner program.
+fn state(draw: Option<TaskId>) -> String {
+    use core::sync::atomic::Ordering::SeqCst;
+    let drawer = match draw {
+        Some(id) => match sched::task_info(id) {
+            Some(t) => alloc::format!("screentest draw alive ({:?})", t.state),
+            None => {
+                let out = String::from_utf8_lossy(&captured_output(id).unwrap_or_default()).into_owned();
+                alloc::format!("screentest draw gone ({:?}, output {:?})", exit_info(id).map(|e| e.kind), out.trim())
+            }
+        },
+        None => String::from("no drawing program"),
+    };
+    alloc::format!(
+        "switches {} -> {} in {} ms (limit 2000), now {}; owner {}, GUI shown {}, switch task running {}; {}",
+        PRESS[0].load(SeqCst),
+        PRESS[1].load(SeqCst),
+        PRESS[2].load(SeqCst),
+        screen::switches(),
+        screen::owner(),
+        screen::gui_shown(),
+        screen::task_running(),
+        drawer
+    )
+}
+
 fn press(gui: bool) -> bool {
     let before = screen::switches();
+    let t0 = crate::arch::x86_64::clock::stamp();
     let f = if gui { KeyCode::F2 } else { KeyCode::F1 };
     crate::input::handle_key(KeyCode::LeftCtrl, true);
     crate::input::handle_key(KeyCode::LeftAlt, true);
@@ -171,7 +201,12 @@ fn press(gui: bool) -> bool {
     crate::input::handle_key(KeyCode::LeftCtrl, false);
     // Nobody reads the console's key queue during the self-tests: leave it as it was.
     while crate::input::read_event().is_some() {}
-    wait_for(2000, || screen::switches() != before)
+    let ok = wait_for(2000, || screen::switches() != before);
+    use core::sync::atomic::Ordering::SeqCst;
+    PRESS[0].store(before, SeqCst);
+    PRESS[1].store(screen::switches(), SeqCst);
+    PRESS[2].store(crate::arch::x86_64::clock::elapsed_us(t0) / 1000, SeqCst);
+    ok
 }
 
 pub fn self_test() {
@@ -222,7 +257,7 @@ pub fn self_test() {
     let second = screen::ScreenEnd::root().clone();
     check!(screen::present(&second, &obj, 0, 0x10 | 0x10 << 32) == Err(super::syscalls::ERROR_BUSY), "a second copy presented while the owner lives");
     drop(second);
-    check!(press(true) && screen::gui_shown(), "Ctrl+Alt+F2 did not show the GUI");
+    check!(press(true) && screen::gui_shown(), "Ctrl+Alt+F2 did not show the GUI: {}", state(Some(id)));
     check!(wait_for(30_000, || crate::fs::stat("/tmp/screen-drawn").is_ok()), "screentest draw: not drawn ({:?})", captured_output(id).map(|o| String::from_utf8_lossy(&o).into_owned()));
     let (bad, first) = fb.mismatches();
     check!(bad == 0, "{} pixels differ from the pattern (first {:?})", bad, first);
@@ -243,12 +278,12 @@ pub fn self_test() {
     let t0 = ticks();
     let mut seen_gui = 0usize;
     for round in 0..200 {
-        check!(press(false) && !screen::gui_shown(), "round {}: Ctrl+Alt+F1 did not show the console", round);
+        check!(press(false) && !screen::gui_shown(), "round {}: Ctrl+Alt+F1 did not show the console: {}", round, state(Some(id)));
         let (g, w) = fb.gui_pixels(64);
         crate::time::sleep_ms(2);
         let (g2, w2) = fb.gui_pixels(64);
         check!(g + w + g2 + w2 == 0, "round {}: {} / {} pixels of the GUI after the console was drawn", round, g + w, g2 + w2);
-        check!(press(true) && screen::gui_shown(), "round {}: Ctrl+Alt+F2 did not show the GUI", round);
+        check!(press(true) && screen::gui_shown(), "round {}: Ctrl+Alt+F2 did not show the GUI: {}", round, state(Some(id)));
         if round % 50 == 0 {
             crate::time::sleep_ms(20);
             seen_gui += fb.gui_pixels(64).0;
@@ -273,7 +308,7 @@ pub fn self_test() {
         let (g, w) = fb.gui_pixels(64);
         check!(g + w == 0, "sendkey round {}: {} pixels of the GUI after the console was drawn", round, g + w);
         real += 1;
-        check!(press(true) && screen::gui_shown(), "sendkey round {}: Ctrl+Alt+F2 did not show the GUI", round);
+        check!(press(true) && screen::gui_shown(), "sendkey round {}: Ctrl+Alt+F2 did not show the GUI: {}", round, state(Some(id)));
     }
     serial_println!("[SCREEN TEST] 3/6 200 switches while the owner presents the whole screen in a loop: no pixel of the GUI after the console was drawn (checked at once and 2 ms later), {} ms; {} times Ctrl+Alt+F1 from the QEMU monitor during the copying - the console each time PASS", ms, real);
 
