@@ -727,7 +727,10 @@ execute `hlt`.
   `write` adds at most its bytes plus the zeros before them inside their chunks (< 2 × 64 KiB) – within the write's
   heap quota. Before, the gap was filled with zeros: control C caught sysfuzz's 22-byte write to `/fuzz/shared` at a
   far offset taking 609 KiB in one call (TCG); up to the ramfs limit (24 MiB, beyond the 8 MiB reserve) a single
-  write could have taken past its ticket. The ramfs limit still counts the file's length, holes included. The data
+  write could have taken past its ticket. The ramfs limit still counts the file's length, holes included. A write of
+  0 bytes returns 0 and changes nothing whatever the offset (POSIX) – in `fs::write` for every file system (the file
+  must exist), in ramfs also directly; it used to grow the file to the offset (review of v0.91.10; fdtest part 6
+  checks it through the syscall on ramfs and on DeSoFS). The data
   part (`FileData`: grow, shrink, read, write, to_vec) is `kernel/fs/ramfs_data.rs`, without kernel dependencies –
   `ramfs.rs` includes it and RAMFS HOST TEST compiles the same file on the host (chunk edges, 20000 random operations
   against a `Vec`, storage, broken copies); `ramfs.rs` keeps the accounting (`set_len`) and the locks.

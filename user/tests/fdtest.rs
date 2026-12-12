@@ -1,5 +1,5 @@
 // File object test – dup, dup2, seek, shared position (also with a
-// child after spawn).  Result: "fdtest: N checks OK" and code 0, or a description of
+// child after spawn), a write of 0 bytes past the end (ramfs, and DeSoFS when /disk is there).  Result: "fdtest: N checks OK" and code 0, or a description of
 // the first error and code 1.  Started by FILE TEST (self-tests).
 #![no_std]
 #![no_main]
@@ -97,6 +97,27 @@ fn main(_args: Args) -> i32 {
     close(d);
     check!(n, unlink(PATH) == 0, "unlink");
 
-    println!("fdtest: {} checks OK", n);
+    // 6. A write of 0 bytes returns 0 and changes nothing – also after a seek far past the end
+    // (POSIX; it used to grow the file to the offset).  ramfs always, DeSoFS when /disk opens.
+    let mut tested = 0;
+    for (i, path) in ["/fdtest-zero.tmp", "/disk/fdtest-zero.tmp"].iter().enumerate() {
+        unlink(path);
+        let z = open(path, O_READ | O_WRITE | O_CREATE | O_TRUNC);
+        if z < 0 {
+            check!(n, i != 0, "open {}: {}", path, strerror(z));
+            continue;
+        }
+        let z = z as u64;
+        check!(n, write(z, b"abc") == 3, "{}: write", path);
+        check!(n, seek(z, 1_000_000, SEEK_SET) == 1_000_000, "{}: seek far", path);
+        check!(n, write(z, &buf[..0]) == 0, "{}: a write of 0 bytes must return 0", path);
+        let size = stat(path).map(|s| s.size as i64).unwrap_or(-1);
+        check!(n, size == 3, "{}: a write of 0 bytes past the end made the size {} (want 3)", path, size);
+        close(z);
+        check!(n, unlink(path) == 0, "{}: unlink", path);
+        tested += 1;
+    }
+
+    println!("fdtest: {} checks OK (a write of 0 bytes past the end on {})", n, if tested == 2 { "ramfs and DeSoFS (/disk)" } else { "ramfs" });
     0
 }

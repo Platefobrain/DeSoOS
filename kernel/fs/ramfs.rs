@@ -382,6 +382,10 @@ impl ConcurrentFs for RamFs {
         if f.is_sealed() {
             return Err(FsError::Immutable);
         }
+        // 0 bytes: nothing changes (the VFS returns earlier; also when called directly).
+        if bytes.is_empty() {
+            return Ok(0);
+        }
         // The offset from `seek` may be huge – no overflow, within the limit.
         let end = (offset as usize).checked_add(bytes.len()).ok_or(FsError::NoSpace)?;
         let old = i.data.len;

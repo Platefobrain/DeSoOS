@@ -930,6 +930,11 @@ pub fn read(path: &str, offset: u64, buf: &mut [u8]) -> Result<usize> {
 }
 
 pub fn write(path: &str, offset: u64, data: &[u8]) -> Result<usize> {
+    // A write of 0 bytes returns 0 and changes nothing, whatever the offset (POSIX) – on every
+    // file system; the file must still be there.
+    if data.is_empty() {
+        return stat(path).map(|_| 0);
+    }
     with_fs_change(path, |c, p| c.write(p, offset, data), |fs, p| fs.write(p, offset, data))
 }
 

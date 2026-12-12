@@ -322,6 +322,20 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.91.11 — 2026-12-12
+
+**Status: a write of 0 bytes returns 0 and changes nothing, on every file system (POSIX).**
+
+### Tests
+
+- TCG (2026-12-12): 584 s, **PASS** – 51/51 suites, 413 tests, ramfs host 4/4, MEM host 6/6, short soak PASS,
+  `quota_ok=yes`.
+- KVM (2026-12-12): 480 s, **PASS** – 51/51 suites, 413 tests, short soak PASS, `quota_ok=yes`.
+- fdtest: "30 checks OK (a write of 0 bytes past the end on ramfs)" – `/disk` did not open while FILE TEST ran, so the
+  syscall case ran on ramfs only; DeSoFS and FAT32 rely on the same `fs::write` line, not checked through a program.
+
+---
+
 ## v0.91.10 — 2026-12-12
 
 **Status: SCREEN TEST and LOCK TEST 7/7 print the state behind a failure (the TCG failures of v0.91.9).**

@@ -76,7 +76,7 @@ RAMFS HOST TEST (`tests/ramfshost.sh`, `logs/test-ramfs.log`) compiles ramfs fil
 (chunks of 64 KiB with holes), the very file `ramfs.rs` includes – for the host with `tests/ramfshost.rs` and checks
 it against a plain `Vec`: 1/4 the chunk edges one case each (a write at a chunk's first and last byte, across two
 chunks, into a hole, at the end; a truncate inside a chunk and a grow back – zeros, never the old bytes; a truncate to
-0 and to exactly a chunk edge), 2/4 20000 random writes / truncates / reads with a fixed seed (every run the same),
+0 and to exactly a chunk edge; a write of 0 bytes past the end changes neither the length nor the storage), 2/4 20000 random writes / truncates / reads with a fixed seed (every run the same),
 3/4 storage (a file grown to 24 MiB stores nothing, a 22-byte write at 600000 under 64 KiB, each write within its bytes
 plus the zeros before them in their chunks), 4/4 three broken copies – stale bytes after a truncate, a hole read
 without zeros, a grow that fills the gap – must each fail.

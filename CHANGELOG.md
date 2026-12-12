@@ -2,6 +2,19 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.91.11 — 2026-12-12 (a write of 0 bytes changes nothing)
+
+- Review of v0.91.10 (9.6/10): a write of 0 bytes at an offset past the end grew a ramfs file to that offset
+  (`end = offset + 0` → `set_len`); POSIX: a write of 0 bytes to a regular file returns 0 and changes nothing. The
+  host test's model did the same, so it kept the behaviour instead of questioning it. Not new in v0.91.10.
+- `fs::write`: 0 bytes → 0, nothing changes, for every file system (ramfs, FAT32, DeSoFS); the file must still exist
+  (`stat`). ramfs `write` does the same when called directly.
+- RAMFS HOST TEST 1/4: the model writes like ramfs.rs (0 bytes change nothing) and a case checks a write of 0 bytes
+  far past the end – length and storage unchanged.
+- fdtest (FILE TEST) part 6: through the syscall – `write` 3 bytes, `seek` to 1 000 000, `write` 0 bytes must return 0
+  and leave the size at 3; on ramfs, and on DeSoFS when `/disk` opens (the output names which). FAT32 goes through
+  the same `fs::write` line but is not checked through a program here.
+
 ## v0.91.10 — 2026-12-12 (SCREEN TEST and LOCK TEST 7/7 say why they failed)
 
 - v0.91.9 tests: KVM PASS (413, ramfs host 4/4). TCG three times in a row FAIL in SCREEN TEST (rounds 3, 54, 2 of

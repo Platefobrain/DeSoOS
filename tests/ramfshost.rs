@@ -35,7 +35,11 @@ impl Pair {
         Pair { f: FileData::default(), m: Vec::new() }
     }
 
+    /// A write as ramfs.rs does it: 0 bytes change nothing, whatever the offset.
     fn write(&mut self, off: usize, b: &[u8]) {
+        if b.is_empty() {
+            return;
+        }
         let end = off + b.len();
         if self.f.len < end {
             self.f.grow(end).expect("grow");
@@ -111,7 +115,15 @@ fn edges() -> bool {
     check(&p, "grown from 0 (a hole only)");
     p.write(c / 2 - 1, &pattern(2, 7));
     check(&p, "a write at the end of a hole");
-    ok
+    // A write of 0 bytes far past the end: length and storage unchanged.
+    let (len0, stored0) = (p.f.len, p.stored());
+    p.write(5 * c + 17, &[]);
+    let zero_ok = p.f.len == len0 && p.stored() == stored0;
+    if !zero_ok {
+        eprintln!("edges: a write of 0 bytes changed the file ({} -> {} bytes, {} -> {} stored)", len0, p.f.len, stored0, p.stored());
+    }
+    check(&p, "a write of 0 bytes past the end");
+    ok && zero_ok
 }
 
 fn random() -> bool {
@@ -179,7 +191,7 @@ fn storage() -> bool {
 
 fn main() {
     let mut fails = 0;
-    line(1, "chunk edges: first / last byte, across two chunks, into a hole, truncate inside a chunk and grow back (zeros), truncate to 0 and to a chunk edge", edges(), &mut fails);
+    line(1, "chunk edges: first / last byte, across two chunks, into a hole, truncate inside a chunk and grow back (zeros), truncate to 0 and to a chunk edge, a write of 0 bytes past the end", edges(), &mut fails);
     line(2, "20000 random writes / truncates / reads equal to a plain Vec model (fixed seed)", random(), &mut fails);
     line(3, "storage: a file grown to 24 MiB stores nothing, a 22-byte write at 600000 under 64 KiB, each write within its bytes + the zeros before them in their chunks", storage(), &mut fails);
     std::process::exit(if fails == 0 { 0 } else { 1 });
