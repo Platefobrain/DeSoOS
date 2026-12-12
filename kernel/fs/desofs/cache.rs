@@ -240,6 +240,19 @@ impl BlockCache {
         if !reserve(after - before) {
             return false;
         }
+        // The kernel heap too: the new slots and table (`after` bytes; the old ones go only
+        // after the copy) need room the heap gate promises – otherwise the index does not grow
+        // and the cache goes on replacing blocks.  The ticket is dropped at the end of grow():
+        // from then on the index is ordinary heap `used`, seen by the gate.
+        let Some(_ticket) = crate::memory::heap::reserve(after as usize) else {
+            release(after - before);
+            #[cfg(selftest)]
+            crate::memory::heapacct::note_grow_refused();
+            return false;
+        };
+        // Heap measurement: these allocations are the cache's, not the calling syscall's.
+        #[cfg(selftest)]
+        let _detach = crate::memory::heapacct::Detach::new();
         // The table first: if the slots then fail, nothing of the old index changed.
         let mut table: Vec<u32> = Vec::new();
         if table.try_reserve_exact(new_table).is_err() || self.slots.try_reserve_exact(new_cap - self.slots.len()).is_err() {

@@ -2,6 +2,29 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.90.10 — 2026-12-12 (heap reservations; the DeSoFS cache index grows only with room)
+
+The next part of v0.91.0 (plan `V091-PLAN-ver7`, §4 and §6.2.2). Also in the normal image.
+
+- **Reservations** (`kernel/memory/heap.rs`): `heap::reserve(bytes) -> Option<HeapTicket>` promises heap room before
+  the work starts – used − cached + promised + bytes + the 8 MiB reserve must stay ≤ 64 MiB, checked and added in one
+  compare-exchange loop on `RESERVED`; the ticket gives the bytes back exactly once, when dropped (a give-back below
+  zero is counted, never wrapped). `heap::admit` (the syscall gate) counts the promised bytes too. Nothing allocates
+  through it – a promise only. Syscalls do not reserve yet (next part).
+- **DeSoFS cache index** (`kernel/fs/desofs/cache.rs`): `BlockCache::grow` takes a reservation for the new slots and
+  table before it grows; without room the index does not grow, the insert is refused and the cache goes on replacing
+  blocks (Clock) – the cache no longer takes room the gate has promised. The ticket goes at the end of `grow`; the
+  index is then ordinary `used`, seen by the gate.
+- **Heap measurement** (`heapacct.rs`, self-test build): `Detach` – allocations inside `grow` are the cache's, not
+  the calling syscall's (its `held` / `kept` and the calibration window leave them out); `[MEM] detached (DeSoFS cache
+  index): grows=… refused=… alloc_kib=… live_kib=… peak_kib=…` and `[MEM] reserve: now_kib=… underflow=…`. The
+  window's peak is LIVE-based, and LIVE includes the index too: the owner's detached bytes (signed – the old index
+  freed lowers LIVE as well) are taken off each peak (first run: `unlink:desofs` still showed 285 KiB `held` with
+  111 KiB `alloc`).
+- **DESOFS TEST 31** (the cache's global limit) gets a second part: with the heap promised away in tickets a fresh
+  cache's first insert finds no room – the index does not grow, the insert is refused, `grow` reports it; with the
+  tickets back the insert works and nothing stays promised. Still 404 tests.
+
 ## v0.90.9 — 2026-12-12 (/bin/memcal: errors are not a pass)
 
 - `/bin/memcal` (`user/tests/memcal.rs`) still tries every case when one fails, but ends with code 2 when any case

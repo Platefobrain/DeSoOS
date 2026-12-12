@@ -322,6 +322,29 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.90.10 — 2026-12-12
+
+**Status: heap reservations (`heap::reserve` / `HeapTicket`); the DeSoFS cache index grows only with room in the
+heap gate. Two runs PASS (the second with the measurement fix).**
+
+### Tests
+
+- First run: `tests/test.sh` TCG **PASS** 572 s, KVM **PASS** 472 s, 404 tests (DESOFS TEST 31 with its new part);
+  `tests/memcal.sh` **DONE**, 0 errors. The index: 13 grows, 0 refused, 534 KiB at the end (peak 768), `reserve`
+  back to 0, no underflow. `kept` without the index: `unlink:desofs` 3 KiB (was 256), `open` 3 (was 128); `held`
+  `unlink:desofs` 537 → 285, `open` 281 → 157, `write` 288 → 228 KiB – but `held` still had part of the index in it
+  (LIVE-based peak; `unlink:desofs` `alloc` only 111 KiB). Fixed: the owner's detached bytes come off the peak.
+- Second run (with the fix): `tests/test.sh` TCG **PASS** 568 s, KVM **PASS** 468 s, 404 tests; `tests/memcal.sh`
+  **DONE**, 0 errors. Without the index the calls hold: `unlink:desofs` 30–34 KiB (was 537), `open` 29–33 (was 281),
+  `write` 164 (was 288 / 599 in the soak), `sysctl:desofs_format` 64; reservations back to 0, no underflow; in the
+  self-tests DESOFS TEST 31 closed the gate once (`refused=1`). Every quota now comes out at 256 KiB or less, except
+  `sysctl:snapshot_restore` (448) and the `ramdisk` formula (`V091-PLAN-ver8`). Known: `[MEM] detached … live_kib`
+  does not see the index freed at unmount (the self-tests' 13 MiB is the sum of every test volume's growth) – to be
+  dropped from the line.
+- Before delivery: the kernel type-checked with and without `--cfg selftest` (no warnings).
+
+---
+
 ## v0.90.9 — 2026-12-12
 
 **Status: `/bin/memcal` ends with code 2 when a case failed (was always 0). `tests/memcal.sh` DONE.**

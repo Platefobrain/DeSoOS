@@ -333,7 +333,72 @@ pub const KERNEL_RESERVE: usize = 8 * 1024 * 1024;
 /// reserve is far larger than any single request.
 pub fn admit(bytes: usize) -> bool {
     let used = USED.load(core::sync::atomic::Ordering::Relaxed).saturating_sub(cached_bytes());
-    used.saturating_add(bytes).saturating_add(KERNEL_RESERVE) <= HEAP_MAX_SIZE
+    used.saturating_add(RESERVED.load(core::sync::atomic::Ordering::Relaxed))
+        .saturating_add(bytes)
+        .saturating_add(KERNEL_RESERVE)
+        <= HEAP_MAX_SIZE
+}
+
+// ------------------------------------------------------------
+// Reservations: room promised before the work starts
+// ------------------------------------------------------------
+//
+// `admit` alone looks only at this moment: many callers may each see "there is room" and then
+// all allocate.  A reservation counts the bytes as taken until its ticket is dropped: the check
+// and the addition are one compare-exchange loop on RESERVED, so two callers can never both get
+// the same last bytes.  A reservation allocates nothing – the allocator works as before; while
+// the holder allocates, its blocks are in `used` AND still in RESERVED (counted twice, on the
+// safe side) until the ticket goes.  Users: the DeSoFS cache index growing (BlockCache::grow).
+
+/// Bytes promised by live tickets.
+static RESERVED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+/// Tickets given back more than taken (a bug; selftest checks it stays 0).
+static RESERVE_UNDERFLOW: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// `bytes` of heap promised; given back exactly once, when the ticket is dropped.
+#[must_use = "dropping the ticket gives the reservation back at once"]
+pub struct HeapTicket {
+    bytes: usize,
+}
+
+impl HeapTicket {
+    #[cfg_attr(not(selftest), allow(dead_code))]
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
+impl Drop for HeapTicket {
+    fn drop(&mut self) {
+        use core::sync::atomic::Ordering;
+        let b = self.bytes;
+        // Never below 0: a ticket given back that was not counted is a bug, counted (and
+        // RESERVED left as it is – the other holders' bytes stay promised).
+        if RESERVED.fetch_update(Ordering::AcqRel, Ordering::Acquire, |r| r.checked_sub(b)).is_err() {
+            RESERVE_UNDERFLOW.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Promises `bytes` if the heap (blocks in use, the CPU lists counted as free) plus everything
+/// already promised plus `bytes` stays below its maximum minus the kernel reserve.
+pub fn reserve(bytes: usize) -> Option<HeapTicket> {
+    use core::sync::atomic::Ordering;
+    let used = USED.load(Ordering::Relaxed).saturating_sub(cached_bytes());
+    RESERVED
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |r| {
+            let total = used.checked_add(r)?.checked_add(bytes)?.checked_add(KERNEL_RESERVE)?;
+            if total <= HEAP_MAX_SIZE { r.checked_add(bytes) } else { None }
+        })
+        .ok()
+        .map(|_| HeapTicket { bytes })
+}
+
+/// (bytes promised now, tickets given back too often) – tests and reports.
+#[cfg_attr(not(selftest), allow(dead_code))]
+pub fn reserved() -> (usize, usize) {
+    use core::sync::atomic::Ordering;
+    (RESERVED.load(Ordering::Relaxed), RESERVE_UNDERFLOW.load(Ordering::Relaxed))
 }
 
 static HEAP_LOCK: IrqSpinLock<Heap> = IrqSpinLock::new("heap", level::HEAP, Heap::empty());

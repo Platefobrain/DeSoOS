@@ -1,4 +1,4 @@
-# DeSo OS <img src="https://img.shields.io/badge/version-0.90.9-1f6feb?style=for-the-badge" alt="Version 0.90.9">
+# DeSo OS <img src="https://img.shields.io/badge/version-0.90.10-1f6feb?style=for-the-badge" alt="Version 0.90.10">
 <p>
   Written from scratch in Rust: its own boot loader, kernel, file system, TCP/IP, TLS 1.3, authenticated time and a
   graphical desktop

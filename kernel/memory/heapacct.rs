@@ -93,6 +93,9 @@ pub struct TaskCounters {
     overflow: AtomicU64,
     /// Inside syscall_dispatch – a test scope must not be opened then.
     in_call: AtomicBool,
+    /// Inside a part of the kernel that allocates for itself, not for the call (the DeSoFS
+    /// cache index growing – it has its own heap reservation): `Detach` sets it.
+    detached: AtomicBool,
     /// The current syscall's number and its sub-row (0 = none): `sysctl:<action>`,
     /// `unlink:<file system>`.
     nr: AtomicU32,
@@ -111,6 +114,7 @@ impl TaskCounters {
             life: AccCell::new(),
             overflow: AtomicU64::new(0),
             in_call: AtomicBool::new(false),
+            detached: AtomicBool::new(false),
             nr: AtomicU32::new(0),
             sub: AtomicU32::new(0),
             sw_block: AtomicU64::new(0),
@@ -176,6 +180,10 @@ pub fn on_alloc(size: usize) {
     let size = size as u64;
     crate::arch::x86_64::interrupts::without_interrupts(|| {
         let now = live_on_alloc(&LIVE, &PEAK_LIVE, &LIVE_OVERFLOW, size, crate::memory::heap::HEAP_MAX_SIZE as u64);
+        if detached_now() {
+            detached_charge(size, true);
+            return;
+        }
         charge(size, true);
         cal_note(size, now);
     });
@@ -188,9 +196,92 @@ pub fn on_free(size: usize) {
     let size = size as u64;
     crate::arch::x86_64::interrupts::without_interrupts(|| {
         live_on_free(&LIVE, &LIVE_OVERFLOW, size);
+        if detached_now() {
+            detached_charge(size, false);
+            return;
+        }
         charge(size, false);
         cal_note(size, None);
     });
+}
+
+// ------------------------------------------------------------
+// Detached: what the kernel allocates for itself inside a call
+// ------------------------------------------------------------
+//
+// The DeSoFS cache index grows inside whatever call inserts a block (write, open, read…), but
+// it belongs to the cache: it takes its own heap reservation (BlockCache::grow) and stays after
+// the call.  Inside `Detach` the allocations and frees of the current task go to these counters,
+// not to the task's `call_*` / `life_*` and not to the calibration window (neither its peak nor
+// its noise) – so a call's `held` and `kept` are its own work.
+
+static DET_ALLOC: AtomicU64 = AtomicU64::new(0);
+static DET_LIVE: AtomicI64 = AtomicI64::new(0);
+static DET_PEAK: AtomicU64 = AtomicU64::new(0);
+static DET_SCOPES: AtomicU64 = AtomicU64::new(0);
+static GROW_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+fn detached_now() -> bool {
+    !crate::arch::x86_64::cpu::in_interrupt() && crate::sched::heapacct_current().is_some_and(|t| t.detached.load(Relaxed))
+}
+
+fn detached_charge(size: u64, alloc: bool) {
+    // The calibration window's owner: its detached bytes are taken off the window's peak.
+    let owner = CAL_OWNER.load(Relaxed);
+    if owner != 0 && crate::sched::heapacct_current().map(me) == Some(owner) {
+        if alloc {
+            CAL_DET.fetch_add(size as i64, Relaxed);
+        } else {
+            CAL_DET.fetch_sub(size as i64, Relaxed);
+        }
+    }
+    if alloc {
+        if sat_add_shared(&DET_ALLOC, size) {
+            sat_inc_shared(&TABLE_OVERFLOW);
+        }
+        let now = DET_LIVE.fetch_add(size as i64, Relaxed) + size as i64;
+        DET_PEAK.fetch_max(now.max(0) as u64, Relaxed);
+    } else {
+        DET_LIVE.fetch_sub(size as i64, Relaxed);
+    }
+}
+
+/// While it lives, the current task's allocations are the kernel's own (see above).  Nested
+/// guards keep the outer state.
+pub struct Detach {
+    was: bool,
+}
+
+impl Detach {
+    pub fn new() -> Detach {
+        crate::arch::x86_64::interrupts::without_interrupts(|| match crate::sched::heapacct_current() {
+            Some(t) => {
+                sat_inc_shared(&DET_SCOPES);
+                Detach { was: t.detached.swap(true, Relaxed) }
+            }
+            None => Detach { was: false },
+        })
+    }
+}
+
+impl Drop for Detach {
+    fn drop(&mut self) {
+        crate::arch::x86_64::interrupts::without_interrupts(|| {
+            if let Some(t) = crate::sched::heapacct_current() {
+                t.detached.store(self.was, Relaxed);
+            }
+        });
+    }
+}
+
+/// BlockCache::grow found no room in the heap gate (the index did not grow).
+pub fn note_grow_refused() {
+    sat_inc_shared(&GROW_REFUSED);
+}
+
+/// (grows, refused) – tests.
+pub fn grow_counts() -> (u64, u64) {
+    (DET_SCOPES.load(Relaxed), GROW_REFUSED.load(Relaxed))
 }
 
 /// The scheduler is switching task `t` out (schedule(), scheduler lock held, IF = 0):
@@ -250,6 +341,9 @@ static CAL_SINCE: AtomicU64 = AtomicU64::new(0);
 static CAL_ENTRY: AtomicU64 = AtomicU64::new(0);
 static CAL_PEAK: AtomicU64 = AtomicU64::new(0);
 static CAL_NOISE: AtomicU64 = AtomicU64::new(0);
+/// Bytes the window's owner allocated (minus freed) inside `Detach` during the window: in LIVE,
+/// but not the call's – taken off its peak.
+static CAL_DET: AtomicI64 = AtomicI64::new(0);
 const CAL_STEAL_MS: u64 = 2000;
 const CAL_NOISE_MAX: u64 = 16 * 1024;
 
@@ -266,7 +360,11 @@ fn cal_note(size: u64, now: Option<u64>) {
     let mine = !crate::arch::x86_64::cpu::in_interrupt() && crate::sched::heapacct_current().map(me) == Some(owner);
     if mine {
         if let Some(n) = now {
-            CAL_PEAK.fetch_max(n, Relaxed);
+            // Minus what the owner holds for the kernel itself (Detach) – LIVE includes it.
+            // (Signed: a detached free of an older block – the old index – lowered LIVE too.)
+            let det = CAL_DET.load(Relaxed);
+            let own = if det >= 0 { n.saturating_sub(det as u64) } else { n.saturating_add(det.unsigned_abs()) };
+            CAL_PEAK.fetch_max(own, Relaxed);
         }
     } else {
         sat_add_shared(&CAL_NOISE, size);
@@ -296,6 +394,7 @@ fn cal_try_own(t: &TaskCounters, nr: u64) {
         let l = LIVE.load(Relaxed);
         CAL_ENTRY.store(l, Relaxed);
         CAL_PEAK.store(l, Relaxed);
+        CAL_DET.store(0, Relaxed);
     }
 }
 
@@ -724,6 +823,18 @@ pub fn report() {
             kib(e.alloc)
         );
     }
+
+    serial_println!(
+        "[MEM] detached (DeSoFS cache index): grows={} refused={} alloc_kib={} live_kib={} peak_kib={}",
+        DET_SCOPES.load(Relaxed),
+        GROW_REFUSED.load(Relaxed),
+        kib(DET_ALLOC.load(Relaxed)),
+        DET_LIVE.load(Relaxed).max(0) as u64 / 1024,
+        kib(DET_PEAK.load(Relaxed))
+    );
+
+    let (res_now, res_under) = crate::memory::heap::reserved();
+    serial_println!("[MEM] reserve: now_kib={} underflow={}", kib(res_now as u64), res_under);
 
     // Interrupts: the highest per-CPU peak (peaks of different CPUs are not added up).
     let online = crate::arch::x86_64::smp::online_count().clamp(1, crate::arch::x86_64::cpu::MAX_CPUS);

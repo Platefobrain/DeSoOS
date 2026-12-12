@@ -119,7 +119,7 @@ impl Drop for LimitGuard {
 
 /// 31: the global limit.  With a 300 KiB limit a 1 MiB file is written and read twice:
 /// the caches never hold more (frames and index together), the reads are right, and
-/// unmounting gives every byte back.
+/// unmounting gives every byte back.  Then the kernel heap gate (`grow_gate`).
 pub fn t_limit() -> T {
     let d = formatted(2048)?;
     let _rm = Rm(d);
@@ -146,7 +146,45 @@ pub fn t_limit() -> T {
         ensure!(v.cache.held() == cache::used() - used0, "the volume holds {} B, the budget says {}", v.cache.held(), cache::used() - used0);
     }
     ensure!(cache::used() == used0, "after unmount {} B still held (was {})", cache::used(), used0);
-    Ok(format!("1 MiB through a {} KiB limit: at most {} KiB held (frames + index), replaced blocks, every byte back at unmount", (lim - used0) / 1024, (peak - used0) / 1024))
+    let gate = grow_gate()?;
+    Ok(format!("1 MiB through a {} KiB limit: at most {} KiB held (frames + index), replaced blocks, every byte back at unmount; {}", (lim - used0) / 1024, (peak - used0) / 1024, gate))
+}
+
+/// 31, second part: the index grows only with room in the kernel heap gate.  The heap is
+/// promised away in tickets (1 MiB, then 4 KiB – less than one 64-slot index is left), a
+/// fresh cache's first insert must find no room: the index does not grow, the block is not
+/// cached, the cache stays usable; with the tickets given back the same insert works.  The
+/// window is a few microseconds – programs asking for heap meanwhile would be refused.
+fn grow_gate() -> Result<String, String> {
+    use crate::memory::heap;
+    let (res0, under0) = heap::reserved();
+    let mut c = cache::BlockCache::new();
+    let data = pattern(4096, 311);
+    let sha = super::sha256(&data);
+    let refused0 = c.stats.refused;
+    let (_, gate_refused0) = crate::memory::heapacct::grow_counts();
+    let mut tickets = alloc::vec::Vec::new();
+    while let Some(t) = heap::reserve(1 << 20) {
+        tickets.push(t);
+    }
+    while let Some(t) = heap::reserve(4096) {
+        tickets.push(t);
+    }
+    let promised: usize = tickets.iter().map(|t| t.bytes()).sum();
+    c.insert(900, &sha, &data, true, false);
+    let held_full = c.holds(900);
+    let refused = c.stats.refused - refused0;
+    drop(tickets);
+    let (res1, under1) = heap::reserved();
+    ensure!(!held_full, "the index grew with the heap gate closed ({} KiB promised)", promised / 1024);
+    ensure!(refused == 1, "with the gate closed the insert was not refused ({} refusals)", refused);
+    let (_, gate_refused1) = crate::memory::heapacct::grow_counts();
+    ensure!(gate_refused1 > gate_refused0, "grow() did not report the closed gate (heapacct)");
+    ensure!(res1 == res0 && under1 == under0, "after the tickets: {} B promised (was {}), {} underflows (was {})", res1, res0, under1, under0);
+    c.insert(900, &sha, &data, true, false);
+    let mut out = alloc::vec![0u8; 4096];
+    ensure!(c.get(900, &sha, &mut out) && out == data, "with room again the block was not cached");
+    Ok(format!("heap gate closed ({} MiB promised): the index did not grow, the insert refused, with room again it worked", promised >> 20))
 }
 
 static FLUSHES: AtomicU64 = AtomicU64::new(0);
