@@ -64,10 +64,11 @@ built tables: 9 parts – good shapes, groups, ambiguous answers, every refusal,
 MEM HOST TEST (`tests/memhost.sh`, `logs/test-mem.log`) compiles the kernel heap measurement's arithmetic –
 `kernel/memory/heapacct_math.rs`, the very file the kernel includes – for the host with `tests/memhost.rs`: 5 parts at
 the edges (u64::MAX − 1 / u64::MAX, i64::MIN / i64::MAX, LIVE below zero and past u64::MAX, a peak above the heap and at
-u64::MAX, the overflow counters, LIVE from 4 threads; part 5 also a model of the heap reservation – every interleaving
+u64::MAX, the overflow counters, LIVE from 4 threads, control C's need per call – a big rise without a clean window
+must not be hidden by another call's small one; part 5 also a model of the heap reservation – every interleaving
 of 3 tasks reserving (the add, the read of `used`, the read of the CPU lists and the check as separate steps),
 allocating from a CPU list or the heap, dropping and freeing must stay within the limit after every step, and two broken
-orders – read `used` before adding, drop the ticket before allocating – must be caught), and 6/6: a broken copy (wrapping additions, an i64 margin, a
+orders – read `used` before adding, drop the ticket before allocating – must be caught), and 6/6: a broken copy (a row need that ignores the call, wrapping additions, an i64 margin, a
 wrapping counter, LIVE below zero) must fail in all 5 parts – if a part lets it through, or the copy cannot be made,
 the test fails.
 
@@ -133,9 +134,10 @@ last known good time, and the ESP is unchanged byte for byte; `logs/test-onestic
 lines (services, USB, rights, crypto, random numbers, certificates, TLS, DeSoFS, soak, kernel heap) copied into `docs/RELEASE.md`.
 `[RESULT-MEM]` (run=boot from the self-tests, run=soak from the short soak) is the kernel heap measurement of the
 self-test build (`kernel/memory/heapacct.rs`): peak, least free heap and margin above the 8 MiB reserve, the
-syscall with the most allocated, control C – `quota_over` (gated / bounded rows whose need – the smaller of the clean-window
-peak and the rise, with no clean window the rise – is above their `heap_max`), `rise_note` (rows with one of the two
-above the quota and the other within it: a `[MEM] one bound over quota` line, not a failure – the peak also counts
+syscall with the most allocated, control C – `quota_over` (gated / bounded rows whose need – the largest need of one call, each
+the smaller of that call's clean-window peak and its rise, with no clean window its rise – is above their `heap_max`;
+a measurement of the calls that ran, not a proof), `rise_note` (rows whose largest window or rise is above the quota
+while every call's own need is within it: a `[MEM] one bound over quota` line, not a failure – the peak also counts
 what other tasks allocated in the window, the rise what other tasks freed of the call's blocks), `ungated_alloc` (`none` rows that allocated), `switch_over` (bounded rows holding more than
 1 KiB off the CPU), `bounded_sum_kib` (from the measurement, at most 4096), `task_over` / `irq_over` (system kernel
 tasks over 256 KiB, interrupts over 64 KiB per CPU), `reserve_over` (gated calls in the kernel reserve beyond their
@@ -144,7 +146,8 @@ that broke a rule are printed on the screen; the short soak fails the same way i
 `live_drift_b`, `overflow` and `reliable`; the `[MEM]` lines above it in `logs/test.log` give every syscall, the
 kernel tasks with the highest peak, each CPU's interrupts, `[MEM] gate:` (refusals, waits that ended without
 sleeping, tickets given back before an unbounded wait and reserved again, refused after it, given back for good by
-wait_many, given back at exit) and `[MEM] reserve entered:` (who allocated above the line: gated calls, other calls,
+wait_many, given back at exit), `[MEM] over quota call:` (the first 8 calls whose own need was above their quota: the
+process, a0 / a2 and what a0 is as a handle – a file's path, a pipe, the captured console) and `[MEM] reserve entered:` (who allocated above the line: gated calls, other calls,
 kernel tasks, interrupts, and the deepest one). `reliable=no` – `test.sh` prints a warning, the numbers
 are not to be used. ALLOC TEST 6/6 checks the measurement itself (10 cases); MEM HOST TEST its arithmetic on the host. MEM TEST (group 51, the last suite; `kernel/user/test_mem.rs` + `/bin/memtest2`) checks the
 gate: 1/5 it closes at its line, 2/5 every gated call is refused at a full heap, 3/5 the bounded calls work there,

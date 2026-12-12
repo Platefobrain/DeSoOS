@@ -32,10 +32,14 @@ calls whose need depends on their arguments.
   waiting programs cannot block everyone else's reservations.
 - **The bounded sum.** 16 CPUs × 16 KiB on the CPU + 1024 processes × 1 KiB off it = 1.25 MiB at most, well inside the
   reserve – checked when the description is built, when the kernel starts, and against every run's measurement.
-- **Every run is checked against the quotas** (self-tests, the soak, the calibration): a gated or bounded call that
-  held more than its quota, a `none` call that allocated, a bounded call holding more than 1 KiB off the CPU, a gated
-  call going into the reserve beyond its ticket, a system kernel task over 256 KiB, interrupts over 64 KiB per CPU –
-  each is a test failure (`quota_ok=no`).
+- **Every run is measured against the quotas** (self-tests, the soak, the calibration): a gated or bounded call whose
+  measured need was above its quota, a `none` call that allocated, a bounded call holding more than 1 KiB off the CPU, a
+  gated call going into the reserve beyond its ticket, a system kernel task over 256 KiB, interrupts over 64 KiB per
+  CPU – each is a test failure (`quota_ok=no`). A call's need is the smaller of two estimates of that same call (the
+  heap's growth in its clean window, its own allocations less its own frees); this finds quotas set too low in the
+  calls that ran, it does not prove a call can never need more – both estimates can be low (another task freeing in
+  the window, up to 16 KiB; a call that frees other tasks' blocks before it allocates). The protection itself is the
+  reservation before the call and the reserve.
 
 **How it is tested.** MEM TEST (5 parts, `kernel/user/test_mem.rs` + `/bin/memtest2`): the gate closes at its line;
 every gated call and branch is refused at a full heap; the bounded calls work there; 32 writers at once with room
@@ -52,7 +56,9 @@ quota, waiting with the ticket) – each must make MEM TEST fail.
 - Heap fragmentation: the heap is first-fit and cannot move blocks; after it was nearly full, free room can be in
   pieces (seen in tests: 42 MiB free in 416 pieces, the largest 6.7 MiB). The rule is that nothing in the kernel
   allocates megabytes in one block.
+- ramfs files: their data is on the heap within the ramfs limit (24 MiB, counted by length, holes included); one
+  `write` stores only its bytes (holes cost nothing), so it stays within its quota whatever its offset.
 - RAM disks: their list of frames (2 KiB per MiB) stays on the heap until restart – 4 disks × 1024 MiB = 8 MiB; only
   with the SYSCTL handle, which the kernel gives only to `init` (and to its own tests).
 - Quotas measured, not proven: a new code path with a bigger need shows up in the next run's quota check as a failure,
-  not before.
+  not before – and only if that run's estimates of the call are not both low (above).

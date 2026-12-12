@@ -2,6 +2,49 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.91.8 — 2026-12-12 (ramfs holes: a far write allocates nothing for the gap)
+
+- v0.91.7 tests (TCG): control C named the call – `[MEM] over quota call: SYS_write need_b=623584 by 'sysfuzz' a0=0
+  a2=22 a0 is file /fuzz/shared`: a 22-byte write at a random far offset (sysfuzz seeks anywhere), and ramfs filled
+  the gap with zeros – 609 KiB in one call against the write's 256 KiB ticket. A real hole in the gate, not a test
+  artefact: within the ramfs limit (24 MiB) one write could have taken up to 24 MiB, beyond the 8 MiB reserve.
+- ramfs files are sparse: a chunk stores only up to its last written byte, the rest reads as zeros; growing a file
+  (a far write, a truncate upwards) adds only empty chunk entries (24 B per 64 KiB). One write now allocates at most
+  its bytes plus the zeros before them inside their chunks (< 2 × 64 KiB for MAX_IO). A write that cannot get memory
+  gives the length back and returns ERROR_NO_SPACE (was: no failure possible, the zeros were allocated first).
+  Checked on the host against a plain `Vec` model (20 000 random writes / truncates / reads, every byte equal; a
+  22-byte write at 600 000 stores 10 KiB).
+- The ramfs limit still counts lengths (holes included) – unchanged.
+
+## v0.91.7 — 2026-12-12 (control C names the call above its quota)
+
+- v0.91.6 tests: KVM PASS (409, soak PASS, `quota_ok=yes`), `mem-mutants.sh` 9/9 caught. TCG FAIL in MEM TEST 3/5:
+  with the per-call rule one `write` shows both estimates of the SAME call at 609 KiB (`need_max_b=623584`,
+  `held_max_b=623584`, `rise_max_b=623584`; `kept_max_kib=608` – it stays after the call). v0.91.3–0.91.5 did not see
+  it as one call (the 609 KiB rise came with a noisy window, the clean peak was another call's 156 KiB) – the old
+  rule hid exactly this, as the review said. Not the captured output nor the scrollback (both fixed earlier), not a
+  ramfs file (kept in 64 KiB chunks); the cause is not known yet and only TCG shows it.
+- Every call whose own need is above its quota is now described in the report: `[MEM] over quota call: SYS_x
+  need_b=… by '<process>' a0=… a2=… a0 is <file path | pipe | console (captured) | …>` (the first 8;
+  `heapacct::note_over`, `syscalls::describe_call`). The next TCG run names the write; the fix follows from it.
+
+## v0.91.6 — 2026-12-12 (control C per call; what it promises)
+
+- Review of v0.91.5 (9.1/10): control C took `min(held_max, rise_max)` – two maxima that can come from different
+  calls (a call with a big clean window and a small rise, another with a big rise and no clean window: the smaller
+  maximum hides the second). Now each call's need is computed when it ends from its own two estimates
+  (`call_need` in `heapacct_math.rs`: the smaller of its clean-window peak and its rise, without a clean window its
+  rise) and the row keeps the largest (`need_after`, `need_max`); the bounded sum uses it too. The over-quota line
+  shows `need_max_b`.
+- MEM HOST TEST 1/6 checks the rule (the review's case among others: a 500 KiB rise without a clean window after a
+  250 KiB / 1 KiB clean call must count 500); the broken copy of 6/6 also takes a row need that ignores the call.
+- Documents say what control C is: a measurement of the calls that ran that finds quotas set too low, not a proof –
+  both estimates of a call can be low (another task freeing in its window, within 16 KiB; a call freeing other tasks'
+  blocks before it allocates); the protection is the reservation and the reserve (SECURITY, ARCHITECTURE,
+  tests/README).
+- RELEASE: "kernel without preemption in the middle of a syscall" removed from the limitations – kernel code is
+  preemptible outside spinlocks (ARCHITECTURE; `[MEM-SWITCH]` measures preempted calls).
+
 ## v0.91.5 — 2026-12-12 (the edu benchmark timed by HPET; ALLOC case 6 without required migration)
 
 - v0.91.4 tests: KVM 50/51 – USER TEST PASS (the frame count works), `quota_ok=yes`; FAIL only ALLOC TEST case 6

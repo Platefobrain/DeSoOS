@@ -590,6 +590,8 @@ struct Row {
     sum_alloc: AtomicU64,
     alloc_max: AtomicU64,
     rise_max: AtomicU64,
+    /// Control C: the largest per-call need (`call_need` – both estimates of the same call).
+    need_max: AtomicU64,
     /// Calibration: the most held in a clean window, clean windows, noisy windows.
     cal_max: AtomicU64,
     cal_n: AtomicU64,
@@ -609,6 +611,7 @@ static TABLE: [Row; ALL_ROWS] = [const {
         sum_alloc: AtomicU64::new(0),
         alloc_max: AtomicU64::new(0),
         rise_max: AtomicU64::new(0),
+        need_max: AtomicU64::new(0),
         cal_max: AtomicU64::new(0),
         cal_n: AtomicU64::new(0),
         cal_noisy: AtomicU64::new(0),
@@ -619,7 +622,7 @@ static TABLE: [Row; ALL_ROWS] = [const {
     }
 }; ALL_ROWS];
 
-fn table_record(i: usize, s: &Scope, cal: Option<CalSample>, sw: SwSample) {
+fn table_record(i: usize, s: &Scope, cal: Option<CalSample>, sw: SwSample) -> u64 {
     let row = &TABLE[i.min(ALL_ROWS - 1)];
     let c = sat_add_shared(&row.calls, 1);
     let a = sat_add_shared(&row.sum_alloc, s.alloc);
@@ -628,6 +631,13 @@ fn table_record(i: usize, s: &Scope, cal: Option<CalSample>, sw: SwSample) {
     }
     row.alloc_max.fetch_max(s.alloc, Relaxed);
     row.rise_max.fetch_max(s.rise, Relaxed);
+    let clean_held = match &cal {
+        Some(c) if c.noise <= CAL_NOISE_MAX => Some(c.held),
+        _ => None,
+    };
+    // The tested rule itself (heapacct_math.rs, MEM HOST TEST 1/6): the largest per-call need.
+    let _ = row.need_max.fetch_update(Relaxed, Relaxed, |n| Some(need_after(n, clean_held, s.rise)));
+    let need = call_need(clean_held, s.rise);
     if sw.n > 0 {
         if sat_add_shared(&row.sw_calls, 1) {
             sat_inc_shared(&TABLE_OVERFLOW);
@@ -650,6 +660,7 @@ fn table_record(i: usize, s: &Scope, cal: Option<CalSample>, sw: SwSample) {
         }
         None => {}
     }
+    need
 }
 
 /// The current task's allocations in its current call so far (bytes; 0 outside a task) –
@@ -694,7 +705,8 @@ pub fn note_fs(kind: &str) {
 
 /// syscall_dispatch, after the call: the scope (and a calibration sample) goes to the
 /// table row of `nr` and to its sub-row.
-pub fn call_end(nr: usize) {
+/// Ends the call's scope; returns the main row's need of this call (control C's rule).
+pub fn call_end(nr: usize) -> u64 {
     let s = scope_read();
     let (sub, cal, sw) = crate::arch::x86_64::interrupts::without_interrupts(|| match crate::sched::heapacct_current() {
         Some(t) => {
@@ -704,10 +716,44 @@ pub fn call_end(nr: usize) {
         }
         None => (0, None, SwSample::default()),
     });
-    table_record(nr.min(ROWS - 1), &s, cal, sw);
+    let need = table_record(nr.min(ROWS - 1), &s, cal, sw);
     if sub != 0 {
         table_record(sub, &s, cal, sw);
     }
+    need
+}
+
+/// A gated or bounded call whose own need was above its quota (control C would fail the run).
+pub fn over_quota(nr: usize, need: u64) -> bool {
+    matches!(row_quota(nr.min(ROWS - 1)), Some((Class::Gated | Class::Bounded, q)) if need > q)
+}
+
+/// The first calls above their quota, described by the syscall layer (process, handle, file):
+/// control C names the row, these lines name the call.
+const OVER_CALLS: usize = 8;
+const OVER_LEN: usize = 200;
+static OVER: crate::sched::spin::SpinLock<([[u8; OVER_LEN]; OVER_CALLS], [u8; OVER_CALLS], usize)> =
+    crate::sched::spin::SpinLock::new("heapacct over", crate::sched::spin::level::HEAPACCT, ([[0; OVER_LEN]; OVER_CALLS], [0; OVER_CALLS], 0));
+
+pub fn over_room() -> bool {
+    OVER.lock().2 < OVER_CALLS
+}
+
+pub fn note_over(nr: usize, need: u64, what: &str) {
+    let text = alloc::format!("SYS_{} need_b={} {}", name(nr.min(ROWS - 1)), need, what);
+    let mut o = OVER.lock();
+    let k = o.2;
+    if k >= OVER_CALLS {
+        return;
+    }
+    let b = text.as_bytes();
+    let mut n = b.len().min(OVER_LEN);
+    while n > 0 && !text.is_char_boundary(n) {
+        n -= 1;
+    }
+    o.0[k][..n].copy_from_slice(&b[..n]);
+    o.1[k] = n as u8;
+    o.2 = k + 1;
 }
 
 /// One table row: (calls, sum of alloc, highest alloc, highest rise).
@@ -842,13 +888,17 @@ fn row_quota(i: usize) -> Option<(Class, u64)> {
 /// The result of the check: every violation as a line, and the counts.
 pub struct QuotaCheck {
     pub lines: Vec<String>,
-    /// gated / bounded rows whose need is above their quota.  The need is the smaller of two
-    /// upper bounds: the clean-window peak (the heap's growth while the call ran – too high when
-    /// a kernel task or a woken receiver allocated in the window) and the rise (the call's own
-    /// allocations less its own frees – too high when another task freed its blocks, e.g. a
-    /// pipe write's buffers taken by the reader).  With no clean window: the rise alone.
+    /// gated / bounded rows whose need is above their quota: the largest per-call need
+    /// (`call_need`), each from the two estimates of the same call – the clean-window peak (too
+    /// high when a kernel task or a woken receiver allocated in the window) and the rise (too
+    /// high when another task freed the call's blocks, e.g. a pipe write's buffers taken by the
+    /// reader); without a clean window the rise alone.  A measurement of the calls that ran,
+    /// not a proof: both estimates can also be low (a window in which another task freed, a
+    /// call that freed other tasks' blocks before it allocated).  What protects the heap is the
+    /// reservation before the call and the reserve; this check finds quotas set too low.
     pub quota_over: u32,
-    /// Rows where one bound was above the quota and the other within it (a note).
+    /// Rows whose largest window or largest rise was above the quota while every call's own
+    /// need was within it (a note).
     pub rise_note: u32,
     /// `none` rows that allocated.
     pub none_alloc: u32,
@@ -887,17 +937,16 @@ pub fn quota_check() -> QuotaCheck {
         }
         let Some((class, quota)) = row_quota(i) else { continue };
         let (held, clean) = (row_cal(i).0, row_cal(i).1);
-        let (amax, rmax) = (r.alloc_max.load(Relaxed), r.rise_max.load(Relaxed));
+        let (amax, rmax, need) = (r.alloc_max.load(Relaxed), r.rise_max.load(Relaxed), r.need_max.load(Relaxed));
         let sw = r.sw_block_max.load(Relaxed).max(r.sw_preempt_max.load(Relaxed));
         match class {
             Class::Gated | Class::Bounded => {
-                let need = if clean == 0 { rmax } else { held.min(rmax) };
                 if need > quota {
                     c.quota_over += 1;
-                    c.lines.push(alloc::format!("[MEM] over quota: SYS_{} held_max_b={} clean={} rise_max_b={} quota_b={}", name(i), held, clean, rmax, quota));
+                    c.lines.push(alloc::format!("[MEM] over quota: SYS_{} need_max_b={} held_max_b={} clean={} rise_max_b={} quota_b={}", name(i), need, held, clean, rmax, quota));
                 } else if held.max(rmax) > quota {
                     c.rise_note += 1;
-                    c.lines.push(alloc::format!("[MEM] one bound over quota (not a failure, the other within it): SYS_{} held_max_b={} clean={} rise_max_b={} quota_b={}", name(i), held, clean, rmax, quota));
+                    c.lines.push(alloc::format!("[MEM] one bound over quota (not a failure, every call's own need within it): SYS_{} need_max_b={} held_max_b={} clean={} rise_max_b={} quota_b={}", name(i), need, held, clean, rmax, quota));
                 }
                 if class == Class::Bounded {
                     b_held = b_held.max(need);
@@ -1110,6 +1159,12 @@ pub fn report() {
     let q = quota_check();
     for l in &q.lines {
         serial_println!("{}", l);
+    }
+    {
+        let o = OVER.lock();
+        for k in 0..o.2 {
+            serial_println!("[MEM] over quota call: {}", core::str::from_utf8(&o.0[k][..o.1[k] as usize]).unwrap_or("?"));
+        }
     }
 
     let peak = PEAK_LIVE.load(Relaxed);

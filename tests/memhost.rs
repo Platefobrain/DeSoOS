@@ -43,6 +43,23 @@ fn arithmetic() -> bool {
     let sat_n = sat.on_alloc(16);
     let mut low = Acc { alloc: 0, run: i64::MIN, rise: 0 };
     let low_n = low.on_free(1);
+    // Control C's need, per call (KiB): a call with a big clean window and a small rise, then a
+    // call with a big rise and no clean window – the second must decide (the smaller of the two
+    // maxima, 250, would hide it); a woken receiver's allocations in a clean window (452 held, 8
+    // rise) count as 8 (the next call, 2 held / 4 rise, as 2); the review's example – 250/1 clean, 5 rise noisy – is 5.
+    const K: u64 = 1024;
+    let mut need = 0;
+    for (held, rise) in [(Some(250 * K), K), (None, 500 * K)] {
+        need = need_after(need, held, rise);
+    }
+    let mut need_cs = 0;
+    for (held, rise) in [(Some(452 * K), 8 * K), (Some(2 * K), 4 * K)] {
+        need_cs = need_after(need_cs, held, rise);
+    }
+    let mut need_review = 0;
+    for (held, rise) in [(Some(250 * K), K), (None, 5 * K)] {
+        need_review = need_after(need_review, held, rise);
+    }
     sat_add(u64::MAX - 1, 1) == (u64::MAX, false)
         && sat_add(u64::MAX, 1) == (u64::MAX, true)
         && sat_add(u64::MAX, u64::MAX) == (u64::MAX, true)
@@ -64,6 +81,12 @@ fn arithmetic() -> bool {
         && sat == Acc { alloc: u64::MAX, run: i64::MAX, rise: i64::MAX as u64 }
         && low_n == 1
         && low.run == i64::MIN
+        && need == 500 * K
+        && need_cs == 8 * K
+        && need_review == 5 * K
+        && call_need(None, 7) == 7
+        && call_need(Some(3), 7) == 3
+        && call_need(Some(9), 7) == 7
 }
 
 fn live() -> bool {
@@ -290,7 +313,7 @@ fn reservation_model() -> bool {
 
 fn main() {
     let mut fails = 0;
-    line(1, "saturating arithmetic at u64::MAX - 1 / u64::MAX / i64::MIN / i64::MAX, ALLOC TEST's sequences", arithmetic(), &mut fails);
+    line(1, "saturating arithmetic at u64::MAX - 1 / u64::MAX / i64::MIN / i64::MAX, ALLOC TEST's sequences, control C's need per call (a big rise without a clean window not hidden by another call's small one)", arithmetic(), &mut fails);
     line(2, "LIVE: a free below zero and an add past u64::MAX refused (one overflow each), above the heap marked", live(), &mut fails);
     line(3, "least free heap and the margin above the reserve: peak above the heap and at u64::MAX, no wrap", margins(), &mut fails);
     line(4, "overflow counters (task / interrupt, LIVE, table, dead tasks) stop at u64::MAX", error_counters(), &mut fails);

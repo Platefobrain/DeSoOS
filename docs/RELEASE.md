@@ -90,7 +90,6 @@ timings move by ±15% from run to run on the same build).
 - CPU time on APs is sampled (the LAPIC tick every 10 ms assigns 10 ms to the task that happens to be running)
 - at most 16 CPUs (Ryzen 7 4800H = 16 threads); SMP requires RDTSCP, MADT and I/O APIC
 - no priorities; `kill` of a kernel task is cooperative (the task itself checks `should_exit`)
-- kernel without preemption in the middle of a syscall (only sleeping locks)
 
 **DeSoFS**
 - power loss is tested on RAM disks that model a disk cache (anything since the last flush may or may not land, in
@@ -320,6 +319,50 @@ timings move by ±15% from run to run on the same build).
 - soak leak checks compare kernel counters and handle counts at checkpoints (with tolerances: free frames 1 MiB,
   kernel heap 512 KiB, the console scrollback counted apart) – no per-allocation tracking like kmemleak; a slow leak
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
+
+---
+
+## v0.91.8 — 2026-12-12
+
+**Status: ramfs files with holes – one write allocates only its own bytes whatever its offset (the 609 KiB write
+control C found). v0.91 complete.**
+
+### Tests
+
+- TCG (2026-12-12): 582 s, **PASS** – 51/51 suites, 409 tests, MEM host 6/6, short soak PASS (leaks 0, errors 0).
+  `[RESULT-MEM]` self-tests: `quota_ok=yes`, `quota_over=0`, `rise_note=0`, `ungated_alloc=0`, `call_alloc_max`
+  `time_set` 429 KiB (`write` no longer the largest), `reserve_margin_min_kib=-16` (`by=kernel-task`); soak:
+  `quota_ok=yes`.
+- KVM (2026-12-12): 479 s, **PASS** – 51/51 suites, 409 tests, short soak PASS. `quota_ok=yes`, `quota_over=0`,
+  `reserve_margin_min_kib=-36` (`by=kernel-task`).
+- `ACCEL=kvm tests/mem-mutants.sh` (2026-12-12): **PASS – 9/9 caught**, the control start PASS.
+
+---
+
+## v0.91.7 — 2026-12-12
+
+**Status: control C names each call above its quota (process, handle, file).**
+
+### Tests (results of v0.91.7)
+
+- TCG (2026-12-12): 396 s, FAIL 50/51 (383 tests PASS) – MEM TEST 3/5: `[MEM] over quota call: SYS_write
+  need_b=623584 by 'sysfuzz' a0=0 a2=22 a0 is file /fuzz/shared` – ramfs filled a far write's gap with zeros. Fixed
+  in v0.91.8. (KVM not run.)
+
+---
+
+## v0.91.6 — 2026-12-12
+
+**Status: control C takes each call's need from its own two estimates (not the smaller of two maxima from different
+calls); what control C promises is stated as a measurement, not a guarantee.**
+
+### Tests (results of v0.91.6)
+
+- TCG (2026-12-12): 395 s, FAIL 50/51 (383 tests PASS) – MEM TEST 3/5, control C: `[MEM] over quota: SYS_write
+  need_max_b=623584 held_max_b=623584 clean=19188 rise_max_b=623584 quota_b=262144` – one call, both estimates at
+  609 KiB, `kept_max_kib=608`. Found by the per-call rule; the call is named in v0.91.7.
+- KVM (2026-12-12): 482 s, **PASS** – 51/51, 409 tests, short soak PASS, `quota_ok=yes`.
+- `ACCEL=kvm tests/mem-mutants.sh`: **PASS – 9/9 caught** with the per-call rule (smallquota: `need_max_b=159984`).
 
 ---
 

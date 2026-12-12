@@ -159,3 +159,23 @@ pub fn live_on_free(live: &core::sync::atomic::AtomicU64, overflow: &core::sync:
         sat_inc_shared(overflow);
     }
 }
+
+/// What one call needed (bytes), from two estimates of the SAME call: the heap's growth in its
+/// clean window (`clean_held`, None when the window was noisy or not its own) and its rise (its
+/// own allocations less its own frees).  Each is high in its own way – the window also sees a
+/// kernel task allocating, the rise also counts the call's blocks another task freed – so the
+/// smaller one is taken; without a clean window the rise alone.
+pub fn call_need(clean_held: Option<u64>, rise: u64) -> u64 {
+    match clean_held {
+        Some(h) => h.min(rise),
+        None => rise,
+    }
+}
+
+/// A row's need after one more call: the largest per-call need.  Never the smaller of the
+/// row's largest window and its largest rise – those two can come from different calls (a call
+/// with a big window and a small rise, another with a big rise and no clean window: the
+/// smaller maximum hides the second call).
+pub fn need_after(row_need: u64, clean_held: Option<u64>, rise: u64) -> u64 {
+    row_need.max(call_need(clean_held, rise))
+}

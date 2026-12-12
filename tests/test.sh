@@ -580,7 +580,7 @@ fi
 # Control C (the measurement against the classes and quotas, memory/heapacct.rs quota_check):
 # the rows that broke a rule are shown here, and quota_ok=no in the self-test run is a FAIL (the
 # short soak checks its own in tests/soak.sh).  Also who went into the kernel reserve.
-grep -a -E "^\[MEM\] (over quota|one bound over quota|none allocated|bounded held off the CPU|bounded sum|kernel task over|interrupts over|a gated call went)" "$LOG" | tr -d '\r' | sort -u | head -n 20 || true
+grep -a -E "^\[MEM\] (over quota|over quota call|one bound over quota|none allocated|bounded held off the CPU|bounded sum|kernel task over|interrupts over|a gated call went)" "$LOG" | tr -d '\r' | sort -u | head -n 20 || true
 grep -a "^\[MEM\] reserve entered" "$LOG" | tail -n1 | tr -d '\r' || true
 QUOTA_BAD=0
 if grep -aq "^\[RESULT-MEM\].* quota_ok=no" "$LOG"; then

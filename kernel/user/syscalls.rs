@@ -1955,6 +1955,23 @@ pub fn heapacct_class(nr: u64) -> (u8, u64) {
     if n < HEAP_CLASS.len() { (HEAP_CLASS[n], super::heapgate::quota_kib(nr) as u64 * 1024) } else { (0, 0) }
 }
 
+/// Control C's report of one call above its quota: the process, a0 / a2, and a0 as a handle.
+#[cfg(selftest)]
+fn describe_call(p: &Process, a0: u64, a2: u64) -> String {
+    let fd = if p.is_console(a0) {
+        if p.stdout.is_some() { String::from("console (captured)") } else { String::from("console") }
+    } else {
+        match p.fd(a0) {
+            Ok(Fd::File(f)) => alloc::format!("file {}", f.path),
+            Ok(Fd::Pipe(_)) => String::from("pipe"),
+            Ok(Fd::Channel(_)) => String::from("channel"),
+            Ok(_) => String::from("other handle"),
+            Err(_) => String::from("not a handle"),
+        }
+    };
+    alloc::format!("by '{}' a0={} a2={} a0 is {}", sched::current_name(), a0, a2, fd)
+}
+
 #[cfg(selftest)]
 pub fn heapacct_refused() -> u64 {
     super::heapgate::REFUSED.load(core::sync::atomic::Ordering::Relaxed)
@@ -2117,9 +2134,16 @@ extern "sysv64" fn syscall_dispatch(frame: &mut SyscallFrame) {
         super::heapgate::w1_end(p);
     }
     p.syscalls += 1;
-    // Heap measurement: the scope into the table row of this syscall number.
+    // Heap measurement: the scope into the table row of this syscall number; a call above its
+    // quota is described (which process, handle, file) for the report.
     #[cfg(selftest)]
-    crate::memory::heapacct::call_end(nr);
+    {
+        let need = crate::memory::heapacct::call_end(nr);
+        if crate::memory::heapacct::over_quota(nr, need) && crate::memory::heapacct::over_room() {
+            let what = describe_call(p, a0, a2);
+            crate::memory::heapacct::note_over(nr, need, &what);
+        }
+    }
 
     // kill / Ctrl+C during a syscall (e.g. waiting for the keyboard).
     if sched::should_exit() {

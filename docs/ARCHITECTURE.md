@@ -169,18 +169,25 @@ part. Protection: NX, SMEP, SMAP, CR0.WP, W^X for programs.
   `tools/abigen.py` and by ABI TEST 1/3 at start.
 - **Control C – every run checked against the quotas** (`heapacct::quota_check`, self-test build; at the end of the
   self-tests, of the soak and of the calibration, and in MEM TEST 3/5): a gated or bounded row whose need is above its quota – the
-  smaller of its clean-window peak and its rise, both upper bounds (with no clean window: its rise), a `none` row that allocated, a bounded row holding more than 1 KiB off the CPU, the
+  largest need of one call, each call's need the smaller of ITS clean-window peak and ITS rise (with no clean window:
+  its rise; `call_need` / `need_after` in `heapacct_math.rs`, MEM HOST TEST 1/6), a `none` row that allocated, a bounded row holding more than 1 KiB off the CPU, the
   measured bounded sum above 4 MiB, a system kernel task (`input-repeat`, `screen-switch`, `iommu-events`,
   `usb-disks`, `statusbar`) over 256 KiB, interrupts over 64 KiB per CPU, a gated call that went into the kernel
   reserve holding more than its ticket – each a line `[MEM] …` and `quota_ok=no` in `[RESULT-MEM]`, a FAIL of
   `tests/test.sh` / `tests/soak.sh`. Every allocation above the line is counted by who made it
   (`[MEM] reserve entered:` – gated calls, other calls, kernel tasks, interrupts, the deepest one): the reserve is
-  for the kernel, a gated call may be there only within its ticket. Why the smaller of the two: the clean-window peak is
-  the heap's growth while the call ran – too high when a kernel task or a woken receiver allocated in the window
-  (`chan_send` 452 KiB in the soak, its own rise 8 KiB); the rise is the call's own allocations less its own frees –
-  too high when another task freed its blocks (a long pipe write whose buffers the reader took). A row with one bound
-  over and the other within gets a `[MEM] one bound over quota` note. MEM TEST 3/5 runs one lone write first, so
-  `write` always has a clean-window peak to check.
+  for the kernel, a gated call may be there only within its ticket. Why the smaller of the two, and why per call: the
+  clean-window peak is the heap's growth while the call ran – too high when a kernel task or a woken receiver allocated
+  in the window (`chan_send` 452 KiB in the soak, its own rise 8 KiB); the rise is the call's own allocations less its
+  own frees – too high when another task freed its blocks (a long pipe write whose buffers the reader took). The two
+  must come from the same call: the smaller of the row's largest window and its largest rise (v0.91.2–0.91.5) could
+  pair a call with a big window and a small rise with another call's big rise and hide the second (review of
+  v0.91.5). A row whose largest window or rise is above the quota while every call's own need is within gets a `[MEM]
+  one bound over quota` note. **What it promises:** a measurement of the calls that ran – both estimates of a call can
+  also be low (another task freeing in its window, within the 16 KiB of noise a clean window allows; a call that frees
+  other tasks' blocks before it allocates), so it finds quotas set too low, it does not prove them; the protection is
+  the reservation and the reserve. MEM TEST 3/5 runs one lone write first, so `write` always has a clean-window peak to
+  check.
 - **MEM TEST** (group 51, `user/test_mem.rs` + `/bin/memtest2`, the last suite): the gate closes at its line; every
   gated call (from the generated table, with handles of the kinds its rights row asks for) and every gated branch of
   `sysctl` / `unlink` is refused at a full heap; the bounded calls work there; 32 writers with room for two – no grant
@@ -715,7 +722,12 @@ execute `hlt`.
   the tree only finds the node and clones the file's `Arc`, the file is locked after the tree is let go – `seal()`
   too. File data is kept in 64 KiB chunks (a chunk's capacity doubles up to 64 KiB,
   so small files stay small): appending never copies the whole file – with one `Vec` per file, 10 MiB written in
-  4 KiB pieces took 19.5 s in QEMU, now 52 ms.
+  4 KiB pieces took 19.5 s in QEMU, now 52 ms. A chunk stores only up to its last written byte; the rest of the file
+  reads as zeros (holes): a `seek` far + a short write, or a truncate upwards, allocates nothing for the gap, so one
+  `write` adds at most its bytes plus the zeros before them inside their chunks (< 2 × 64 KiB) – within the write's
+  heap quota. Before, the gap was filled with zeros: control C caught sysfuzz's 22-byte write to `/fuzz/shared` at a
+  far offset taking 609 KiB in one call (TCG); up to the ramfs limit (24 MiB, beyond the 8 MiB reserve) a single
+  write could have taken past its ticket. The ramfs limit still counts the file's length, holes included.
 - `fs::Locked<F>` wraps a filesystem without its own locks in one sleeping `Mutex` and implements
   `ConcurrentFs`, so it also runs under the read side of `FS_LOCK`. Used for FAT32 on USB disks: waiting for a
   slow pendrive blocks only that filesystem. `kind` / `source` / `read_only` are copied at mount time (so `mount`

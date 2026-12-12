@@ -225,7 +225,7 @@ grep -a "^\[RESULT-SOAK\]" "$LOG" | tail -n1 | tr -d '\r' | sed "s/\$/ ver=${VER
 # The kernel heap measurement of the soak (memory/heapacct.rs) – tests/test.sh shows it too.
 grep -a "^\[RESULT-MEM\]" "$LOG" | tail -n1 | tr -d '\r' | sed "s/\$/ run=soak accel=$ACCEL cpus=$SMP/" || true
 # Control C (the measurement against the quotas): the rows that broke a rule, and a FAIL.
-grep -a -E "^\[MEM\] (over quota|one bound over quota|none allocated|bounded held off the CPU|bounded sum|kernel task over|interrupts over|a gated call went)" "$LOG" | tr -d '\r' | head -n 20 || true
+grep -a -E "^\[MEM\] (over quota|over quota call|one bound over quota|none allocated|bounded held off the CPU|bounded sum|kernel task over|interrupts over|a gated call went)" "$LOG" | tr -d '\r' | head -n 20 || true
 QUOTA_BAD=0
 if grep -aq "^\[RESULT-MEM\].* quota_ok=no" "$LOG"; then
   QUOTA_BAD=1

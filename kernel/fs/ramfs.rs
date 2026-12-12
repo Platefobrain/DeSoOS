@@ -2,7 +2,10 @@
 //
 // Node tree: directory = name -> node map, file = 64 KiB chunks (appending never
 // copies the whole file – with one Vec every 4 KiB write reallocated and copied it:
-// a 10 MiB download wrote ~13 GB through memcpy).
+// a 10 MiB download wrote ~13 GB through memcpy).  A chunk holds only the bytes written into
+// it so far; the rest of the file reads as zeros (a hole) – a `seek` far and a write of a few
+// bytes, or a truncate upwards, allocates nothing for the gap (it did: 609 KiB of zeros in one
+// 22-byte `write` from sysfuzz, beyond the write's heap quota).
 // Everything disappears on reboot – persistent data lives on /disk (FAT32).
 //
 // Sealed nodes (`seal`, used once at boot for the trusted CA store /etc/certs/roots, its
@@ -41,8 +44,9 @@ use crate::sched::spin::RwSpinLock;
 use crate::sched::sync::Mutex;
 
 struct FileInner {
-    /// Data in chunks: all full (CHUNK bytes) except the last; a chunk's capacity
-    /// grows by doubling up to CHUNK (small files stay small).
+    /// Data in chunks: chunk i covers bytes i·CHUNK..(i+1)·CHUNK of the file (the last one up
+    /// to `len`) and stores only the part up to its last written byte – anything past it
+    /// within `len` is zero.  A chunk's capacity grows by doubling up to CHUNK.
     chunks: Vec<Vec<u8>>,
     len: usize,
     modified: DateTime,
@@ -105,26 +109,15 @@ impl FileInner {
         Ok(())
     }
 
-    /// Up to `new_len` (zeros), without the accounting.  Err = out of memory (the
-    /// part already added stays; the caller shrinks back).
+    /// Up to `new_len` (zeros – a hole, nothing stored), without the accounting.  Err = out
+    /// of memory for the chunk list (24 B per 64 KiB; the caller shrinks back).
     fn grow(&mut self, new_len: usize) -> core::result::Result<(), ()> {
-        while self.len < new_len {
-            if self.chunks.last().is_none_or(|c| c.len() == CHUNK) {
-                let mut c = Vec::new();
-                c.try_reserve_exact((new_len - self.len).min(CHUNK)).map_err(|_| ())?;
-                self.chunks.push(c);
-            }
-            let last = self.chunks.last_mut().unwrap();
-            let target = (last.len() + (new_len - self.len)).min(CHUNK);
-            if last.capacity() < target {
-                // Double (at most CHUNK) – appends in small pieces copy little.
-                let want = target.max(last.capacity() * 2).min(CHUNK);
-                last.try_reserve_exact(want - last.len()).map_err(|_| ())?;
-            }
-            let added = target - last.len();
-            last.resize(target, 0);
-            self.len += added;
+        let n = new_len.div_ceil(CHUNK);
+        if n > self.chunks.len() {
+            self.chunks.try_reserve(n - self.chunks.len()).map_err(|_| ())?;
+            self.chunks.resize_with(n, Vec::new);
         }
+        self.len = new_len;
         Ok(())
     }
 
@@ -136,6 +129,7 @@ impl FileInner {
         let keep = new_len.div_ceil(CHUNK);
         self.chunks.truncate(keep);
         if let Some(last) = self.chunks.last_mut() {
+            // Only what is stored; a later grow must read zeros here, not the old bytes.
             last.truncate(new_len - (keep - 1) * CHUNK);
         }
         self.len = new_len;
@@ -152,24 +146,41 @@ impl FileInner {
             let pos = offset + done;
             let c = &self.chunks[pos / CHUNK];
             let at = pos % CHUNK;
-            let k = (n - done).min(c.len() - at);
-            buf[done..done + k].copy_from_slice(&c[at..at + k]);
+            let k = (n - done).min(CHUNK - at);
+            // Stored bytes, then zeros (a hole or the unwritten end of the chunk).
+            let stored = c.len().saturating_sub(at).min(k);
+            if stored > 0 {
+                buf[done..done + stored].copy_from_slice(&c[at..at + stored]);
+            }
+            buf[done + stored..done + k].fill(0);
             done += k;
         }
         n
     }
 
-    /// Overwrites bytes at `offset` (the file must already be that long).
-    fn write_at(&mut self, offset: usize, bytes: &[u8]) {
+    /// Writes bytes at `offset` (the file must already be that long): only the chunks the
+    /// bytes fall in get storage – at most the bytes plus the zeros before them inside
+    /// their chunks (under 2 × CHUNK for a 64 KiB write).  Err = out of memory (what was
+    /// written so far stays written).
+    fn write_at(&mut self, offset: usize, bytes: &[u8]) -> core::result::Result<(), ()> {
         let mut done = 0;
         while done < bytes.len() {
             let pos = offset + done;
             let c = &mut self.chunks[pos / CHUNK];
             let at = pos % CHUNK;
-            let k = (bytes.len() - done).min(c.len() - at);
+            let k = (bytes.len() - done).min(CHUNK - at);
+            if c.len() < at + k {
+                if c.capacity() < at + k {
+                    // Double (at most CHUNK) – appends in small pieces copy little.
+                    let want = (at + k).max(c.capacity() * 2).min(CHUNK);
+                    c.try_reserve_exact(want - c.len()).map_err(|_| ())?;
+                }
+                c.resize(at + k, 0);
+            }
             c[at..at + k].copy_from_slice(&bytes[done..done + k]);
             done += k;
         }
+        Ok(())
     }
 
     /// The whole file in one buffer – fallible (ERROR_NO_SPACE when the heap has no
@@ -177,8 +188,11 @@ impl FileInner {
     fn to_vec(&self) -> Result<Vec<u8>> {
         let mut v = Vec::new();
         v.try_reserve_exact(self.len).map_err(|_| FsError::NoSpace)?;
-        for c in &self.chunks {
+        for (i, c) in self.chunks.iter().enumerate() {
             v.extend_from_slice(c);
+            // The zeros after the stored part (a hole) up to the chunk's end or the file's.
+            let end = ((i + 1) * CHUNK).min(self.len);
+            v.resize(end, 0);
         }
         Ok(v)
     }
@@ -445,10 +459,16 @@ impl ConcurrentFs for RamFs {
         }
         // The offset from `seek` may be huge – no overflow, within the limit.
         let end = (offset as usize).checked_add(bytes.len()).ok_or(FsError::NoSpace)?;
-        if i.len < end {
+        let old = i.len;
+        if old < end {
             i.set_len(end)?;
         }
-        i.write_at(offset as usize, bytes);
+        if i.write_at(offset as usize, bytes).is_err() {
+            if old < end {
+                let _ = i.set_len(old);
+            }
+            return Err(FsError::NoSpace);
+        }
         i.modified = rtc::now();
         Ok(bytes.len())
     }
@@ -461,7 +481,10 @@ impl ConcurrentFs for RamFs {
         }
         i.set_len(0)?;
         i.set_len(bytes.len())?;
-        i.write_at(0, bytes);
+        if i.write_at(0, bytes).is_err() {
+            let _ = i.set_len(0);
+            return Err(FsError::NoSpace);
+        }
         i.modified = rtc::now();
         Ok(())
     }
@@ -474,7 +497,10 @@ impl ConcurrentFs for RamFs {
         }
         let old = i.len;
         i.set_len(old.checked_add(bytes.len()).ok_or(FsError::NoSpace)?)?;
-        i.write_at(old, bytes);
+        if i.write_at(old, bytes).is_err() {
+            let _ = i.set_len(old);
+            return Err(FsError::NoSpace);
+        }
         i.modified = rtc::now();
         Ok(())
     }
