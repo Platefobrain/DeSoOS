@@ -47,8 +47,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use deso::{
-    ERROR_NO_CHILD, ERROR_NOT_FOUND, ERROR_BUFFER_TOO_SMALL, Key, O_APPEND, O_CREATE, O_READ, O_TRUNC, O_WRITE, SPAWN_FOREGROUND, WAIT_ANY, WNOHANG,
-    close, describe_status, fds, open, readkey, spawn, strerror, wait, write,
+    ERROR_NO_CHILD, ERROR_NOT_FOUND, ERROR_BUFFER_TOO_SMALL, ERROR_OUT_OF_MEMORY, Key, O_APPEND, O_CREATE, O_READ, O_TRUNC, O_WRITE, SPAWN_FOREGROUND, WAIT_ANY, WNOHANG,
+    close, describe_status, fds, open, readkey, sleep_ms, spawn, strerror, wait, write,
 };
 
 entry!(main);
@@ -1309,6 +1309,12 @@ impl Shell {
             let snapshot = self.editor.render();
             let key = match readkey(&snapshot) {
                 Ok(k) => k,
+                // The kernel heap is nearly full (the call is refused at its gate): wait a
+                // moment and ask again – the shell must not end because of it.
+                Err(e) if e == ERROR_OUT_OF_MEMORY => {
+                    sleep_ms(10);
+                    continue;
+                }
                 Err(_) => Key::Eof,
             };
             match self.editor.handle(key) {

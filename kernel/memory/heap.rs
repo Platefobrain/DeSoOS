@@ -282,11 +282,73 @@ impl Heap {
             }
 
             let need = if align > MIN_BLOCK { size + align } else { size };
-            if !self.grow(need) {
+            // A free block at the very end joins the new pages (insert_free merges them), so
+            // only the rest has to be mapped – otherwise a large block could be refused with
+            // its room half free at the top of the heap.
+            let tail = self.free_tail();
+            if !self.grow(need.saturating_sub(tail).max(PAGE_SIZE)) {
+                self.report_failure(size);
                 return ptr::null_mut();
             }
-            self.alloc_from_list(size, align)
+            let mut p = self.alloc_from_list(size, align);
+            // A stricter alignment may not fit the merged block: map the whole size once more.
+            if p.is_null() && self.grow(need) {
+                p = self.alloc_from_list(size, align);
+            }
+            if p.is_null() {
+                self.report_failure(size);
+            }
+            p
         }
+    }
+
+    /// The size of the free block that ends at `mapped_end` (0 – none).
+    fn free_tail(&self) -> usize {
+        let mut n = self.head;
+        let mut tail = 0;
+        // SAFETY: the list is ours (under HEAP_LOCK), nodes live in mapped free blocks.
+        unsafe {
+            while !n.is_null() {
+                if n as usize + (*n).size == self.mapped_end {
+                    tail = (*n).size;
+                }
+                n = (*n).next;
+            }
+        }
+        tail
+    }
+
+    /// A refused allocation (an infallible one panics next – no fallible Box / Arc): what the
+    /// heap looked like, so the log says whether it was full or only broken into pieces.
+    fn report_failure(&self, size: usize) {
+        // Fallible callers (try_reserve) end here too: a size that could never fit is not
+        // reported, of the rest the first 16.
+        static SHOWN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        if size > HEAP_MAX_SIZE - self.used || SHOWN.fetch_add(1, core::sync::atomic::Ordering::Relaxed) >= 16 {
+            return;
+        }
+        let (mut count, mut free, mut largest) = (0usize, 0usize, 0usize);
+        let mut n = self.head;
+        // SAFETY: as in free_tail.
+        unsafe {
+            while !n.is_null() {
+                count += 1;
+                free += (*n).size;
+                largest = largest.max((*n).size);
+                n = (*n).next;
+            }
+        }
+        serial_println!(
+            "[HEAP] allocation of {} bytes failed: used {} KiB, mapped {} of {} KiB, {} free blocks ({} KiB, the largest {} KiB, at the end {} KiB)",
+            size,
+            self.used / 1024,
+            (self.mapped_end - HEAP_START) / 1024,
+            HEAP_MAX_SIZE / 1024,
+            count,
+            free / 1024,
+            largest / 1024,
+            self.free_tail() / 1024
+        );
     }
 
     unsafe fn deallocate(&mut self, p: *mut u8, layout: Layout) {
@@ -316,7 +378,7 @@ unsafe impl Send for Heap {}
 
 pub struct KernelHeap;
 
-/// `Heap.used`, readable without the heap lock (`admit` on syscall paths).
+/// `Heap.used`, readable without the heap lock (`reserve` on syscall paths).
 static USED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 /// The part of the heap only the kernel itself may fill: programs are refused
@@ -327,28 +389,17 @@ static USED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::
 /// from crashing the system by filling the heap.
 pub const KERNEL_RESERVE: usize = 8 * 1024 * 1024;
 
-/// Whether a program may make the kernel allocate `bytes` more: the heap (blocks
-/// in use, the CPU lists counted as free) stays below its maximum minus the
-/// kernel reserve.  Lock-free, a few loads; slightly stale values are fine – the
-/// reserve is far larger than any single request.
-pub fn admit(bytes: usize) -> bool {
-    let used = USED.load(core::sync::atomic::Ordering::Acquire).saturating_sub(cached_bytes());
-    used.saturating_add(RESERVED.load(core::sync::atomic::Ordering::Acquire))
-        .saturating_add(bytes)
-        .saturating_add(KERNEL_RESERVE)
-        <= HEAP_MAX_SIZE
-}
-
 // ------------------------------------------------------------
 // Reservations: room promised before the work starts
 // ------------------------------------------------------------
 //
-// `admit` alone looks only at this moment: many callers may each see "there is room" and then
-// all allocate.  A reservation counts the bytes as taken until its ticket is dropped: the check
+// A look at `used` alone sees only this moment: many callers may each see "there is room" and
+// then all allocate.  A reservation counts the bytes as taken until its ticket is dropped: the check
 // and the addition are one compare-exchange loop on RESERVED, so two callers can never both get
 // the same last bytes.  A reservation allocates nothing – the allocator works as before; while
 // the holder allocates, its blocks are in `used` AND still in RESERVED (counted twice, on the
-// safe side) until the ticket goes.  Users: the DeSoFS cache index growing (BlockCache::grow).
+// safe side) until the ticket goes.  Users: every gated syscall (user/heapgate.rs – its quota
+// from abi/abi.toml) and the DeSoFS cache index growing (BlockCache::grow).
 
 /// Bytes promised by live tickets.
 static RESERVED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
@@ -362,7 +413,6 @@ pub struct HeapTicket {
 }
 
 impl HeapTicket {
-    #[cfg_attr(not(selftest), allow(dead_code))]
     pub fn bytes(&self) -> usize {
         self.bytes
     }
@@ -391,6 +441,10 @@ impl Drop for HeapTicket {
 /// the drop is a release on RESERVED; whoever adds to RESERVED after it (acquire) and only
 /// then reads `used` sees those allocations.  Two callers at the edge may both see each other's
 /// bytes and both be refused – on the safe side, only next to the limit.
+/// The same steps, one load at a time (add to RESERVED, read `used`, read the CPU lists,
+/// check, roll back), are the model in tests/memhost.rs (part 6, `reservation_model`): every
+/// interleaving of three callers and an allocating holder keeps used + promised within the
+/// limit, and the two broken orders are caught – change one, change the other.
 /// Known approximation: the CPU lists' bytes are summed without a lock (a few loads); they
 /// are bounded by the lists' size limits, far below the 8 MiB reserve.
 pub fn reserve(bytes: usize) -> Option<HeapTicket> {
@@ -728,6 +782,13 @@ pub fn mapped_bytes() -> usize {
     HEAP_LOCK.lock().mapped_end - HEAP_START
 }
 
+/// Tests: the free block at the end of the heap (a large block grows the heap only by
+/// what this lacks).
+#[cfg(selftest)]
+pub fn free_tail_bytes() -> usize {
+    HEAP_LOCK.lock().free_tail()
+}
+
 #[allow(dead_code)]
 pub fn free_region_count() -> usize {
     let h = HEAP_LOCK.lock();
@@ -944,14 +1005,16 @@ pub fn self_test() {
     {
         let frames_before = super::free_frame_count();
         let mapped_start = mapped_bytes();
+        // The free block at the end becomes part of the 4 MiB block: only the rest is mapped.
+        let grow = 4 * 1024 * 1024 - free_tail_bytes();
         let layout = Layout::from_size_align(4 * 1024 * 1024, 16).unwrap();
         let p = unsafe { raw_alloc(layout) };
         check!(!p.is_null(), "4 MiB alloc");
         unsafe { ptr::write_bytes(p, 0x77, 4 * 1024 * 1024) };
         let mapped_peak = mapped_bytes();
-        check!(mapped_peak >= mapped_start + 4 * 1024 * 1024, "heap did not grow to 4 MiB");
+        check!(mapped_peak >= mapped_start + grow, "heap did not grow by {} KiB", grow / 1024);
         check!(
-            super::free_frame_count() + (4 * 1024 * 1024 / PAGE_SIZE) as u64 <= frames_before,
+            super::free_frame_count() + (grow / PAGE_SIZE) as u64 <= frames_before,
             "frames not taken"
         );
         unsafe { raw_dealloc(p, layout) };

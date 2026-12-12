@@ -3,73 +3,73 @@
 
 What a program may rely on (rules: [README.md](README.md)).  A call: number in `rax`, arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`, `syscall`; the result in `rax` as i64 – `>= 0` a value, `< 0` an `ERROR_*` code.  The errors listed are the ones ABI 1.1 documents for the call; a program treats any other negative value as a failure too.  Argument types: `handle`, `ptr_in` (the kernel reads it), `ptr_out` (the kernel writes it), `len`, `u64`, `i64`, `flags`.  Every handle argument goes through the rights gate first: a missing handle or one of the wrong kind = `ERROR_INVALID_HANDLE`, a missing right = `ERROR_ACCESS_DENIED`.
 
-| # | Call | Arguments | Returns | Rights | Status | Since | Test | Argument order |
-|---|---|---|---|---|---|---|---|---|
-| 0 | `SYS_EXIT` | `code: i64` | never | – | stable | 1.0 | terminal: abiprobe:wait for the child: exit status 7 | – |
-| 1 | `SYS_WRITE` | `h: handle`, `buf: ptr_in`, `len: len` | bytes written | h: CONSOLE/FILE/PIPE needs WRITE | stable | 1.0 | normal: abiprobe:gate; abiprobe:pipe write; FILE TEST: pipetest | abiprobe |
-| 2 | `SYS_READ` | `h: handle`, `buf: ptr_out`, `len: len` | bytes read (0 = end) | h: CONSOLE/FILE/PIPE needs READ | stable | 1.0 | normal: abiprobe:gate; abiprobe:pipe read; FILE TEST: pipetest | abiprobe |
-| 3 | `SYS_OPEN` | `path: ptr_in`, `path_len: len`, `flags: flags` | handle | path (refused in the file sandbox) | stable | 1.0 | normal: abiprobe:open a missing file; FILE TEST: fdtest | abiprobe |
-| 4 | `SYS_CLOSE` | `h: handle` | 0 | h: ANY | stable | 1.0 | normal: abiprobe:gate; abiprobe:close twice; FILE TEST: fdtest | – |
-| 5 | `SYS_GETPID` | – | pid | – | stable | 1.0 | normal: abiprobe:getpid | – |
-| 6 | `SYS_SLEEP` | `ms: u64` | 0 | – | stable | 1.0 | normal: abiprobe:sleep 1 ms | – |
-| 7 | `SYS_YIELD` | – | 0 | – | stable | 1.0 | normal: abiprobe:yield | – |
-| 8 | `SYS_UPTIME` | – | milliseconds since boot | – | stable | 1.0 | normal: abiprobe:uptime | – |
-| 9 | `SYS_SPAWN` | `path: ptr_in`, `path_len: len`, `args: ptr_in`, `args_len: len`, `flags: flags`, `fds: u64` | pid | path (refused in the file sandbox); checked in the call: stdio handles: DUP | stable | 1.0 | stateful: abiprobe:spawn a child; abiprobe:spawn with a bad path; NOBKL TEST: famtest | abiprobe |
-| 10 | `SYS_WAIT` | `pid: u64`, `status: ptr_out`, `flags: flags` | pid – the child is then gone from every task list (ps, dcp) | – | stable | 1.0 | blocking: abiprobe:wait without children; abiprobe:wait for the child: exit status 7; SVC TEST: waittest | abiprobe |
-| 11 | `SYS_GETPPID` | – | parent pid | – | stable | 1.0 | normal: abiprobe:getppid | – |
-| 12 | `SYS_KILL` | `pid: u64` | 0 | checked in the call: the target: the caller or its descendants | stable | 1.0 | stateful: abiprobe:kill a process that does not exist; IPC TEST: chantest | – |
-| 13 | `SYS_CHDIR` | `path: ptr_in`, `path_len: len` | 0 | path (refused in the file sandbox) | stable | 1.0 | normal: abiprobe:chdir /; FILE TEST: sandtest | abiprobe |
-| 14 | `SYS_GETCWD` | `buf: ptr_out`, `len: len` | length | – | stable | 1.0 | normal: abiprobe:getcwd | abiprobe |
-| 15 | `SYS_READDIR` | `path: ptr_in`, `path_len: len`, `buf: ptr_out`, `len: len` | bytes | path (refused in the file sandbox) | stable | 1.0 | normal: abiprobe:readdir /; FILE TEST: dirtest | abiprobe |
-| 16 | `SYS_STAT` | `path: ptr_in`, `path_len: len`, `out: ptr_out` | 0 | path (refused in the file sandbox) | stable | 1.0 | normal: abiprobe:stat a missing file; FILE TEST: dirtest | abiprobe |
-| 17 | `SYS_MKDIR` | `path: ptr_in`, `path_len: len` | 0 | path (refused in the file sandbox) | stable | 1.0 | stateful: abiprobe:SYS_MKDIR; FILE TEST: dirtest | abiprobe |
-| 18 | `SYS_UNLINK` | `path: ptr_in`, `path_len: len` | 0 | path (refused in the file sandbox) | stable | 1.0 | stateful: abiprobe:SYS_UNLINK; FILE TEST: dirtest | abiprobe |
-| 19 | `SYS_READKEY` | `line: ptr_in`, `line_len: len` | key code | – | stable | 1.0 | blocking: IPC TEST: handletest | none: the line is only drawn on the console and the key comes from the keyboard - a swap gives no other result to compare |
-| 20 | `SYS_TASKS` | `buf: ptr_out`, `len: len` | bytes | – | stable | 1.0 | normal: abiprobe:tasks; NOBKL TEST: famtest | abiprobe |
-| 21 | `SYS_RESERVED_21` | – | never succeeds | – | reserved | 1.0 | normal: abiprobe:reserved number | – |
-| 22 | `SYS_DUP` | `h: handle` | new handle | h: ANY needs DUP | stable | 1.0 | normal: abiprobe:gate; abiprobe:dup; FILE TEST: fdtest | – |
-| 23 | `SYS_DUP2` | `old: handle`, `new: u64` | new | old: ANY needs DUP | stable | 1.0 | normal: abiprobe:gate; abiprobe:dup2 to slot 15; FILE TEST: fdtest | abiprobe |
-| 24 | `SYS_SEEK` | `h: handle`, `offset: i64`, `whence: u64` | new position | h: ANY | stable | 1.0 | normal: abiprobe:gate; abiprobe:seek on a pipe; FILE TEST: fdtest | abiprobe |
-| 25 | `SYS_PIPE` | `out: ptr_out` | 0 | – | stable | 1.0 | normal: abiprobe:pipe; FILE TEST: pipetest | – |
-| 26 | `SYS_BRK` | `addr: u64` | the end | – | stable | 1.0 | normal: abiprobe:brk(0); FILE TEST: memtest | – |
-| 27 | `SYS_MMAP` | `len: len`, `prot: flags` | address | – | stable | 1.0 | normal: abiprobe:mmap 4 KiB; FILE TEST: memtest | abiprobe |
-| 28 | `SYS_MUNMAP` | `addr: u64`, `len: len` | 0 | – | stable | 1.0 | normal: abiprobe:munmap; FILE TEST: memtest | abiprobe |
-| 29 | `SYS_HANDLE_DUP` | `h: handle`, `mask: flags` | new handle | h: ANY needs DUP | stable | 1.0 | normal: abiprobe:gate; abiprobe:handle_dup(1, no rights); RIGHTS TEST: rightstest | abiprobe |
-| 30 | `SYS_HANDLE_INFO` | `h: handle` | kind << 32 \| rights | h: ANY | stable | 1.0 | normal: abiprobe:gate; abiprobe:pipe kind; RIGHTS TEST: rightstest | – |
-| 31 | `SYS_CHANNEL_CREATE` | `out: ptr_out` | 0 | – | stable | 1.0 | normal: abiprobe:channel_create; IPC TEST: chantest | – |
-| 32 | `SYS_CHAN_SEND` | `h: handle`, `data: ptr_in`, `len: len`, `handles: ptr_in`, `handles_len: len`, `flags: flags` | 0 | h: CHANNEL needs SEND; checked in the call: handles in the message: TRANSFER | stable | 1.0 | normal: abiprobe:gate; abiprobe:chan_send; IPC TEST: chantest | abiprobe |
-| 33 | `SYS_CHAN_RECV` | `h: handle`, `buf: ptr_out`, `len: len`, `handles: ptr_out`, `hcap_flags: u64`, `info: ptr_out` | bytes | h: CHANNEL needs RECV | stable | 1.0 | blocking: abiprobe:gate; abiprobe:chan_recv; IPC TEST: chantest | abiprobe |
-| 34 | `SYS_SHM_CREATE` | `size: len` | handle | – | stable | 1.0 | normal: abiprobe:shm_create; IPC TEST: shmtest | – |
-| 35 | `SYS_SHM_MAP` | `h: handle`, `prot: flags` | address | h: SHM needs MAP_READ, MAP_WRITE if prot has 0x2 | stable | 1.0 | normal: abiprobe:gate; abiprobe:shm_map; IPC TEST: shmtest | abiprobe |
-| 36 | `SYS_SPAWN_EX` | `path: ptr_in`, `path_len: len`, `args: ptr_in`, `args_len: len`, `map: ptr_in`, `map_len_flags: u64` | pid | path (refused in the file sandbox); checked in the call: handles in the map: DUP | stable | 1.0 | stateful: abiprobe:SYS_SPAWN_EX; FILE TEST: dirtest | abiprobe |
-| 37 | `SYS_SHM_SIZE` | `h: handle` | bytes | h: SHM | stable | 1.0 | normal: abiprobe:gate; abiprobe:shm_size; IPC TEST: shmtest | – |
-| 38 | `SYS_WAIT_MANY` | `list: ptr_in`, `n: len`, `timeout_ms: u64` | ready mask: bit i = entry i is ready; 0 = the time limit passed | checked in the call: list: RECV / SEND (channel), READ / WRITE (pipe), RECV (interrupt), RECV (SCREEN: GUI input) | stable | 1.0 | blocking: abiprobe:wait_many with a bad list; SVC TEST: irqtest | abiprobe |
-| 39 | `SYS_DEV_CLAIM` | `root: handle`, `bdf: u64` | device handle | root: HW_ROOT | stable | 1.0 | hardware: abiprobe:gate; SVC TEST: devtest | SVC TEST: devtest |
-| 40 | `SYS_DEV_INFO` | `h: handle`, `out: ptr_out` | 0 | h: DEVICE | stable | 1.0 | hardware: abiprobe:gate; SVC TEST: devtest | SVC TEST: devtest |
-| 41 | `SYS_DEV_MAP` | `h: handle`, `bar: u64`, `prot: flags` | address | h: DEVICE needs MAP_READ, MAP_WRITE if prot has 0x2 | stable | 1.0 | hardware: abiprobe:gate; SVC TEST: devtest | SVC TEST: devtest |
-| 42 | `SYS_IRQ_BIND` | `dev: handle` | interrupt handle | dev: DEVICE needs MAP_WRITE | stable | 1.0 | hardware: abiprobe:gate; SVC TEST: irqtest | – |
-| 43 | `SYS_IRQ_READ` | `irq: handle` | count | irq: IRQ needs RECV | stable | 1.0 | hardware: abiprobe:gate; SVC TEST: irqtest | – |
-| 44 | `SYS_DMA_ALLOC` | `dev: handle`, `size: len`, `bits: u64` | shared memory handle | dev: DEVICE needs MAP_WRITE | stable | 1.0 | hardware: abiprobe:gate; SVC TEST: dmatest | SVC TEST: dmatest |
-| 45 | `SYS_DMA_PHYS` | `buf: handle` | physical address | buf: SHM | stable | 1.0 | hardware: abiprobe:gate; SVC TEST: dmatest | – |
-| 46 | `SYS_SYSINFO` | `topic: ptr_in`, `topic_len: len`, `buf: ptr_out`, `len: len` | bytes | – | stable | 1.0 | normal: abiprobe:sysinfo rights; abiprobe:sysinfo of an unknown topic; RIGHTS TEST: rightstest | abiprobe |
-| 47 | `SYS_SYSCTL` | `h: handle`, `op: u64`, `arg: u64`, `out: handle`, `name: ptr_in`, `name_len: len` | 0 | h: SYSCTL; checked in the call: output handle: WRITE (checked before the action); snapshot name copied and checked | stable | 1.0 | stateful: abiprobe:gate; INIT TEST: dsfstest | INIT TEST: dsfstest |
-| 48 | `SYS_DEV_FIND` | `root: handle`, `class: u64`, `nr: u64` | bdf | root: HW_ROOT | stable | 1.0 | hardware: abiprobe:gate; USB TEST: usbtest | USB TEST: usbtest |
-| 49 | `SYS_INPUT_INJECT` | `h: handle`, `events: ptr_in`, `n: len` | 0 | h: INPUT needs WRITE | stable | 1.0 | hardware: abiprobe:gate; USB TEST: inputtest | USB TEST: inputtest |
-| 50 | `SYS_BLK_ATTACH` | `blk: handle`, `chan: handle`, `buf: handle`, `info: ptr_in` | disk number | blk: BLK needs WRITE; chan: CHANNEL needs SEND+RECV+TRANSFER; buf: SHM needs MAP_READ | stable | 1.0 | hardware: abiprobe:gate; USB TEST: blktest | USB TEST: blktest |
-| 51 | `SYS_DIR_OPEN` | `path: ptr_in`, `path_len: len`, `flags: flags` | directory handle | path (refused in the file sandbox) | stable | 1.0 | normal: abiprobe:dir_open /; FILE TEST: dirtest | abiprobe |
-| 52 | `SYS_OPENAT` | `dir: handle`, `path: ptr_in`, `path_len: len`, `flags: flags` | handle | dir: DIR, READ if flags has 0x1, WRITE if flags has 0x2 | stable | 1.0 | normal: abiprobe:gate; abiprobe:SYS_OPENAT; FILE TEST: dirtest | abiprobe |
-| 53 | `SYS_READDIRAT` | `dir: handle`, `path: ptr_in`, `path_len: len`, `buf: ptr_out`, `len: len` | bytes | dir: DIR needs READ | stable | 1.0 | normal: abiprobe:gate; abiprobe:readdirat /; FILE TEST: dirtest | abiprobe |
-| 54 | `SYS_STATAT` | `dir: handle`, `path: ptr_in`, `path_len: len`, `out: ptr_out` | 0 | dir: DIR needs READ | stable | 1.0 | normal: abiprobe:gate; abiprobe:statat bin; FILE TEST: dirtest | abiprobe |
-| 55 | `SYS_MKDIRAT` | `dir: handle`, `path: ptr_in`, `path_len: len` | 0 | dir: DIR needs WRITE | stable | 1.0 | stateful: abiprobe:gate; abiprobe:mkdirat without WRITE; FILE TEST: dirtest | abiprobe |
-| 56 | `SYS_UNLINKAT` | `dir: handle`, `path: ptr_in`, `path_len: len` | 0 | dir: DIR needs WRITE | stable | 1.0 | stateful: abiprobe:gate; abiprobe:SYS_UNLINKAT; FILE TEST: dirtest | abiprobe |
-| 57 | `SYS_READDIR_PART` | `dir: handle`, `path: ptr_in`, `path_len: len`, `buf: ptr_out`, `len: len`, `cursor: ptr_out` | bytes | dir: DIR needs READ | stable | 1.0 | normal: abiprobe:gate; abiprobe:readdir_part /; FILE TEST: dirtest | abiprobe |
-| 58 | `SYS_GETRANDOM` | `buf: ptr_out`, `len: len`, `flags: flags` | bytes | – | stable | 1.0 | normal: abiprobe:getrandom 16; RNG TEST: rngtest | abiprobe |
-| 59 | `SYS_TIME` | `out: ptr_out` | 0 | – | stable | 1.0 | normal: abiprobe:time; LKG TEST: timetest | – |
-| 60 | `SYS_TIME_SET` | `h: handle`, `t_ms: u64`, `u_ms: u64`, `servers: u64` | TIME_SET_* bits | h: SETTIME needs WRITE | stable | 1.0 | stateful: abiprobe:gate; NTS TEST: timetest | NTS TEST: timetest |
-| 61 | `SYS_TIME_BOUND` | `out: ptr_out`, `len: len` | bytes | – | stable | 1.0 | normal: abiprobe:time_bound; NTS TEST: timetest | abiprobe |
-| 62 | `SYS_SCREEN_INFO` | `h: handle`, `out: ptr_out`, `len: len` | bytes | h: SCREEN | stable | 1.1 | normal: abiprobe:gate; SCREEN TEST: screentest | SCREEN TEST: screentest |
-| 63 | `SYS_SCREEN_PRESENT` | `h: handle`, `buf: handle`, `xy: u64`, `wh: u64` | 0 copied, SCREEN_HIDDEN the console is shown | h: SCREEN needs WRITE; buf: SHM needs MAP_READ | stable | 1.1 | stateful: abiprobe:gate; SCREEN TEST: screentest | SCREEN TEST: screentest |
-| 64 | `SYS_SCREEN_EVENT` | `h: handle`, `out: ptr_out`, `len: len` | bytes | h: SCREEN needs RECV | stable | 1.1 | stateful: abiprobe:gate; SCREEN TEST: screentest | SCREEN TEST: screentest |
+| # | Call | Arguments | Returns | Rights | Heap | Status | Since | Test | Argument order |
+|---|---|---|---|---|---|---|---|---|---|
+| 0 | `SYS_EXIT` | `code: i64` | never | – | none | stable | 1.0 | terminal: abiprobe:wait for the child: exit status 7 | – |
+| 1 | `SYS_WRITE` | `h: handle`, `buf: ptr_in`, `len: len` | bytes written | h: CONSOLE/FILE/PIPE needs WRITE | gated, 256 KiB | stable | 1.0 | normal: abiprobe:gate; abiprobe:pipe write; FILE TEST: pipetest | abiprobe |
+| 2 | `SYS_READ` | `h: handle`, `buf: ptr_out`, `len: len` | bytes read (0 = end) | h: CONSOLE/FILE/PIPE needs READ | gated, 112 KiB | stable | 1.0 | normal: abiprobe:gate; abiprobe:pipe read; FILE TEST: pipetest | abiprobe |
+| 3 | `SYS_OPEN` | `path: ptr_in`, `path_len: len`, `flags: flags` | handle | path (refused in the file sandbox) | gated, 64 KiB | stable | 1.0 | normal: abiprobe:open a missing file; FILE TEST: fdtest | abiprobe |
+| 4 | `SYS_CLOSE` | `h: handle` | 0 | h: ANY | bounded, 16 KiB | stable | 1.0 | normal: abiprobe:gate; abiprobe:close twice; FILE TEST: fdtest | – |
+| 5 | `SYS_GETPID` | – | pid | – | none | stable | 1.0 | normal: abiprobe:getpid | – |
+| 6 | `SYS_SLEEP` | `ms: u64` | 0 | – | none | stable | 1.0 | normal: abiprobe:sleep 1 ms | – |
+| 7 | `SYS_YIELD` | – | 0 | – | none | stable | 1.0 | normal: abiprobe:yield | – |
+| 8 | `SYS_UPTIME` | – | milliseconds since boot | – | none | stable | 1.0 | normal: abiprobe:uptime | – |
+| 9 | `SYS_SPAWN` | `path: ptr_in`, `path_len: len`, `args: ptr_in`, `args_len: len`, `flags: flags`, `fds: u64` | pid | path (refused in the file sandbox); checked in the call: stdio handles: DUP | gated, 16 KiB | stable | 1.0 | stateful: abiprobe:spawn a child; abiprobe:spawn with a bad path; NOBKL TEST: famtest | abiprobe |
+| 10 | `SYS_WAIT` | `pid: u64`, `status: ptr_out`, `flags: flags` | pid – the child is then gone from every task list (ps, dcp) | – | bounded, 16 KiB | stable | 1.0 | blocking: abiprobe:wait without children; abiprobe:wait for the child: exit status 7; SVC TEST: waittest | abiprobe |
+| 11 | `SYS_GETPPID` | – | parent pid | – | none | stable | 1.0 | normal: abiprobe:getppid | – |
+| 12 | `SYS_KILL` | `pid: u64` | 0 | checked in the call: the target: the caller or its descendants | bounded, 16 KiB | stable | 1.0 | stateful: abiprobe:kill a process that does not exist; IPC TEST: chantest | – |
+| 13 | `SYS_CHDIR` | `path: ptr_in`, `path_len: len` | 0 | path (refused in the file sandbox) | gated, 16 KiB | stable | 1.0 | normal: abiprobe:chdir /; FILE TEST: sandtest | abiprobe |
+| 14 | `SYS_GETCWD` | `buf: ptr_out`, `len: len` | length | – | gated, 16 KiB | stable | 1.0 | normal: abiprobe:getcwd | abiprobe |
+| 15 | `SYS_READDIR` | `path: ptr_in`, `path_len: len`, `buf: ptr_out`, `len: len` | bytes | path (refused in the file sandbox) | gated, 32 KiB | stable | 1.0 | normal: abiprobe:readdir /; FILE TEST: dirtest | abiprobe |
+| 16 | `SYS_STAT` | `path: ptr_in`, `path_len: len`, `out: ptr_out` | 0 | path (refused in the file sandbox) | gated, 112 KiB | stable | 1.0 | normal: abiprobe:stat a missing file; FILE TEST: dirtest | abiprobe |
+| 17 | `SYS_MKDIR` | `path: ptr_in`, `path_len: len` | 0 | path (refused in the file sandbox) | gated, 64 KiB | stable | 1.0 | stateful: abiprobe:SYS_MKDIR; FILE TEST: dirtest | abiprobe |
+| 18 | `SYS_UNLINK` | `path: ptr_in`, `path_len: len` | 0 | path (refused in the file sandbox) | split (per argument – the kernel's table) | stable | 1.0 | stateful: abiprobe:SYS_UNLINK; FILE TEST: dirtest | abiprobe |
+| 19 | `SYS_READKEY` | `line: ptr_in`, `line_len: len` | key code | – | gated, 16 KiB | stable | 1.0 | blocking: IPC TEST: handletest | none: the line is only drawn on the console and the key comes from the keyboard - a swap gives no other result to compare |
+| 20 | `SYS_TASKS` | `buf: ptr_out`, `len: len` | bytes | – | gated, 48 KiB | stable | 1.0 | normal: abiprobe:tasks; NOBKL TEST: famtest | abiprobe |
+| 21 | `SYS_RESERVED_21` | – | never succeeds | – | none | reserved | 1.0 | normal: abiprobe:reserved number | – |
+| 22 | `SYS_DUP` | `h: handle` | new handle | h: ANY needs DUP | gated, 16 KiB | stable | 1.0 | normal: abiprobe:gate; abiprobe:dup; FILE TEST: fdtest | – |
+| 23 | `SYS_DUP2` | `old: handle`, `new: u64` | new | old: ANY needs DUP | gated, 16 KiB | stable | 1.0 | normal: abiprobe:gate; abiprobe:dup2 to slot 15; FILE TEST: fdtest | abiprobe |
+| 24 | `SYS_SEEK` | `h: handle`, `offset: i64`, `whence: u64` | new position | h: ANY | bounded, 16 KiB | stable | 1.0 | normal: abiprobe:gate; abiprobe:seek on a pipe; FILE TEST: fdtest | abiprobe |
+| 25 | `SYS_PIPE` | `out: ptr_out` | 0 | – | gated, 32 KiB | stable | 1.0 | normal: abiprobe:pipe; FILE TEST: pipetest | – |
+| 26 | `SYS_BRK` | `addr: u64` | the end (unchanged when it cannot move – also when the kernel heap gate refuses) | – | gated, 160 KiB | stable | 1.0 | normal: abiprobe:brk(0); FILE TEST: memtest | – |
+| 27 | `SYS_MMAP` | `len: len`, `prot: flags` | address | – | gated, 160 KiB | stable | 1.0 | normal: abiprobe:mmap 4 KiB; FILE TEST: memtest | abiprobe |
+| 28 | `SYS_MUNMAP` | `addr: u64`, `len: len` | 0 | – | bounded, 16 KiB | stable | 1.0 | normal: abiprobe:munmap; FILE TEST: memtest | abiprobe |
+| 29 | `SYS_HANDLE_DUP` | `h: handle`, `mask: flags` | new handle | h: ANY needs DUP | gated, 16 KiB | stable | 1.0 | normal: abiprobe:gate; abiprobe:handle_dup(1, no rights); RIGHTS TEST: rightstest | abiprobe |
+| 30 | `SYS_HANDLE_INFO` | `h: handle` | kind << 32 \| rights | h: ANY | none | stable | 1.0 | normal: abiprobe:gate; abiprobe:pipe kind; RIGHTS TEST: rightstest | – |
+| 31 | `SYS_CHANNEL_CREATE` | `out: ptr_out` | 0 | – | gated, 32 KiB | stable | 1.0 | normal: abiprobe:channel_create; IPC TEST: chantest | – |
+| 32 | `SYS_CHAN_SEND` | `h: handle`, `data: ptr_in`, `len: len`, `handles: ptr_in`, `handles_len: len`, `flags: flags` | 0 | h: CHANNEL needs SEND; checked in the call: handles in the message: TRANSFER | gated, 48 KiB | stable | 1.0 | normal: abiprobe:gate; abiprobe:chan_send; IPC TEST: chantest | abiprobe |
+| 33 | `SYS_CHAN_RECV` | `h: handle`, `buf: ptr_out`, `len: len`, `handles: ptr_out`, `hcap_flags: u64`, `info: ptr_out` | bytes | h: CHANNEL needs RECV | gated, 16 KiB | stable | 1.0 | blocking: abiprobe:gate; abiprobe:chan_recv; IPC TEST: chantest | abiprobe |
+| 34 | `SYS_SHM_CREATE` | `size: len` | handle | – | gated, 48 KiB | stable | 1.0 | normal: abiprobe:shm_create; IPC TEST: shmtest | – |
+| 35 | `SYS_SHM_MAP` | `h: handle`, `prot: flags` | address | h: SHM needs MAP_READ, MAP_WRITE if prot has 0x2 | gated, 256 KiB | stable | 1.0 | normal: abiprobe:gate; abiprobe:shm_map; IPC TEST: shmtest | abiprobe |
+| 36 | `SYS_SPAWN_EX` | `path: ptr_in`, `path_len: len`, `args: ptr_in`, `args_len: len`, `map: ptr_in`, `map_len_flags: u64` | pid | path (refused in the file sandbox); checked in the call: handles in the map: DUP | gated, 32 KiB | stable | 1.0 | stateful: abiprobe:SYS_SPAWN_EX; FILE TEST: dirtest | abiprobe |
+| 37 | `SYS_SHM_SIZE` | `h: handle` | bytes | h: SHM | none | stable | 1.0 | normal: abiprobe:gate; abiprobe:shm_size; IPC TEST: shmtest | – |
+| 38 | `SYS_WAIT_MANY` | `list: ptr_in`, `n: len`, `timeout_ms: u64` | ready mask: bit i = entry i is ready; 0 = the time limit passed | checked in the call: list: RECV / SEND (channel), READ / WRITE (pipe), RECV (interrupt), RECV (SCREEN: GUI input) | gated, 16 KiB | stable | 1.0 | blocking: abiprobe:wait_many with a bad list; SVC TEST: irqtest | abiprobe |
+| 39 | `SYS_DEV_CLAIM` | `root: handle`, `bdf: u64` | device handle | root: HW_ROOT | gated, 16 KiB | stable | 1.0 | hardware: abiprobe:gate; SVC TEST: devtest | SVC TEST: devtest |
+| 40 | `SYS_DEV_INFO` | `h: handle`, `out: ptr_out` | 0 | h: DEVICE | gated, 16 KiB | stable | 1.0 | hardware: abiprobe:gate; SVC TEST: devtest | SVC TEST: devtest |
+| 41 | `SYS_DEV_MAP` | `h: handle`, `bar: u64`, `prot: flags` | address | h: DEVICE needs MAP_READ, MAP_WRITE if prot has 0x2 | gated, 256 KiB | stable | 1.0 | hardware: abiprobe:gate; SVC TEST: devtest | SVC TEST: devtest |
+| 42 | `SYS_IRQ_BIND` | `dev: handle` | interrupt handle | dev: DEVICE needs MAP_WRITE | gated, 16 KiB | stable | 1.0 | hardware: abiprobe:gate; SVC TEST: irqtest | – |
+| 43 | `SYS_IRQ_READ` | `irq: handle` | count | irq: IRQ needs RECV | bounded, 16 KiB | stable | 1.0 | hardware: abiprobe:gate; SVC TEST: irqtest | – |
+| 44 | `SYS_DMA_ALLOC` | `dev: handle`, `size: len`, `bits: u64` | shared memory handle | dev: DEVICE needs MAP_WRITE | gated, 64 KiB | stable | 1.0 | hardware: abiprobe:gate; SVC TEST: dmatest | SVC TEST: dmatest |
+| 45 | `SYS_DMA_PHYS` | `buf: handle` | physical address | buf: SHM | none | stable | 1.0 | hardware: abiprobe:gate; SVC TEST: dmatest | – |
+| 46 | `SYS_SYSINFO` | `topic: ptr_in`, `topic_len: len`, `buf: ptr_out`, `len: len` | bytes | – | gated, 32 KiB | stable | 1.0 | normal: abiprobe:sysinfo rights; abiprobe:sysinfo of an unknown topic; RIGHTS TEST: rightstest | abiprobe |
+| 47 | `SYS_SYSCTL` | `h: handle`, `op: u64`, `arg: u64`, `out: handle`, `name: ptr_in`, `name_len: len` | 0 | h: SYSCTL; checked in the call: output handle: WRITE (checked before the action); snapshot name copied and checked | split (per argument – the kernel's table) | stable | 1.0 | stateful: abiprobe:gate; INIT TEST: dsfstest | INIT TEST: dsfstest |
+| 48 | `SYS_DEV_FIND` | `root: handle`, `class: u64`, `nr: u64` | bdf | root: HW_ROOT | gated, 16 KiB | stable | 1.0 | hardware: abiprobe:gate; USB TEST: usbtest | USB TEST: usbtest |
+| 49 | `SYS_INPUT_INJECT` | `h: handle`, `events: ptr_in`, `n: len` | 0 | h: INPUT needs WRITE | gated, 16 KiB | stable | 1.0 | hardware: abiprobe:gate; USB TEST: inputtest | USB TEST: inputtest |
+| 50 | `SYS_BLK_ATTACH` | `blk: handle`, `chan: handle`, `buf: handle`, `info: ptr_in` | disk number | blk: BLK needs WRITE; chan: CHANNEL needs SEND+RECV+TRANSFER; buf: SHM needs MAP_READ | gated, 16 KiB | stable | 1.0 | hardware: abiprobe:gate; USB TEST: blktest | USB TEST: blktest |
+| 51 | `SYS_DIR_OPEN` | `path: ptr_in`, `path_len: len`, `flags: flags` | directory handle | path (refused in the file sandbox) | gated, 32 KiB | stable | 1.0 | normal: abiprobe:dir_open /; FILE TEST: dirtest | abiprobe |
+| 52 | `SYS_OPENAT` | `dir: handle`, `path: ptr_in`, `path_len: len`, `flags: flags` | handle | dir: DIR, READ if flags has 0x1, WRITE if flags has 0x2 | gated, 16 KiB | stable | 1.0 | normal: abiprobe:gate; abiprobe:SYS_OPENAT; FILE TEST: dirtest | abiprobe |
+| 53 | `SYS_READDIRAT` | `dir: handle`, `path: ptr_in`, `path_len: len`, `buf: ptr_out`, `len: len` | bytes | dir: DIR needs READ | gated, 32 KiB | stable | 1.0 | normal: abiprobe:gate; abiprobe:readdirat /; FILE TEST: dirtest | abiprobe |
+| 54 | `SYS_STATAT` | `dir: handle`, `path: ptr_in`, `path_len: len`, `out: ptr_out` | 0 | dir: DIR needs READ | gated, 16 KiB | stable | 1.0 | normal: abiprobe:gate; abiprobe:statat bin; FILE TEST: dirtest | abiprobe |
+| 55 | `SYS_MKDIRAT` | `dir: handle`, `path: ptr_in`, `path_len: len` | 0 | dir: DIR needs WRITE | gated, 16 KiB | stable | 1.0 | stateful: abiprobe:gate; abiprobe:mkdirat without WRITE; FILE TEST: dirtest | abiprobe |
+| 56 | `SYS_UNLINKAT` | `dir: handle`, `path: ptr_in`, `path_len: len` | 0 | dir: DIR needs WRITE | split (per argument – the kernel's table) | stable | 1.0 | stateful: abiprobe:gate; abiprobe:SYS_UNLINKAT; FILE TEST: dirtest | abiprobe |
+| 57 | `SYS_READDIR_PART` | `dir: handle`, `path: ptr_in`, `path_len: len`, `buf: ptr_out`, `len: len`, `cursor: ptr_out` | bytes | dir: DIR needs READ | gated, 80 KiB | stable | 1.0 | normal: abiprobe:gate; abiprobe:readdir_part /; FILE TEST: dirtest | abiprobe |
+| 58 | `SYS_GETRANDOM` | `buf: ptr_out`, `len: len`, `flags: flags` | bytes | – | none | stable | 1.0 | normal: abiprobe:getrandom 16; RNG TEST: rngtest | abiprobe |
+| 59 | `SYS_TIME` | `out: ptr_out` | 0 | – | none | stable | 1.0 | normal: abiprobe:time; LKG TEST: timetest | – |
+| 60 | `SYS_TIME_SET` | `h: handle`, `t_ms: u64`, `u_ms: u64`, `servers: u64` | TIME_SET_* bits | h: SETTIME needs WRITE | gated, 48 KiB | stable | 1.0 | stateful: abiprobe:gate; NTS TEST: timetest | NTS TEST: timetest |
+| 61 | `SYS_TIME_BOUND` | `out: ptr_out`, `len: len` | bytes | – | none | stable | 1.0 | normal: abiprobe:time_bound; NTS TEST: timetest | abiprobe |
+| 62 | `SYS_SCREEN_INFO` | `h: handle`, `out: ptr_out`, `len: len` | bytes | h: SCREEN | none | stable | 1.1 | normal: abiprobe:gate; SCREEN TEST: screentest | SCREEN TEST: screentest |
+| 63 | `SYS_SCREEN_PRESENT` | `h: handle`, `buf: handle`, `xy: u64`, `wh: u64` | 0 copied, SCREEN_HIDDEN the console is shown | h: SCREEN needs WRITE; buf: SHM needs MAP_READ | bounded, 16 KiB | stable | 1.1 | stateful: abiprobe:gate; SCREEN TEST: screentest | SCREEN TEST: screentest |
+| 64 | `SYS_SCREEN_EVENT` | `h: handle`, `out: ptr_out`, `len: len` | bytes | h: SCREEN needs RECV | bounded, 16 KiB | stable | 1.1 | stateful: abiprobe:gate; SCREEN TEST: screentest | SCREEN TEST: screentest |
 
 ## Calls in detail
 
@@ -79,6 +79,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: never
 - errors: –
 - rights: –
+- kernel heap: none
 
 ### 1 `SYS_WRITE`
 
@@ -88,6 +89,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: bytes written
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_CLOSED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_HANDLE`, `ERROR_IO`, `ERROR_NO_SPACE`, `ERROR_OUT_OF_MEMORY`
 - rights: h: CONSOLE/FILE/PIPE needs WRITE
+- kernel heap: gated, 256 KiB
 
 ### 2 `SYS_READ`
 
@@ -97,6 +99,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: bytes read (0 = end)
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_INTERRUPTED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_HANDLE`, `ERROR_IO`, `ERROR_OUT_OF_MEMORY`
 - rights: h: CONSOLE/FILE/PIPE needs READ
+- kernel heap: gated, 112 KiB
 
 ### 3 `SYS_OPEN`
 
@@ -106,6 +109,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: handle
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_ALREADY_EXISTS`, `ERROR_BUSY`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_IO`, `ERROR_IS_DIRECTORY`, `ERROR_NOT_DIRECTORY`, `ERROR_NOT_EMPTY`, `ERROR_NOT_FOUND`, `ERROR_NOT_PERMITTED`, `ERROR_NO_SPACE`, `ERROR_OUT_OF_MEMORY`, `ERROR_READ_ONLY`, `ERROR_TOO_MANY_HANDLES`
 - rights: path (refused in the file sandbox)
+- kernel heap: gated, 64 KiB
 
 ### 4 `SYS_CLOSE`
 
@@ -113,6 +117,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: 0
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_HANDLE`
 - rights: h: ANY
+- kernel heap: bounded, 16 KiB
 
 ### 5 `SYS_GETPID`
 
@@ -120,6 +125,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: pid
 - errors: –
 - rights: –
+- kernel heap: none
 
 ### 6 `SYS_SLEEP`
 
@@ -127,6 +133,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: 0
 - errors: –
 - rights: –
+- kernel heap: none
 
 ### 7 `SYS_YIELD`
 
@@ -134,6 +141,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: 0
 - errors: –
 - rights: –
+- kernel heap: none
 
 ### 8 `SYS_UPTIME`
 
@@ -141,6 +149,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: milliseconds since boot
 - errors: –
 - rights: –
+- kernel heap: none
 
 ### 9 `SYS_SPAWN`
 
@@ -153,6 +162,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: pid
 - errors: `ERROR_ABI`, `ERROR_ACCESS_DENIED`, `ERROR_ALREADY_EXISTS`, `ERROR_BUSY`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_IO`, `ERROR_IS_DIRECTORY`, `ERROR_NOT_DIRECTORY`, `ERROR_NOT_EMPTY`, `ERROR_NOT_EXECUTABLE`, `ERROR_NOT_FOUND`, `ERROR_NOT_PERMITTED`, `ERROR_NO_SPACE`, `ERROR_OUT_OF_MEMORY`, `ERROR_READ_ONLY`, `ERROR_TOO_MANY_ARGUMENTS`
 - rights: path (refused in the file sandbox); checked in the call: stdio handles: DUP
+- kernel heap: gated, 16 KiB
 
 ### 10 `SYS_WAIT`
 
@@ -162,6 +172,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: pid – the child is then gone from every task list (ps, dcp)
 - errors: `ERROR_INTERRUPTED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_NO_CHILD`
 - rights: –
+- kernel heap: bounded, 16 KiB
 
 ### 11 `SYS_GETPPID`
 
@@ -169,6 +180,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: parent pid
 - errors: –
 - rights: –
+- kernel heap: none
 
 ### 12 `SYS_KILL`
 
@@ -176,6 +188,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: 0
 - errors: `ERROR_NOT_PERMITTED`, `ERROR_NO_PROCESS`
 - rights: checked in the call: the target: the caller or its descendants
+- kernel heap: bounded, 16 KiB
 
 ### 13 `SYS_CHDIR`
 
@@ -184,14 +197,16 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: 0
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_ALREADY_EXISTS`, `ERROR_BUSY`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_IO`, `ERROR_IS_DIRECTORY`, `ERROR_NOT_DIRECTORY`, `ERROR_NOT_EMPTY`, `ERROR_NOT_FOUND`, `ERROR_NOT_PERMITTED`, `ERROR_NO_SPACE`, `ERROR_OUT_OF_MEMORY`, `ERROR_READ_ONLY`
 - rights: path (refused in the file sandbox)
+- kernel heap: gated, 16 KiB
 
 ### 14 `SYS_GETCWD`
 
 - `buf` (rdi, ptr_out): where to
 - `len` (rsi, len): room
 - returns: length
-- errors: `ERROR_BUFFER_TOO_SMALL`, `ERROR_INVALID_ADDRESS`
+- errors: `ERROR_BUFFER_TOO_SMALL`, `ERROR_INVALID_ADDRESS`, `ERROR_OUT_OF_MEMORY`
 - rights: –
+- kernel heap: gated, 16 KiB
 
 ### 15 `SYS_READDIR`
 
@@ -202,6 +217,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: bytes
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_ALREADY_EXISTS`, `ERROR_BUFFER_TOO_SMALL`, `ERROR_BUSY`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_IO`, `ERROR_IS_DIRECTORY`, `ERROR_NOT_DIRECTORY`, `ERROR_NOT_EMPTY`, `ERROR_NOT_FOUND`, `ERROR_NOT_PERMITTED`, `ERROR_NO_SPACE`, `ERROR_OUT_OF_MEMORY`, `ERROR_READ_ONLY`
 - rights: path (refused in the file sandbox)
+- kernel heap: gated, 32 KiB
 
 ### 16 `SYS_STAT`
 
@@ -211,6 +227,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: 0
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_ALREADY_EXISTS`, `ERROR_BUSY`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_IO`, `ERROR_IS_DIRECTORY`, `ERROR_NOT_DIRECTORY`, `ERROR_NOT_EMPTY`, `ERROR_NOT_FOUND`, `ERROR_NOT_PERMITTED`, `ERROR_NO_SPACE`, `ERROR_OUT_OF_MEMORY`, `ERROR_READ_ONLY`
 - rights: path (refused in the file sandbox)
+- kernel heap: gated, 112 KiB
 
 ### 17 `SYS_MKDIR`
 
@@ -219,22 +236,25 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: 0
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_ALREADY_EXISTS`, `ERROR_BUSY`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_IO`, `ERROR_IS_DIRECTORY`, `ERROR_NOT_DIRECTORY`, `ERROR_NOT_EMPTY`, `ERROR_NOT_FOUND`, `ERROR_NOT_PERMITTED`, `ERROR_NO_SPACE`, `ERROR_OUT_OF_MEMORY`, `ERROR_READ_ONLY`
 - rights: path (refused in the file sandbox)
+- kernel heap: gated, 64 KiB
 
 ### 18 `SYS_UNLINK`
 
 - `path` (rdi, ptr_in): path
 - `path_len` (rsi, len): its length
 - returns: 0
-- errors: `ERROR_ACCESS_DENIED`, `ERROR_ALREADY_EXISTS`, `ERROR_BUSY`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_IO`, `ERROR_IS_DIRECTORY`, `ERROR_NOT_DIRECTORY`, `ERROR_NOT_EMPTY`, `ERROR_NOT_FOUND`, `ERROR_NOT_PERMITTED`, `ERROR_NO_SPACE`, `ERROR_READ_ONLY`
+- errors: `ERROR_ACCESS_DENIED`, `ERROR_ALREADY_EXISTS`, `ERROR_BUSY`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_IO`, `ERROR_IS_DIRECTORY`, `ERROR_NOT_DIRECTORY`, `ERROR_NOT_EMPTY`, `ERROR_NOT_FOUND`, `ERROR_NOT_PERMITTED`, `ERROR_NO_SPACE`, `ERROR_OUT_OF_MEMORY`, `ERROR_READ_ONLY`
 - rights: path (refused in the file sandbox)
+- kernel heap: split (per argument – the kernel's table)
 
 ### 19 `SYS_READKEY`
 
 - `line` (rdi, ptr_in): the line being edited (shown by the console)
 - `line_len` (rsi, len): its length
 - returns: key code
-- errors: `ERROR_INTERRUPTED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_HANDLE`
+- errors: `ERROR_INTERRUPTED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_HANDLE`, `ERROR_OUT_OF_MEMORY`
 - rights: –
+- kernel heap: gated, 16 KiB
 
 ### 20 `SYS_TASKS`
 
@@ -243,6 +263,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: bytes
 - errors: `ERROR_BUFFER_TOO_SMALL`, `ERROR_INVALID_ADDRESS`, `ERROR_OUT_OF_MEMORY`
 - rights: –
+- kernel heap: gated, 48 KiB
 
 ### 21 `SYS_RESERVED_21`
 
@@ -250,6 +271,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: never succeeds
 - errors: `ERROR_NOT_IMPLEMENTED`
 - rights: –
+- kernel heap: none
 
 ### 22 `SYS_DUP`
 
@@ -257,6 +279,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: new handle
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_HANDLE`, `ERROR_OUT_OF_MEMORY`, `ERROR_TOO_MANY_HANDLES`
 - rights: h: ANY needs DUP
+- kernel heap: gated, 16 KiB
 
 ### 23 `SYS_DUP2`
 
@@ -265,6 +288,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: new
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_OUT_OF_MEMORY`, `ERROR_TOO_MANY_HANDLES`
 - rights: old: ANY needs DUP
+- kernel heap: gated, 16 KiB
 
 ### 24 `SYS_SEEK`
 
@@ -274,6 +298,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: new position
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_NOT_SEEKABLE`
 - rights: h: ANY
+- kernel heap: bounded, 16 KiB
 
 ### 25 `SYS_PIPE`
 
@@ -281,13 +306,15 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: 0
 - errors: `ERROR_INVALID_ADDRESS`, `ERROR_OUT_OF_MEMORY`
 - rights: –
+- kernel heap: gated, 32 KiB
 
 ### 26 `SYS_BRK`
 
 - `addr` (rdi, u64): new end of the heap (0 = ask)
-- returns: the end
+- returns: the end (unchanged when it cannot move – also when the kernel heap gate refuses)
 - errors: –
 - rights: –
+- kernel heap: gated, 160 KiB
 
 ### 27 `SYS_MMAP`
 
@@ -296,6 +323,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: address
 - errors: `ERROR_INVALID_ARGUMENT`, `ERROR_OUT_OF_MEMORY`
 - rights: –
+- kernel heap: gated, 160 KiB
 
 ### 28 `SYS_MUNMAP`
 
@@ -304,6 +332,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: 0
 - errors: `ERROR_INVALID_ARGUMENT`
 - rights: –
+- kernel heap: bounded, 16 KiB
 
 ### 29 `SYS_HANDLE_DUP`
 
@@ -312,6 +341,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: new handle
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_HANDLE`, `ERROR_OUT_OF_MEMORY`, `ERROR_TOO_MANY_HANDLES`
 - rights: h: ANY needs DUP
+- kernel heap: gated, 16 KiB
 
 ### 30 `SYS_HANDLE_INFO`
 
@@ -319,6 +349,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: kind << 32 | rights
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_HANDLE`
 - rights: h: ANY
+- kernel heap: none
 
 ### 31 `SYS_CHANNEL_CREATE`
 
@@ -326,6 +357,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: 0
 - errors: `ERROR_INVALID_ADDRESS`, `ERROR_OUT_OF_MEMORY`
 - rights: –
+- kernel heap: gated, 32 KiB
 
 ### 32 `SYS_CHAN_SEND`
 
@@ -338,6 +370,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: 0
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_CLOSED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_MESSAGE_TOO_LARGE`, `ERROR_OUT_OF_MEMORY`, `ERROR_WOULD_BLOCK`
 - rights: h: CHANNEL needs SEND; checked in the call: handles in the message: TRANSFER
+- kernel heap: gated, 48 KiB
 
 ### 33 `SYS_CHAN_RECV`
 
@@ -350,6 +383,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: bytes
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_BUFFER_TOO_SMALL`, `ERROR_CLOSED`, `ERROR_INTERRUPTED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_MESSAGE_TOO_LARGE`, `ERROR_OUT_OF_MEMORY`, `ERROR_TOO_MANY_HANDLES`, `ERROR_WOULD_BLOCK`
 - rights: h: CHANNEL needs RECV
+- kernel heap: gated, 16 KiB
 
 ### 34 `SYS_SHM_CREATE`
 
@@ -357,6 +391,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: handle
 - errors: `ERROR_INVALID_ARGUMENT`, `ERROR_OUT_OF_MEMORY`
 - rights: –
+- kernel heap: gated, 48 KiB
 
 ### 35 `SYS_SHM_MAP`
 
@@ -365,6 +400,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: address
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_OUT_OF_MEMORY`
 - rights: h: SHM needs MAP_READ, MAP_WRITE if prot has 0x2
+- kernel heap: gated, 256 KiB
 
 ### 36 `SYS_SPAWN_EX`
 
@@ -377,6 +413,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: pid
 - errors: `ERROR_ABI`, `ERROR_ACCESS_DENIED`, `ERROR_ALREADY_EXISTS`, `ERROR_BUSY`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_IO`, `ERROR_IS_DIRECTORY`, `ERROR_NOT_DIRECTORY`, `ERROR_NOT_EMPTY`, `ERROR_NOT_EXECUTABLE`, `ERROR_NOT_FOUND`, `ERROR_NOT_PERMITTED`, `ERROR_NO_SPACE`, `ERROR_OUT_OF_MEMORY`, `ERROR_READ_ONLY`, `ERROR_TOO_MANY_ARGUMENTS`, `ERROR_TOO_MANY_HANDLES`
 - rights: path (refused in the file sandbox); checked in the call: handles in the map: DUP
+- kernel heap: gated, 32 KiB
 
 ### 37 `SYS_SHM_SIZE`
 
@@ -384,6 +421,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: bytes
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_HANDLE`
 - rights: h: SHM
+- kernel heap: none
 
 ### 38 `SYS_WAIT_MANY`
 
@@ -393,6 +431,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: ready mask: bit i = entry i is ready; 0 = the time limit passed
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_INTERRUPTED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_OUT_OF_MEMORY`, `ERROR_TIMED_OUT`
 - rights: checked in the call: list: RECV / SEND (channel), READ / WRITE (pipe), RECV (interrupt), RECV (SCREEN: GUI input)
+- kernel heap: gated, 16 KiB
 
 ### 39 `SYS_DEV_CLAIM`
 
@@ -401,14 +440,16 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: device handle
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_BUSY`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_NO_DEVICE`, `ERROR_OUT_OF_MEMORY`
 - rights: root: HW_ROOT
+- kernel heap: gated, 16 KiB
 
 ### 40 `SYS_DEV_INFO`
 
 - `h` (rdi, handle): device
 - `out` (rsi, ptr_out): device record
 - returns: 0
-- errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_HANDLE`
+- errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_HANDLE`, `ERROR_OUT_OF_MEMORY`
 - rights: h: DEVICE
+- kernel heap: gated, 16 KiB
 
 ### 41 `SYS_DEV_MAP`
 
@@ -418,6 +459,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: address
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_OUT_OF_MEMORY`
 - rights: h: DEVICE needs MAP_READ, MAP_WRITE if prot has 0x2
+- kernel heap: gated, 256 KiB
 
 ### 42 `SYS_IRQ_BIND`
 
@@ -425,6 +467,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: interrupt handle
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_HANDLE`, `ERROR_OUT_OF_MEMORY`
 - rights: dev: DEVICE needs MAP_WRITE
+- kernel heap: gated, 16 KiB
 
 ### 43 `SYS_IRQ_READ`
 
@@ -432,6 +475,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: count
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_HANDLE`
 - rights: irq: IRQ needs RECV
+- kernel heap: bounded, 16 KiB
 
 ### 44 `SYS_DMA_ALLOC`
 
@@ -441,6 +485,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: shared memory handle
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_HANDLE`, `ERROR_OUT_OF_MEMORY`
 - rights: dev: DEVICE needs MAP_WRITE
+- kernel heap: gated, 64 KiB
 
 ### 45 `SYS_DMA_PHYS`
 
@@ -448,6 +493,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: physical address
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`
 - rights: buf: SHM
+- kernel heap: none
 
 ### 46 `SYS_SYSINFO`
 
@@ -458,6 +504,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: bytes
 - errors: `ERROR_BUFFER_TOO_SMALL`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_NOT_FOUND`, `ERROR_OUT_OF_MEMORY`
 - rights: –
+- kernel heap: gated, 32 KiB
 
 ### 47 `SYS_SYSCTL`
 
@@ -468,8 +515,9 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - `name` (r8, ptr_in): snapshot name
 - `name_len` (r9, len): its length
 - returns: 0
-- errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`
+- errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_OUT_OF_MEMORY`
 - rights: h: SYSCTL; checked in the call: output handle: WRITE (checked before the action); snapshot name copied and checked
+- kernel heap: split (per argument – the kernel's table)
 
 ### 48 `SYS_DEV_FIND`
 
@@ -477,8 +525,9 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - `class` (rsi, u64): PCI class
 - `nr` (rdx, u64): index
 - returns: bdf
-- errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_NOT_FOUND`
+- errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_NOT_FOUND`, `ERROR_OUT_OF_MEMORY`
 - rights: root: HW_ROOT
+- kernel heap: gated, 16 KiB
 
 ### 49 `SYS_INPUT_INJECT`
 
@@ -486,8 +535,9 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - `events` (rsi, ptr_in): events
 - `n` (rdx, len): how many
 - returns: 0
-- errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`
+- errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_OUT_OF_MEMORY`
 - rights: h: INPUT needs WRITE
+- kernel heap: gated, 16 KiB
 
 ### 50 `SYS_BLK_ATTACH`
 
@@ -496,8 +546,9 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - `buf` (rdx, handle): shared buffer
 - `info` (r10, ptr_in): disk record
 - returns: disk number
-- errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`
+- errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_OUT_OF_MEMORY`
 - rights: blk: BLK needs WRITE; chan: CHANNEL needs SEND+RECV+TRANSFER; buf: SHM needs MAP_READ
+- kernel heap: gated, 16 KiB
 
 ### 51 `SYS_DIR_OPEN`
 
@@ -507,6 +558,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: directory handle
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_ALREADY_EXISTS`, `ERROR_BUSY`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_IO`, `ERROR_IS_DIRECTORY`, `ERROR_NOT_DIRECTORY`, `ERROR_NOT_EMPTY`, `ERROR_NOT_FOUND`, `ERROR_NOT_PERMITTED`, `ERROR_NO_SPACE`, `ERROR_OUT_OF_MEMORY`, `ERROR_READ_ONLY`, `ERROR_TOO_MANY_HANDLES`
 - rights: path (refused in the file sandbox)
+- kernel heap: gated, 32 KiB
 
 ### 52 `SYS_OPENAT`
 
@@ -517,6 +569,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: handle
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_IS_DIRECTORY`, `ERROR_NOT_PERMITTED`, `ERROR_OUT_OF_MEMORY`, `ERROR_READ_ONLY`, `ERROR_TOO_MANY_HANDLES`
 - rights: dir: DIR, READ if flags has 0x1, WRITE if flags has 0x2
+- kernel heap: gated, 16 KiB
 
 ### 53 `SYS_READDIRAT`
 
@@ -528,6 +581,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: bytes
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_BUFFER_TOO_SMALL`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_OUT_OF_MEMORY`
 - rights: dir: DIR needs READ
+- kernel heap: gated, 32 KiB
 
 ### 54 `SYS_STATAT`
 
@@ -538,6 +592,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: 0
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_OUT_OF_MEMORY`
 - rights: dir: DIR needs READ
+- kernel heap: gated, 16 KiB
 
 ### 55 `SYS_MKDIRAT`
 
@@ -547,6 +602,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: 0
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_OUT_OF_MEMORY`
 - rights: dir: DIR needs WRITE
+- kernel heap: gated, 16 KiB
 
 ### 56 `SYS_UNLINKAT`
 
@@ -554,8 +610,9 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - `path` (rsi, ptr_in): path below it
 - `path_len` (rdx, len): its length
 - returns: 0
-- errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`
+- errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_OUT_OF_MEMORY`
 - rights: dir: DIR needs WRITE
+- kernel heap: split (per argument – the kernel's table)
 
 ### 57 `SYS_READDIR_PART`
 
@@ -568,6 +625,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: bytes
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_BUFFER_TOO_SMALL`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_OUT_OF_MEMORY`
 - rights: dir: DIR needs READ
+- kernel heap: gated, 80 KiB
 
 ### 58 `SYS_GETRANDOM`
 
@@ -577,6 +635,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: bytes
 - errors: `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`
 - rights: –
+- kernel heap: none
 
 ### 59 `SYS_TIME`
 
@@ -584,6 +643,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: 0
 - errors: `ERROR_INVALID_ADDRESS`
 - rights: –
+- kernel heap: none
 
 ### 60 `SYS_TIME_SET`
 
@@ -592,8 +652,9 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - `u_ms` (rdx, u64): uncertainty
 - `servers` (r10, u64): operators that agreed
 - returns: TIME_SET_* bits
-- errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_NOT_PERMITTED`
+- errors: `ERROR_ACCESS_DENIED`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_NOT_PERMITTED`, `ERROR_OUT_OF_MEMORY`
 - rights: h: SETTIME needs WRITE
+- kernel heap: gated, 48 KiB
 
 ### 61 `SYS_TIME_BOUND`
 
@@ -602,6 +663,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: bytes
 - errors: `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`
 - rights: –
+- kernel heap: none
 
 ### 62 `SYS_SCREEN_INFO`
 
@@ -611,6 +673,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: bytes
 - errors: `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_NO_DEVICE`
 - rights: h: SCREEN
+- kernel heap: none
 
 ### 63 `SYS_SCREEN_PRESENT`
 
@@ -621,6 +684,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: 0 copied, SCREEN_HIDDEN the console is shown
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_BUSY`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_NOT_PERMITTED`, `ERROR_NO_DEVICE`
 - rights: h: SCREEN needs WRITE; buf: SHM needs MAP_READ
+- kernel heap: bounded, 16 KiB
 
 ### 64 `SYS_SCREEN_EVENT`
 
@@ -630,6 +694,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: bytes
 - errors: `ERROR_BUSY`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_NOT_PERMITTED`, `ERROR_WOULD_BLOCK`
 - rights: h: SCREEN needs RECV
+- kernel heap: bounded, 16 KiB
 
 ## Constants
 

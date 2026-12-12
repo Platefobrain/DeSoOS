@@ -49,6 +49,8 @@ pub mod channel;
 pub mod waitset;
 pub mod device;
 pub mod pipe;
+// Kernel heap quotas of syscalls: reservations, unbounded waits, cleanup at exit.
+pub mod heapgate;
 pub mod kbuf;
 pub mod shm;
 // INPUT handle (input events from usbd).
@@ -891,6 +893,9 @@ pub(crate) fn exit_current() -> ! {
     let info = exit_info(id);
     let kind = info.map(|i| i.kind).unwrap_or(ExitKind::Killed);
     if let Some(p) = sched::current_process() {
+        // The heap ticket of the call it was in goes back first (exit, kill, an exception –
+        // every way out; the Drop when the process is freed is only the backstop).
+        heapgate::cleanup(p);
         // Descriptors are closed immediately (not at reap) – a reader of a
         // pipe gets end-of-data when the last writer exits.
         p.fds.clear();

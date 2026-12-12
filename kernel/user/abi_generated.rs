@@ -329,6 +329,20 @@ pub const GATE: [(u64, usize, u16, u32, [(usize, u64, u32); 2]); 36] = [
     (64, 0, 0x4000, 0x8, [(0, 0x0, 0x0), (0, 0x0, 0x0)]),
 ];
 
+/// The kernel heap class of every syscall number (abi.toml `heap`): HEAP_NONE, HEAP_GATED (reserves
+/// HEAP_MAX_KIB before it works), HEAP_BOUNDED (must always work, holds at most HEAP_MAX_KIB),
+/// HEAP_SPLIT (the kernel picks per argument).
+pub const HEAP_NONE: u8 = 0;
+pub const HEAP_GATED: u8 = 1;
+pub const HEAP_BOUNDED: u8 = 2;
+pub const HEAP_SPLIT: u8 = 3;
+pub const HEAP_CLASS: [u8; 65] = [0, 1, 1, 1, 2, 0, 0, 0, 0, 1, 2, 0, 2, 1, 1, 1, 1, 1, 3, 1, 1, 0, 1, 1, 2, 1, 1, 1, 2, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 2, 1, 0, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 3, 1, 0, 0, 1, 0, 0, 2, 2];
+/// KiB (0 for none / split).
+pub const HEAP_MAX_KIB: [u32; 65] = [0, 256, 112, 64, 16, 0, 0, 0, 0, 16, 16, 0, 16, 16, 16, 32, 112, 64, 0, 16, 48, 0, 16, 16, 16, 32, 160, 160, 16, 16, 0, 32, 48, 16, 48, 256, 32, 0, 16, 16, 16, 256, 16, 16, 64, 0, 32, 0, 16, 16, 16, 32, 16, 32, 16, 16, 0, 80, 0, 0, 48, 0, 0, 16, 16];
+/// The bounded sum the description was checked against (tools/abigen.py): CPUs, processes, KiB per call off the
+/// CPU, the largest bounded split branch, the limit – the kernel checks the same at start (selftest).
+pub const HEAP_SUM: (usize, usize, u32, u32, u32) = (16, 1024, 1, 16, 4096);
+
 /// Calls whose argument order /bin/abiprobe checks (a line "abiprobe: order ok <name>" each).
 pub const ORDER_ABIPROBE: [&str; 32] = [
     "SYS_WRITE",

@@ -31,10 +31,29 @@ ARG_TYPES = ("handle", "ptr_in", "ptr_out", "len", "u64", "i64", "flags")
 STATUSES = ("stable", "deprecated", "unstable", "reserved")
 TEST_CLASSES = ("normal", "stateful", "blocking", "hardware", "terminal")
 CONST_TYPES = {"u64": (0, 2**64 - 1), "i64": (-2**63, 2**63 - 1), "usize": (0, 2**64 - 1), "u16": (0, 2**16 - 1)}
-SYSCALL_KEYS = ("number", "name", "since", "status", "args", "returns", "errors", "path", "handles", "in_call", "test_class", "test")
+SYSCALL_KEYS = ("number", "name", "since", "status", "args", "returns", "errors", "path", "handles", "in_call", "test_class", "test", "heap")
 # `order` – where the order of the arguments is tested (a call whose arguments, swapped, would give a
 # different result): "abiprobe", "<SUITE> TEST: <program>" or "none: <why>"; only for 2 or more arguments.
-SYSCALL_OPTIONAL = ("order",)
+SYSCALL_OPTIONAL = ("order", "heap_max")
+# `heap` – how the call uses the kernel heap (docs/abi/README.md, plan v0.91): "gated" (may get ERROR_OUT_OF_MEMORY;
+# reserves heap_max KiB before it works), "bounded" (must always work; holds at most heap_max KiB, nothing while its
+# task is off the CPU), "none" (allocates nothing), "split" (the kernel picks per argument – only the calls in
+# HEAP_SPLIT).  Not part of the locks (a call may move between classes within a major version).
+HEAP_CLASSES = ("gated", "bounded", "none", "split")
+HEAP_SPLIT = ("SYS_SYSCTL", "SYS_UNLINK", "SYS_UNLINKAT")
+# Gated calls that report a refusal through their normal result, not ERROR_OUT_OF_MEMORY:
+# brk returns the end of the heap, unchanged when the gate refuses (programs' allocators
+# read it as an address – a negative code would be a huge one).  They list no
+# ERROR_OUT_OF_MEMORY; the kernel's table (user/heapgate.rs, `refuse_unchanged`) matches.
+HEAP_REFUSE_UNCHANGED = ("SYS_BRK",)
+# The sum of what `bounded` calls may hold at once must stay within half of the kernel reserve (8 MiB): on the CPU
+# MAX_CPUS x the largest heap_max, off the CPU (blocked or preempted) MAX_PROCS x HEAP_SWITCH_KIB.  The `split`
+# branches that are bounded are at most HEAP_SPLIT_BOUNDED_KIB (the kernel's table, kernel/user/syscalls.rs).
+HEAP_MAX_CPUS = 16
+HEAP_MAX_PROCS = 1024
+HEAP_SWITCH_KIB = 1
+HEAP_SPLIT_BOUNDED_KIB = 16
+HEAP_BOUNDED_SUM_KIB = 4096
 # A test reference: "abiprobe:gate" (the call has a rights row), "abiprobe:<probe label>", "<SUITE> TEST"
 # or "<SUITE> TEST: <program>" (a kernel suite that runs the program, which uses the call).
 TEST_REF = re.compile(r"abiprobe:\S.*|[A-Z][A-Z0-9]*(?: [A-Z0-9]+)* TEST(?:: [a-z0-9_]+)?")
@@ -320,6 +339,24 @@ def validate(d):
             need(a["meaning"].strip() != "", "%s argument %d: no meaning" % (w, i))
             an.add(a["name"])
         need(isinstance(s["errors"], list) and all(e in errors for e in s["errors"]), "%s: errors must name ERROR_* constants (%s)" % (w, [e for e in s["errors"] if e not in errors]))
+        hc = s["heap"]
+        need(hc in HEAP_CLASSES, "%s: heap %r is not gated / bounded / none / split" % (w, hc))
+        hm = s.get("heap_max")
+        if hc in ("gated", "bounded"):
+            need(isinstance(hm, int) and hm > 0 and hm % 16 == 0, "%s: heap = %s needs heap_max (KiB, a multiple of 16)" % (w, hc))
+        else:
+            need(hm is None, "%s: heap = %s has no heap_max" % (w, hc))
+        if hc == "gated" and name in HEAP_REFUSE_UNCHANGED:
+            need("ERROR_OUT_OF_MEMORY" not in s["errors"], "%s: a refusal leaves the result unchanged - no ERROR_OUT_OF_MEMORY in errors" % w)
+        elif hc == "gated":
+            need("ERROR_OUT_OF_MEMORY" in s["errors"], "%s: heap = gated needs ERROR_OUT_OF_MEMORY in errors (it may be refused)" % w)
+        else:
+            need(name not in HEAP_REFUSE_UNCHANGED, "%s: only a gated call refuses with an unchanged result" % w)
+        if hc == "split":
+            need(name in HEAP_SPLIT, "%s: heap = split only for %s (the kernel's table)" % (w, ", ".join(HEAP_SPLIT)))
+            need("ERROR_OUT_OF_MEMORY" in s["errors"], "%s: heap = split needs ERROR_OUT_OF_MEMORY in errors (a gated branch may be refused)" % w)
+        if s["status"] == "reserved":
+            need(hc == "none", "%s: a reserved number has heap = none" % w)
         need(s["errors"] == sorted(set(s["errors"])), "%s: errors sorted and without repeats" % w)
         if s["status"] == "reserved":
             need(s["args"] == [] and s["handles"] == [] and s["errors"] == ["ERROR_NOT_IMPLEMENTED"] and not s["path"], "%s: a reserved number has no arguments and only ERROR_NOT_IMPLEMENTED" % w)
@@ -347,6 +384,10 @@ def validate(d):
         for i, a in enumerate(s["args"]):
             if isinstance(a, dict) and a.get("type") == "handle" and i not in regs:
                 need(s["in_call"] != "", "%s: handle argument %s is in no rights row and in_call is empty" % (w, a["name"]))
+    bmax = max([s.get("heap_max", 0) for s in sys_ if s.get("heap") == "bounded"] + [HEAP_SPLIT_BOUNDED_KIB])
+    bsum = HEAP_MAX_CPUS * bmax + HEAP_MAX_PROCS * HEAP_SWITCH_KIB
+    need(bsum <= HEAP_BOUNDED_SUM_KIB, "heap: bounded calls may hold %d KiB at once (%d CPUs x %d KiB + %d processes x %d KiB) - more than %d KiB, half the kernel reserve" % (
+        bsum, HEAP_MAX_CPUS, bmax, HEAP_MAX_PROCS, HEAP_SWITCH_KIB, HEAP_BOUNDED_SUM_KIB))
     if nums:
         top = max(nums)
         gaps = [n for n in range(top + 1) if n not in nums]
@@ -495,6 +536,19 @@ def gen_kernel(m):
     for n, r, k, need, conds in gate:
         o.append("    (%d, %d, 0x%x, 0x%x, [%s]),\n" % (n, r, k, need, ", ".join("(%d, 0x%x, 0x%x)" % c for c in conds)))
     o.append("];\n")
+    cls = {"none": 0, "gated": 1, "bounded": 2, "split": 3}
+    n = m["syscalls"][-1]["number"] + 1
+    by = {s["number"]: s for s in m["syscalls"]}
+    o.append("\n/// The kernel heap class of every syscall number (abi.toml `heap`): HEAP_NONE, HEAP_GATED (reserves\n"
+             "/// HEAP_MAX_KIB before it works), HEAP_BOUNDED (must always work, holds at most HEAP_MAX_KIB),\n"
+             "/// HEAP_SPLIT (the kernel picks per argument).\n"
+             "pub const HEAP_NONE: u8 = 0;\npub const HEAP_GATED: u8 = 1;\npub const HEAP_BOUNDED: u8 = 2;\npub const HEAP_SPLIT: u8 = 3;\n")
+    o.append("pub const HEAP_CLASS: [u8; %d] = [%s];\n" % (n, ", ".join(str(cls[by[i]["heap"]]) for i in range(n))))
+    o.append("/// KiB (0 for none / split).\npub const HEAP_MAX_KIB: [u32; %d] = [%s];\n" % (n, ", ".join(str(by[i].get("heap_max", 0)) for i in range(n))))
+    o.append("/// The bounded sum the description was checked against (tools/abigen.py): CPUs, processes, KiB per call off the\n"
+             "/// CPU, the largest bounded split branch, the limit – the kernel checks the same at start (selftest).\n"
+             "pub const HEAP_SUM: (usize, usize, u32, u32, u32) = (%d, %d, %d, %d, %d);\n" % (
+                 HEAP_MAX_CPUS, HEAP_MAX_PROCS, HEAP_SWITCH_KIB, HEAP_SPLIT_BOUNDED_KIB, HEAP_BOUNDED_SUM_KIB))
     order = [s["name"] for s in m["syscalls"] if s.get("order") == "abiprobe"]
     o.append("\n/// Calls whose argument order /bin/abiprobe checks (a line \"abiprobe: order ok <name>\" each).\n"
              "pub const ORDER_ABIPROBE: [&str; %d] = [\n" % len(order))
@@ -525,6 +579,15 @@ def rights_human(m, s):
     return "; ".join(parts) or "–"
 
 
+def heap_human(s):
+    h = s["heap"]
+    if h in ("gated", "bounded"):
+        return "%s, %d KiB" % (h, s["heap_max"])
+    if h == "split":
+        return "split (per argument – the kernel's table)"
+    return h
+
+
 def gen_doc(m):
     maj, mnr = m["version"]
     o = ["<!-- Generated by tools/abigen.py from abi/abi.toml – do not edit. -->\n",
@@ -535,11 +598,11 @@ def gen_doc(m):
          "failure too.  Argument types: `handle`, `ptr_in` (the kernel reads it), `ptr_out` (the kernel writes it), `len`, "
          "`u64`, `i64`, `flags`.  Every handle argument goes through the rights gate first: a missing handle or one of the "
          "wrong kind = `ERROR_INVALID_HANDLE`, a missing right = `ERROR_ACCESS_DENIED`.\n\n" % (maj, mnr)]
-    o.append("| # | Call | Arguments | Returns | Rights | Status | Since | Test | Argument order |\n|---|---|---|---|---|---|---|---|---|\n")
+    o.append("| # | Call | Arguments | Returns | Rights | Heap | Status | Since | Test | Argument order |\n|---|---|---|---|---|---|---|---|---|---|\n")
     for s in m["syscalls"]:
         args = ", ".join("`%s: %s`" % (a["name"], a["type"]) for a in s["args"]) or "–"
-        o.append("| %d | `%s` | %s | %s | %s | %s | %s | %s: %s | %s |\n" % (
-            s["number"], s["name"], args, md(s["returns"]), md(rights_human(m, s)), s["status"], s["since"], s["test_class"],
+        o.append("| %d | `%s` | %s | %s | %s | %s | %s | %s | %s: %s | %s |\n" % (
+            s["number"], s["name"], args, md(s["returns"]), md(rights_human(m, s)), heap_human(s), s["status"], s["since"], s["test_class"],
             md("; ".join(s["test"])), md(s.get("order", "–"))))
     o.append("\n## Calls in detail\n")
     for s in m["syscalls"]:
@@ -549,7 +612,7 @@ def gen_doc(m):
                 o.append("- `%s` (%s, %s): %s\n" % (a["name"], REGS[i], a["type"], a["meaning"]))
         else:
             o.append("- no arguments\n")
-        o.append("- returns: %s\n- errors: %s\n- rights: %s\n" % (s["returns"], ", ".join("`%s`" % e for e in s["errors"]) or "–", rights_human(m, s)))
+        o.append("- returns: %s\n- errors: %s\n- rights: %s\n- kernel heap: %s\n" % (s["returns"], ", ".join("`%s`" % e for e in s["errors"]) or "–", rights_human(m, s), heap_human(s)))
     o.append("\n## Constants\n")
     grp = None
     for c in m["consts"]:
@@ -1065,6 +1128,11 @@ MUTATIONS = [
     ("library constant copied by hand", LIBDIR + "/fs.rs", "use crate::*;\n", "use crate::*;\npub const ERROR_INVALID_HANDLE: i64 = -7;\n", "pub const ERROR_INVALID_HANDLE defined by hand (an ABI constant)", False),
     ("library constant not described", LIBDIR + "/fs.rs", "use crate::*;\n", "use crate::*;\npub const SEEK_HOLE: u64 = 4;\n", "pub const SEEK_HOLE defined by hand (not in abi.toml)", False),
     ("library does not re-export abi", LIBDIR + "/lib.rs", "pub use abi::*;\n", "", "`pub use abi::*;` missing", False),
+    ("gated without ERROR_OUT_OF_MEMORY", TOML, '"ERROR_IO", "ERROR_NO_SPACE", "ERROR_OUT_OF_MEMORY"]\npath = false\nhandles = [{ reg = 0, kinds = ["CONSOLE", "FILE", "PIPE"], need = ["WRITE"] }]',
+     '"ERROR_IO", "ERROR_NO_SPACE"]\npath = false\nhandles = [{ reg = 0, kinds = ["CONSOLE", "FILE", "PIPE"], need = ["WRITE"] }]', "SYS_WRITE: heap = gated needs ERROR_OUT_OF_MEMORY", False),
+    ("a call without heap", TOML, 'in_call = ""\nheap = "none"\ntest_class = "terminal"', 'in_call = ""\ntest_class = "terminal"', ": no heap", False),
+    ("none with heap_max", TOML, 'name = "SYS_GETPID"', 'name = "SYS_GETPID"\nheap_max = 16', "SYS_GETPID: heap = none has no heap_max", False),
+    ("bounded sum over half the reserve", TOML, 'heap = "bounded"\nheap_max = 16\ntest_class = "normal"\ntest = ["abiprobe:gate", "abiprobe:close twice"', 'heap = "bounded"\nheap_max = 1024\ntest_class = "normal"\ntest = ["abiprobe:gate", "abiprobe:close twice"', "bounded calls may hold", False),
     ("kernel renumbered", SYSCALLS_RS, "pub const SYS_READ: u64 = 2;", "pub const SYS_READ: u64 = 21;", "SYS_READ = 21, abi.toml says 2", False),
     ("kernel reads another argument", SYSCALLS_RS, "SYS_CLOSE => sys_close(p, a0),", "SYS_CLOSE => sys_close(p, a0 | a1),", "SYS_CLOSE: the kernel reads 2 argument register(s)", False),
 ]

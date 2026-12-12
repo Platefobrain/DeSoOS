@@ -206,14 +206,19 @@ impl ChanEnd {
             if nonblock {
                 return Err((ERROR_WOULD_BLOCK, msg.take().unwrap()));
             }
-            peer.writable.wait_until(
+            // Full queue: the call's heap ticket is given back while it waits (heapgate::wait);
+            // refused after the wake – the message goes back to the sender.
+            if let Err(e) = super::heapgate::wait(
+                &peer.writable,
                 || {
                     peer.len.load(Ordering::SeqCst) < QUEUE_MAX
                         || peer.closed.load(Ordering::SeqCst)
                         || crate::sched::should_exit()
                 },
                 None,
-            );
+            ) {
+                return Err((e, msg.take().unwrap()));
+            }
             if crate::sched::should_exit() {
                 return Err((ERROR_INTERRUPTED, msg.take().unwrap()));
             }
@@ -273,10 +278,14 @@ impl ChanEnd {
                 return Err(RecvError::Code(ERROR_WOULD_BLOCK));
             }
             let peer = self.peer();
-            mine.readable.wait_until(
+            // Empty queue: the ticket is given back while it waits and reserved again before
+            // a message is taken (refused – the message stays in the queue).
+            super::heapgate::wait(
+                &mine.readable,
                 || mine.len.load(Ordering::SeqCst) > 0 || peer.closed.load(Ordering::SeqCst) || crate::sched::should_exit(),
                 None,
-            );
+            )
+            .map_err(RecvError::Code)?;
             if crate::sched::should_exit() {
                 return Err(RecvError::Code(ERROR_INTERRUPTED));
             }

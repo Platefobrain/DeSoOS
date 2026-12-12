@@ -229,12 +229,12 @@ nofiles --dir-ro /nd cp x.txt y.txt\nnofiles --dir /nd cp x.txt y.txt\ncat /nd/y
     // then children with thousands of memory areas until the heap reserve; allocating calls
     // get ERROR_OUT_OF_MEMORY, the kernel keeps running, and after the cleanup the heap is back.
     let heap0 = crate::memory::heap::used_bytes();
-    let refused0 = super::syscalls::HEAP_REFUSED.load(core::sync::atomic::Ordering::Relaxed);
+    let refused0 = super::heapgate::REFUSED.load(core::sync::atomic::Ordering::Relaxed);
     let r = run("/bin/oomtest", &["oomtest"], 300_000);
     check!(r.is_some(), "oomtest did not finish");
     let (kind, out) = r.unwrap();
     check!(kind == ExitKind::Exit(0) && out.contains("checks OK"), "oomtest: {:?} {:?}", kind, out.trim());
-    let refused = super::syscalls::HEAP_REFUSED.load(core::sync::atomic::Ordering::Relaxed) - refused0;
+    let refused = super::heapgate::REFUSED.load(core::sync::atomic::Ordering::Relaxed) - refused0;
     check!(refused >= 5, "only {} calls refused by the heap reserve", refused);
     // Killed children are reaped lazily (their area lists are freed then), so wait
     // for the reaper instead of measuring at once.

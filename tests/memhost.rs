@@ -157,13 +157,16 @@ fn threads() -> bool {
 
 // ------------------------------------------------------------
 // The heap reservation (kernel/memory/heap.rs, `reserve` / `HeapTicket`) as a model: every
-// interleaving of 3 tasks, each one atomic step at a time – reserve (add to RESERVED, then read
-// `used` and check, or roll back), allocate the ticket in chunks while holding it, drop the
-// ticket, free the blocks.  After EVERY step: the heap in use plus what accepted tasks may still
-// allocate never passes the limit (not used + RESERVED: a holder's blocks count in both until it
-// drops its ticket, on purpose).  The kernel's order must hold; two broken orders must not –
-// read `used` first and add afterwards (the order before v0.90.11), and drop the ticket before
-// allocating.  The numbers are small so that tickets are refused.
+// interleaving of 3 tasks, each one atomic step at a time, in the kernel's order – add to
+// RESERVED, read `used`, read the CPU lists' bytes, check (or roll back) – then allocate the
+// ticket in chunks while holding it, drop the ticket, free the blocks.  A chunk comes from a
+// CPU list (the list shrinks, `used` stays – its blocks were counted already) or from the heap
+// (`used` grows); a free goes to a CPU list (up to its limit) or back to the heap – both ways
+// are explored.  After EVERY step, also between the two reads: the heap really in use (`used`
+// minus the CPU lists) plus what accepted tasks may still allocate never passes the limit.  The
+// kernel's order must hold; two broken orders must not – read first and add afterwards (the
+// order before v0.90.11), and drop the ticket before allocating.  The numbers are small so that
+// tickets are refused.  heap.rs says the same: change the order there, change it here.
 // ------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq)]
@@ -174,56 +177,84 @@ const RM_USED0: u64 = 1;
 const RM_TICKET: u64 = 4;
 const RM_CHUNK: u64 = 2;
 const RM_TASKS: usize = 3;
+// The CPU lists' limit in the model (blocks parked as free, still in `used`).
+const RM_CACHE_MAX: u64 = 2;
 
 #[derive(Clone, Copy, Default, Hash, PartialEq, Eq)]
-struct RmTask { pc: u8, before: u64, used_seen: u64, allocated: u64, accepted: bool }
+struct RmTask { pc: u8, before: u64, used_seen: u64, cached_seen: u64, allocated: u64, accepted: bool }
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
-struct RmState { used: u64, reserved: u64, t: [RmTask; RM_TASKS] }
+struct RmState { used: u64, cached: u64, reserved: u64, t: [RmTask; RM_TASKS] }
 
-// One atomic step of task i; None = the task is done.
-fn rm_step(v: RmVariant, s: &RmState, i: usize) -> Option<RmState> {
+// The states one atomic step of task i can lead to (more than one: a chunk from a CPU list or
+// the heap, a free to a list or the heap); empty = the task is done.
+fn rm_step(v: RmVariant, s: &RmState, i: usize) -> Vec<RmState> {
+    let mut out = Vec::new();
     let mut n = *s;
     let t = &mut n.t[i];
+    let fits = |t: &RmTask, before: u64| t.used_seen.saturating_sub(t.cached_seen) + before + RM_TICKET <= RM_LIMIT;
     match (v, t.pc) {
-        // Kernel: 0 add, 1 read used + check (accept or 2 rollback), 3.. alloc chunks, drop, free.
-        (RmVariant::Kernel, 0) => { t.before = n.reserved; n.reserved += RM_TICKET; t.pc = 1; }
-        (RmVariant::Kernel, 1) => {
-            if n.used + t.before + RM_TICKET <= RM_LIMIT { t.accepted = true; t.pc = 3; } else { t.pc = 2; }
+        // Kernel / DropBeforeAlloc: 0 add, 1 read used, 2 read the CPU lists, 3 check (accept
+        // or 8 roll back).
+        (RmVariant::Kernel | RmVariant::DropBeforeAlloc, 0) => { t.before = n.reserved; n.reserved += RM_TICKET; t.pc = 1; }
+        (RmVariant::Kernel | RmVariant::DropBeforeAlloc, 1) => { t.used_seen = n.used; t.pc = 2; }
+        (RmVariant::Kernel | RmVariant::DropBeforeAlloc, 2) => { t.cached_seen = n.cached; t.pc = 3; }
+        (RmVariant::Kernel | RmVariant::DropBeforeAlloc, 3) => {
+            if !fits(t, t.before) { t.pc = 8; }
+            else { t.accepted = true; t.pc = if v == RmVariant::DropBeforeAlloc { 7 } else { 4 }; }
         }
-        (RmVariant::Kernel, 2) => { n.reserved -= RM_TICKET; t.pc = 9; }
-        // ReadFirst (the old order): 0 read used, 1 check against it and add in one CAS.
+        // DropBeforeAlloc: the ticket goes before the first chunk.
+        (RmVariant::DropBeforeAlloc, 7) => { n.reserved -= RM_TICKET; t.pc = 4; }
+        (_, 8) => { n.reserved -= RM_TICKET; t.pc = 9; }
+        // ReadFirst (the old order): 0 read used, 1 read the CPU lists, 2 check against them and
+        // add in one CAS.
         (RmVariant::ReadFirst, 0) => { t.used_seen = n.used; t.pc = 1; }
-        (RmVariant::ReadFirst, 1) => {
-            if t.used_seen + n.reserved + RM_TICKET <= RM_LIMIT { n.reserved += RM_TICKET; t.accepted = true; t.pc = 3; } else { t.pc = 9; }
+        (RmVariant::ReadFirst, 1) => { t.cached_seen = n.cached; t.pc = 2; }
+        (RmVariant::ReadFirst, 2) => {
+            if fits(t, n.reserved) { n.reserved += RM_TICKET; t.accepted = true; t.pc = 4; } else { t.pc = 9; }
         }
-        (RmVariant::DropBeforeAlloc, 0) => { t.before = n.reserved; n.reserved += RM_TICKET; t.pc = 1; }
-        (RmVariant::DropBeforeAlloc, 1) => {
-            if n.used + t.before + RM_TICKET <= RM_LIMIT { t.accepted = true; t.pc = 3; } else { t.pc = 2; }
+        // Accepted: allocate the ticket in chunks while holding it, then drop it (5; already
+        // dropped in DropBeforeAlloc), then free (6).
+        (_, 4) => {
+            let done = t.allocated + RM_CHUNK == RM_TICKET;
+            let next = if done { if v == RmVariant::DropBeforeAlloc { 6 } else { 5 } } else { 4 };
+            t.allocated += RM_CHUNK;
+            t.pc = next;
+            if s.cached >= RM_CHUNK {
+                let mut a = n;
+                a.cached -= RM_CHUNK;
+                out.push(a);
+            }
+            n.used += RM_CHUNK;
         }
-        (RmVariant::DropBeforeAlloc, 2) => { n.reserved -= RM_TICKET; t.pc = 9; }
-        // Accepted: allocate the ticket in chunks while holding it, then drop it, then free.
-        (_, 3) => {
-            if v == RmVariant::DropBeforeAlloc { n.reserved -= RM_TICKET; t.pc = 4; }
-            else { n.used += RM_CHUNK; t.allocated += RM_CHUNK; if t.allocated == RM_TICKET { t.pc = 5; } }
-        }
-        (_, 4) => { n.used += RM_CHUNK; t.allocated += RM_CHUNK; if t.allocated == RM_TICKET { t.pc = 6; } }
         (_, 5) => { n.reserved -= RM_TICKET; t.pc = 6; }
-        (_, 6) => { n.used -= t.allocated; t.allocated = 0; t.accepted = false; t.pc = 9; }
-        _ => return None,
+        (_, 6) => {
+            let a = t.allocated;
+            t.allocated = 0;
+            t.accepted = false;
+            t.pc = 9;
+            if s.cached + a <= RM_CACHE_MAX {
+                let mut c = n;
+                c.cached += a;
+                out.push(c);
+            }
+            n.used -= a;
+        }
+        _ => return out,
     }
-    Some(n)
+    out.push(n);
+    out
 }
 
-// The heap in use plus what accepted tasks may still allocate never passes the limit.
+// The heap really in use plus what accepted tasks may still allocate never passes the limit.
 fn rm_holds(s: &RmState) -> bool {
     let owed: u64 = s.t.iter().filter(|t| t.accepted).map(|t| RM_TICKET - t.allocated).sum();
-    s.used + owed <= RM_LIMIT
+    s.used - s.cached + owed <= RM_LIMIT
 }
 
 fn rm_explore(v: RmVariant) -> (bool, usize, bool, bool) {
     use std::collections::HashSet;
-    let start = RmState { used: RM_USED0, reserved: 0, t: [RmTask::default(); RM_TASKS] };
+    let start = RmState { used: RM_USED0, cached: 0, reserved: 0, t: [RmTask::default(); RM_TASKS] };
     let mut seen = HashSet::new();
     let mut stack = vec![start];
     let (mut ok, mut refused, mut ends_clean) = (true, false, true);
@@ -232,13 +263,15 @@ fn rm_explore(v: RmVariant) -> (bool, usize, bool, bool) {
         if !rm_holds(&s) { ok = false; }
         let mut any = false;
         for i in 0..RM_TASKS {
-            if let Some(n) = rm_step(v, &s, i) {
+            for n in rm_step(v, &s, i) {
                 any = true;
-                if n.t[i].pc == 9 && !n.t[i].accepted && s.t[i].pc <= 2 { refused = true; }
+                // A refusal: the roll-back step, or the old order's check that adds nothing.
+                if n.t[i].pc == 9 && (s.t[i].pc == 8 || (v == RmVariant::ReadFirst && s.t[i].pc == 2 && !n.t[i].accepted)) { refused = true; }
                 stack.push(n);
             }
         }
-        if !any && (s.reserved != 0 || s.used != RM_USED0) { ends_clean = false; }
+        // At the end nothing is promised and the heap is back (blocks may sit in a CPU list).
+        if !any && (s.reserved != 0 || s.used - s.cached != RM_USED0) { ends_clean = false; }
     }
     (ok, seen.len(), refused, ends_clean)
 }
@@ -249,6 +282,9 @@ fn reservation_model() -> bool {
     let (k_ok, k_states, k_refused, k_clean) = rm_explore(RmVariant::Kernel);
     let (r_ok, _, _, _) = rm_explore(RmVariant::ReadFirst);
     let (d_ok, _, _, _) = rm_explore(RmVariant::DropBeforeAlloc);
+    if std::env::var("MEMHOST_VERBOSE").is_ok() {
+        eprintln!("model: kernel ok={} states={} refused={} clean={}; read-first ok={}; drop-before-alloc ok={}", k_ok, k_states, k_refused, k_clean, r_ok, d_ok);
+    }
     k_ok && k_states > 1000 && k_refused && k_clean && !r_ok && !d_ok
 }
 
@@ -258,6 +294,6 @@ fn main() {
     line(2, "LIVE: a free below zero and an add past u64::MAX refused (one overflow each), above the heap marked", live(), &mut fails);
     line(3, "least free heap and the margin above the reserve: peak above the heap and at u64::MAX, no wrap", margins(), &mut fails);
     line(4, "overflow counters (task / interrupt, LIVE, table, dead tasks) stop at u64::MAX", error_counters(), &mut fails);
-    line(5, "LIVE, its peak and an overflow counter from 4 threads at once; the heap reservation model: every interleaving of 3 tasks within the limit, the old order and an early ticket drop caught", threads() && reservation_model(), &mut fails);
+    line(5, "LIVE, its peak and an overflow counter from 4 threads at once; the heap reservation model: every interleaving of 3 tasks (add, read used, read the CPU lists, check - separate steps) within the limit after every step, the old order and an early ticket drop caught", threads() && reservation_model(), &mut fails);
     std::process::exit(if fails == 0 { 0 } else { 1 });
 }

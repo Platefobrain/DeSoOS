@@ -54,6 +54,27 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     desocrypto::sha256::sha256(data)
 }
 
+/// Tests: the SHA-256 of a whole disk, read in 64 KiB parts – a copy of the whole disk would
+/// need one large heap block (8 MiB for a test disk), which a heap left in pieces by an earlier
+/// test may not have.
+#[cfg(selftest)]
+pub fn disk_sha256(d: usize) -> [u8; 32] {
+    const PART: u64 = 128;
+    let n = crate::block::with_device(d, |x| x.sector_count()).unwrap_or(0);
+    let mut h = desocrypto::sha256::Sha256::new();
+    let mut buf = alloc::vec![0u8; PART as usize * 512];
+    let mut s = 0;
+    while s < n {
+        let k = PART.min(n - s);
+        let part = &mut buf[..k as usize * 512];
+        part.fill(0);
+        let _ = crate::block::read(d, s, part);
+        h.update(part);
+        s += k;
+    }
+    h.finish().unwrap_or([0; 32])
+}
+
 /// What a mount of the volume may do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {

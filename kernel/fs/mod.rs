@@ -53,6 +53,9 @@ pub enum FsError {
     Immutable,
     /// `/.deso` of a DeSoFS volume (the last known good time): only the kernel writes there.
     Reserved,
+    /// The kernel heap gate refused the call's reservation (an unlink on DeSoFS,
+    /// user/heapgate.rs) – nothing was changed.
+    OutOfMemory,
 }
 
 impl From<BlockError> for FsError {
@@ -86,6 +89,7 @@ impl core::fmt::Display for FsError {
             FsError::InUse(n) => write!(f, "in use ({} open file{} / director{})", n, if *n == 1 { "" } else { "s" }, if *n == 1 { "y" } else { "ies" }),
             FsError::Immutable => f.write_str("protected (sealed) - cannot be changed"),
             FsError::Reserved => f.write_str("reserved for the system (/.deso) - only the kernel writes there"),
+            FsError::OutOfMemory => f.write_str("out of kernel memory"),
         }
     }
 }
@@ -938,6 +942,13 @@ pub fn mkdir(path: &str) -> Result<()> {
 }
 
 pub fn remove(path: &str) -> Result<()> {
+    remove_gated(path, |_| Ok(()))
+}
+
+/// `remove` with a gate called once the file system of the path is known, before anything
+/// changes (the unlink syscalls: DeSoFS reserves its heap quota there – user/heapgate.rs);
+/// its error ends the removal.
+pub fn remove_gated(path: &str, gate: impl FnOnce(&'static str) -> Result<()>) -> Result<()> {
     #[cfg(selftest)]
     race_hook();
     // FS_LOCK for reading during the whole operation – the mount table cannot
@@ -953,6 +964,7 @@ pub fn remove(path: &str) -> Result<()> {
     // Heap measurement: an unlink's sub-row by file system.
     #[cfg(selftest)]
     crate::memory::heapacct::note_fs(mounts()[i].fs.kind());
+    gate(mounts()[i].fs.kind())?;
     if let Some(c) = mounts()[i].fs.concurrent() {
         return c.remove(&rel);
     }

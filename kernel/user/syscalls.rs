@@ -437,6 +437,7 @@ type SysResult = Result<u64, i64>;
 
 fn fs_error(e: FsError) -> i64 {
     match e {
+        FsError::OutOfMemory => ERROR_OUT_OF_MEMORY,
         FsError::NotFound => ERROR_NOT_FOUND,
         FsError::NotADirectory => ERROR_NOT_DIRECTORY,
         FsError::IsADirectory => ERROR_IS_DIRECTORY,
@@ -655,7 +656,8 @@ fn read_console_line(max: usize) -> Result<Vec<u8>, i64> {
             }
             Some(_) => {}
             None => {
-                console::INPUT_WAIT.wait_until(|| console::input_pending() || sched::should_exit(), None);
+                // An unbounded wait: the call's heap ticket is given back while it sleeps.
+                super::heapgate::wait(&console::INPUT_WAIT, || console::input_pending() || sched::should_exit(), None)?;
             }
         }
     }
@@ -913,7 +915,9 @@ fn sys_wait_many(p: &mut Process, list: u64, n: u64, timeout: u64) -> SysResult 
     }
     // A very long limit (> ~34 years) = no limit – avoids deadline overflow.
     let limit = if timeout >= 1 << 40 { None } else { Some(timeout) };
-    wq.wait_until(|| objs.iter().any(|(_, o)| o.ready()) || sched::should_exit(), limit);
+    // The call's heap ticket is given back before it sleeps; after the wake it only reads
+    // the readiness of its objects, so it does not reserve again (heapgate::wait_last).
+    super::heapgate::wait_last(&wq, || objs.iter().any(|(_, o)| o.ready()) || sched::should_exit(), limit);
     for (_, o) in &objs {
         o.observers().remove(ch);
     }
@@ -1734,8 +1738,11 @@ fn sys_readkey(p: &mut Process, ptr: u64, len: u64) -> SysResult {
             return Ok(encode_key(k));
         }
         console::set_input_line(line.clone());
-        console::INPUT_WAIT.wait_until(|| console::input_pending() || sched::should_exit(), None);
+        // An unbounded wait: the ticket is given back while it sleeps and reserved again
+        // before the line is copied for the next redraw (heapgate::wait).
+        let again = super::heapgate::wait(&console::INPUT_WAIT, || console::input_pending() || sched::should_exit(), None);
         console::set_input_line(None);
+        again?;
     }
 }
 
@@ -1939,71 +1946,24 @@ fn audit_refusal(p: &mut Process, frame: &SyscallFrame, sandboxed: bool) {
     super::dcp::record(sched::current_id(), &anc[..n], &name, frame.rax, &what, reason);
 }
 
-/// Room a call that allocates must leave above the kernel reserve: the largest single
-/// buffer a call copies (MAX_IO) plus the objects it may create.
-const ADMIT_BYTES: usize = MAX_IO as usize + 64 * 1024;
-
-/// Calls refused because the kernel heap reached its reserve (tests, `mem`).
-pub static HEAP_REFUSED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-
-/// Whether a syscall makes the kernel allocate heap memory for the caller: data
-/// copies (read, write, send, receive), new objects (files, pipes, channels, shared
-/// memory, directories, devices), new processes, new memory areas, text built for the
-/// caller (sysinfo, tasks), new paths (open, mkdir, chdir...).  Not: exit, close,
-/// wait, kill, sleep, yield, unlink, munmap, brk – these give memory back or use none.
-/// Heap measurement (memory/heapacct.rs): whether a syscall is behind the heap gate,
-/// the gate's request size and how many calls it refused.
+/// Heap measurement (memory/heapacct.rs): a syscall's heap class and quota (bytes; 0 for
+/// none / split) and how many calls the gate refused.
 #[cfg(selftest)]
-pub fn heapacct_gated(nr: u64) -> bool {
-    allocates(nr)
-}
-
-#[cfg(selftest)]
-pub fn heapacct_admit_bytes() -> usize {
-    ADMIT_BYTES
+pub fn heapacct_class(nr: u64) -> (u8, u64) {
+    use super::abi_generated::{HEAP_CLASS, HEAP_MAX_KIB};
+    let n = nr as usize;
+    if n < HEAP_CLASS.len() { (HEAP_CLASS[n], HEAP_MAX_KIB[n] as u64 * 1024) } else { (0, 0) }
 }
 
 #[cfg(selftest)]
 pub fn heapacct_refused() -> u64 {
-    HEAP_REFUSED.load(core::sync::atomic::Ordering::Relaxed)
+    super::heapgate::REFUSED.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-fn allocates(nr: u64) -> bool {
-    matches!(
-        nr,
-        SYS_WRITE
-            | SYS_READ
-            | SYS_OPEN
-            | SYS_SPAWN
-            | SYS_SPAWN_EX
-            | SYS_CHDIR
-            | SYS_READDIR
-            | SYS_STAT
-            | SYS_MKDIR
-            | SYS_TASKS
-            | SYS_DUP
-            | SYS_DUP2
-            | SYS_HANDLE_DUP
-            | SYS_PIPE
-            | SYS_MMAP
-            | SYS_CHANNEL_CREATE
-            | SYS_CHAN_SEND
-            | SYS_CHAN_RECV
-            | SYS_SHM_CREATE
-            | SYS_SHM_MAP
-            | SYS_WAIT_MANY
-            | SYS_DEV_CLAIM
-            | SYS_DEV_MAP
-            | SYS_IRQ_BIND
-            | SYS_DMA_ALLOC
-            | SYS_SYSINFO
-            | SYS_DIR_OPEN
-            | SYS_OPENAT
-            | SYS_READDIRAT
-            | SYS_STATAT
-            | SYS_MKDIRAT
-            | SYS_READDIR_PART
-    )
+/// unlink / unlinkat (split class): DeSoFS reserves its quota once the mount is known
+/// (heapgate::unlink_gate), the other file systems are bounded.
+fn unlink(path: &str) -> SysResult {
+    fs::remove_gated(path, super::heapgate::unlink_gate).map(|_| 0).map_err(fs_error)
 }
 
 /// Called from syscall_entry (assembly) – on the task's kernel stack.
@@ -2011,7 +1971,7 @@ fn allocates(nr: u64) -> bool {
 extern "sysv64" fn syscall_dispatch(frame: &mut SyscallFrame) {
     // Heap measurement (selftest build): this call's scope starts here.
     #[cfg(selftest)]
-    crate::memory::heapacct::call_begin();
+    crate::memory::heapacct::call_begin(frame.rax as usize, frame.rsi);
     // Profiling (from entry, including waiting for the BKL, until SYSRET).
     let t0 = super::prof::start();
     let nr = frame.rax as usize;
@@ -2038,20 +1998,19 @@ extern "sysv64" fn syscall_dispatch(frame: &mut SyscallFrame) {
     // The rights gate: every handle argument exists, has the right kind and the
     // rights from the table – before the call is decoded.
     let gate = if sandboxed { Ok(()) } else { super::sysrights::check(p, frame) };
-    // The kernel heap reserve: calls that make the kernel allocate are refused while
-    // the heap is close to full (closing, waiting, exiting and killing still work –
-    // they give memory back).
-    let heap_full = allocates(frame.rax) && !crate::memory::heap::admit(ADMIT_BYTES);
+    // The kernel heap gate (heapgate.rs): a gated call reserves its quota before it works
+    // (refused = ERROR_OUT_OF_MEMORY, nothing done); bounded calls (close, wait, kill...)
+    // always work.  Only once the call passed the sandbox and the rights gate.
+    let heap = if sandboxed || gate.is_err() { Ok(()) } else { super::heapgate::begin(p, frame.rax, a1, a2) };
     let result: SysResult = match frame.rax {
         _ if sandboxed => {
             SANDBOX_DENIED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             Err(ERROR_ACCESS_DENIED)
         }
         _ if gate.is_err() => gate.map(|_| 0),
-        _ if heap_full => {
-            HEAP_REFUSED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            Err(ERROR_OUT_OF_MEMORY)
-        }
+        // brk reports a refusal through its result – the end of the heap, unchanged.
+        _ if heap.is_err() && super::heapgate::refuse_unchanged(frame.rax) => Ok(p.mem.set_brk(&mut p.space, 0)),
+        _ if heap.is_err() => heap.map(|_| 0),
         SYS_EXIT => {
             record_exit(ExitKind::Exit(a0 as i64), frame.rip, frame.rax, frame.rbx);
             exit_current();
@@ -2096,8 +2055,8 @@ extern "sysv64" fn syscall_dispatch(frame: &mut SyscallFrame) {
         SYS_SCREEN_EVENT => sys_screen_event(p, a0, a1, a2),
         SYS_STATAT => dir_path(p, a0, a1, a2, true).and_then(|path| stat_path(p, &path, frame.r10)),
         SYS_MKDIRAT => dir_path(p, a0, a1, a2, false).and_then(|path| fs::mkdir(&path).map(|_| 0).map_err(fs_error)),
-        SYS_UNLINKAT => dir_path(p, a0, a1, a2, false).and_then(|path| fs::remove(&path).map(|_| 0).map_err(fs_error)),
-        SYS_UNLINK => user_path(p, a0, a1).and_then(|path| fs::remove(&path).map(|_| 0).map_err(fs_error)),
+        SYS_UNLINKAT => dir_path(p, a0, a1, a2, false).and_then(|path| unlink(&path)),
+        SYS_UNLINK => user_path(p, a0, a1).and_then(|path| unlink(&path)),
         SYS_READKEY => sys_readkey(p, a0, a1),
         SYS_TASKS => sys_tasks(p, a0, a1),
         SYS_SYSINFO => sys_sysinfo(p, a0, a1, a2, frame.r10),
@@ -2151,6 +2110,8 @@ extern "sysv64" fn syscall_dispatch(frame: &mut SyscallFrame) {
         Ok(v) => v,
         Err(e) => e as u64,
     };
+    // The call's heap ticket goes back (once; exit paths: heapgate::cleanup).
+    super::heapgate::end(p);
     p.syscalls += 1;
     // Heap measurement: the scope into the table row of this syscall number.
     #[cfg(selftest)]

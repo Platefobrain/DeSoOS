@@ -60,7 +60,8 @@ MEM HOST TEST (`tests/memhost.sh`, `logs/test-mem.log`) compiles the kernel heap
 `kernel/memory/heapacct_math.rs`, the very file the kernel includes – for the host with `tests/memhost.rs`: 5 parts at
 the edges (u64::MAX − 1 / u64::MAX, i64::MIN / i64::MAX, LIVE below zero and past u64::MAX, a peak above the heap and at
 u64::MAX, the overflow counters, LIVE from 4 threads; part 5 also a model of the heap reservation – every interleaving
-of 3 tasks reserving, allocating, dropping and freeing must stay within the limit after every step, and two broken
+of 3 tasks reserving (the add, the read of `used`, the read of the CPU lists and the check as separate steps),
+allocating from a CPU list or the heap, dropping and freeing must stay within the limit after every step, and two broken
 orders – read `used` before adding, drop the ticket before allocating – must be caught), and 6/6: a broken copy (wrapping additions, an i64 margin, a
 wrapping counter, LIVE below zero) must fail in all 5 parts – if a part lets it through, or the copy cannot be made,
 the test fails.
@@ -74,7 +75,7 @@ unmaps them); decoding off is what unmaps them here, as the test laptop's firmwa
 Before anything is built, `test.sh` runs the ABI host test – `python3 tools/abigen.py --test`: the locks, the
 description `abi/abi.toml`, the generator, the kernel's syscall numbers and argument registers, `libdeso` taking its
 constants only from the generated `abi.rs`, every test and argument-order reference in `abi.toml` pointing at something
-that exists, the frozen SDK `sdk/compat/abi-1.0` equal to its lock, and 30 mutations that must all be caught (`docs/abi/README.md`; `logs/test-abi.log`).
+that exists, the frozen SDK `sdk/compat/abi-1.0` equal to its lock, and 34 mutations that must all be caught (4 of them on the kernel heap classes) (`docs/abi/README.md`; `logs/test-abi.log`).
 A failure stops the run there.  After the build, NAMES HOST TEST (`logs/test-names.log`) checks the rule programs are
 built by (`tools/check-names.sh`: `user/{bin,drivers,services,tests}/<name>.rs` all become `/bin/<name>`, so a name may
 be in one folder only, a name is `[a-z0-9_]+`): a good tree passes; a name in two folders, a file that is not a
@@ -127,9 +128,11 @@ last known good time, and the ESP is unchanged byte for byte; `logs/test-onestic
 lines (services, USB, rights, crypto, random numbers, certificates, TLS, DeSoFS, soak, kernel heap) copied into `docs/RELEASE.md`.
 `[RESULT-MEM]` (run=boot from the self-tests, run=soak from the short soak) is the kernel heap measurement of the
 self-test build (`kernel/memory/heapacct.rs`): peak, least free heap and margin above the 8 MiB reserve, the
-syscall with the most allocated, gated syscalls above the 128 KiB request, ungated ones that allocate, interrupts,
+syscall with the most allocated, `over_quota` (gated / bounded syscalls whose clean-window peak is above their
+`heap_max`), `ungated_alloc` (`none` syscalls that allocated), interrupts,
 `live_drift_b`, `overflow` and `reliable`; the `[MEM]` lines above it in `logs/test.log` give every syscall, the
-kernel tasks with the highest peak and each CPU's interrupts. `reliable=no` – `test.sh` prints a warning, the numbers
+kernel tasks with the highest peak, each CPU's interrupts and `[MEM] gate:` (refusals, tickets given back before
+an unbounded wait and reserved again, refused after it, given back at exit). `reliable=no` – `test.sh` prints a warning, the numbers
 are not to be used. ALLOC TEST 6/6 checks the measurement itself (10 cases); MEM HOST TEST its arithmetic on the host. Logs: `logs/test.log`,
 `logs/test-audio-nomsi.log`, `logs/test-restart.log`, `logs/test-soak.log`; a run that does not pass also keeps a copy
 the next run does not overwrite – `logs/fail-DATE-TIME.log` (`test.log`) and `logs/fail-DATE-TIME-PHASE.log` for the

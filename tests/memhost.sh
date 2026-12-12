@@ -2,7 +2,7 @@
 # MEM HOST TEST: the kernel heap measurement's arithmetic (kernel/memory/heapacct_math.rs – the same
 # file the kernel includes) compiled for this computer with tests/memhost.rs – before QEMU, in seconds.
 # 1/6–5/6: the real file at its edges (5/6 also a model of the heap reservation, every interleaving
-# of 3 tasks – memhost.rs says how).  6/6: a broken copy (wrapping additions, an i64 margin, a
+# of 3 tasks, the reads of `used` and of the CPU lists as separate steps – memhost.rs says how).  6/6: a broken copy (wrapping additions, an i64 margin, a
 # counter that wraps, a LIVE that goes below zero) must FAIL in all 5 parts – a part that lets it
 # through no longer checks what it says.
 # The QEMU half is ALLOC TEST 6/6.

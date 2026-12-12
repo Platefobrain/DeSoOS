@@ -13,9 +13,10 @@ timings move by ±15% from run to run on the same build).
 ## Current limitations
 
 **Memory**
-- kernel heap: programs are stopped 8 MiB before it is full; the kernel's own allocations (scheduler,
-  drivers, services' kernel side) are not fallible – they rely on that 8 MiB; no test fills the heap from inside the
-  kernel
+- kernel heap: programs are stopped 8 MiB before it is full, and every `gated` syscall reserves its quota first
+  (`heap` in `abi.toml`); the kernel's own allocations (scheduler, drivers, services' kernel side) are not fallible –
+  they rely on that 8 MiB; no test fills the heap from inside the kernel yet (MEM TEST comes next) and the quotas
+  are not yet checked against each run's measurement
 - splitting a 2 MiB direct-map page (map_mmio) is one-way – 4 KiB pages are not merged back later
 - the heap shrinks only from the end; large blocks (> 2 KiB) still under a single heap lock (address-ordered list, first-fit)
 - core TSCs are not synchronized (test laptop) – times measured on a single CPU (statistics, profile); no TSC synchronization
@@ -314,11 +315,55 @@ timings move by ±15% from run to run on the same build).
   there is a ping of the router (no download server); no random allocation failures (fault injection) and no
   `sysfuzz` worker yet
 - RAM disks (`desofs ramdisk`) cannot be removed – their memory comes back at the next start
-- the kernel heap is only measured (self-test build, `[RESULT-MEM]`): no limit per syscall, kernel task or
-  interrupt yet – only the 8 MiB reserve in front of allocating syscalls
+- the kernel heap per syscall: quotas reserved by `gated` calls, `bounded` sum checked from the description; not
+  yet: a check of each run's measured peaks against the quotas (`quota_over` as a failure), limits per kernel task or
+  interrupt
 - soak leak checks compare kernel counters and handle counts at checkpoints (with tolerances: free frames 1 MiB,
   kernel heap 512 KiB, the console scrollback counted apart) – no per-allocation tracking like kmemleak; a slow leak
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
+
+---
+
+## v0.90.16 — 2026-12-12
+
+**Status: whole-disk checksums in parts (no 8 MiB heap block), MM TEST 9/10 and oomtest part 4 follow the new heap
+growth, `irq_read` bounded. Tests not run yet.**
+
+### Tests
+
+- Not run yet: `tests/test.sh; ACCEL=kvm tests/test.sh`.
+
+---
+
+## v0.90.15 — 2026-12-12
+
+**Status: heap growth uses the free block at its end (the TCG panic of v0.90.14); `brk` / `shm_map` / `dev_map`
+quotas from the code; `readkey` gated.**
+
+### Tests
+
+- TCG: FAIL 47/50 – MM TEST 9/10 ("heap did not grow to 4 MiB", the test expected the old growth), USER TEST
+  (frames, after it), FILE TEST 9 (oomtest part 4: 64 sleepers not enough). `[RESULT-MEM]` `over_quota=0`,
+  `ungated_alloc=1` = `irq_read` (32 B).
+- KVM: panic in DESOFS TEST 24/32 – `[HEAP] allocation of 8388608 bytes failed: used 16004 KiB, mapped 58108 of
+  65536 KiB, 416 free blocks (42103 KiB, the largest 6736 KiB, at the end 119 KiB)`. Fixed in v0.90.16.
+
+---
+
+## v0.90.14 — 2026-12-12
+
+**Status: every syscall has a kernel heap class; gated calls reserve their quota, unbounded waits give it back.**
+
+### Tests
+
+- KVM (2026-12-12): 469 s, 404 tests PASS, MEM host 6/6, ABI host 5/5, short soak PASS. ABI TEST 1/3: 39 gated /
+  7 bounded / 16 none / 3 split, bounded at once 1280 KiB ≤ 4096. FILE TEST 9: 246 children, 12 calls refused.
+  `[RESULT-MEM]` boot: peak 57 379 KiB, `reserve_margin_min_kib=-35`, `over_quota=1`, `ungated_alloc=1`; soak:
+  `over_quota=0`, `ungated_alloc=0`.
+- TCG: FAIL – panic in DESOFS TEST 24/32, "memory allocation of 8388608 bytes failed" (fixed in v0.90.15).
+- Before delivery: `python3 tools/abigen.py --test` on the whole tree – 5/5, 34/34 mutations caught; the kernel
+  type-checked with and without `selftest`, no warnings; `tests/memhost.rs` – 5/5, the model 20 690 states, both
+  broken orders caught.
 
 ---
 

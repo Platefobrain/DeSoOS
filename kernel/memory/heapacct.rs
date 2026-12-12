@@ -714,22 +714,25 @@ pub fn report() {
     use crate::serial_println;
     let heap_max = crate::memory::heap::HEAP_MAX_SIZE as u64;
     let reserve = crate::memory::heap::KERNEL_RESERVE as u64;
-    let admit = crate::user::syscalls::heapacct_admit_bytes() as u64;
 
     // Per syscall.
     let (mut best_nr, mut best) = (usize::MAX, 0u64);
-    let (mut over_admit, mut ungated) = (0u32, 0u32);
+    // over_quota: rows of a gated or bounded call whose clean-window held peak is above the
+    // quota in abi.toml; ungated_alloc: rows of a `none` call that allocated at all.
+    let (mut over_quota, mut ungated) = (0u32, 0u32);
     for nr in 0..ROWS {
         let (calls, sum, amax, rmax) = row(nr);
         if calls == 0 {
             continue;
         }
-        let gated = nr < ROWS - 1 && crate::user::syscalls::heapacct_gated(nr as u64);
-        if gated && amax > admit {
-            over_admit = over_admit.saturating_add(1);
+        let (class, quota) = if nr < ROWS - 1 { crate::user::syscalls::heapacct_class(nr as u64) } else { (0, 0) };
+        if quota > 0 && row_cal(nr).0 > quota {
+            over_quota = over_quota.saturating_add(1);
+            serial_println!("[MEM] over quota: SYS_{} held_max_b={} quota_b={}", name(nr), row_cal(nr).0, quota);
         }
-        if !gated && amax > 0 {
+        if nr < ROWS - 1 && class == crate::user::abi_generated::HEAP_NONE && amax > 0 {
             ungated = ungated.saturating_add(1);
+            serial_println!("[MEM] none allocated: SYS_{} alloc_max_b={} calls={}", name(nr), amax, calls);
         }
         if amax > best || best_nr == usize::MAX {
             (best_nr, best) = (nr, amax);
@@ -741,7 +744,12 @@ pub fn report() {
             kib(amax),
             kib(rmax),
             sum / calls.max(1),
-            if gated { "yes" } else { "no" }
+            match class {
+                crate::user::abi_generated::HEAP_GATED => "yes",
+                crate::user::abi_generated::HEAP_BOUNDED => "bounded",
+                crate::user::abi_generated::HEAP_SPLIT => "split",
+                _ => "no",
+            }
         );
     }
 
@@ -829,6 +837,18 @@ pub fn report() {
 
     let (res_now, res_under) = crate::memory::heap::reserved();
     serial_println!("[MEM] reserve: now_kib={} underflow={}", kib(res_now as u64), res_under);
+    {
+        use crate::user::heapgate as g;
+        serial_println!(
+            "[MEM] gate: refused={} wait_last={} wait_given={} wait_again={} wait_refused={} cleaned={}",
+            g::REFUSED.load(Relaxed),
+            g::WAIT_LAST.load(Relaxed),
+            g::WAIT_GIVEN.load(Relaxed),
+            g::WAIT_AGAIN.load(Relaxed),
+            g::WAIT_REFUSED.load(Relaxed),
+            g::CLEANED.load(Relaxed)
+        );
+    }
 
     // Interrupts: the highest per-CPU peak (peaks of different CPUs are not added up).
     let online = crate::arch::x86_64::smp::online_count().clamp(1, crate::arch::x86_64::cpu::MAX_CPUS);
@@ -858,7 +878,7 @@ pub fn report() {
     let reliable = if why.is_empty() { String::from("yes") } else { alloc::format!("no reason={}", why.join(",")) };
     serial_println!("[MEM] overflow task={} irq={} live={} table={}", o_task, o_irq, o_live, o_table);
     serial_println!(
-        "[RESULT-MEM] ver={} heap_peak_kib={}/{} heap_free_min_kib={} reserve_margin_min_kib={} refused={} call_alloc_max=SYS_{}:{}_kib over_admit={} ungated_alloc={} irq_rise_kib={} live_drift_b={} overflow={} reliable={}",
+        "[RESULT-MEM] ver={} heap_peak_kib={}/{} heap_free_min_kib={} reserve_margin_min_kib={} refused={} call_alloc_max=SYS_{}:{}_kib over_quota={} ungated_alloc={} irq_rise_kib={} live_drift_b={} overflow={} reliable={}",
         crate::shell::VERSION,
         kib(peak),
         kib(PEAK_USED.load(Relaxed)),
@@ -867,7 +887,7 @@ pub fn report() {
         crate::user::syscalls::heapacct_refused(),
         if best_nr == usize::MAX { alloc::borrow::Cow::Borrowed("none") } else { name(best_nr) },
         kib(best),
-        over_admit,
+        over_quota,
         ungated,
         kib(irq_max),
         d,

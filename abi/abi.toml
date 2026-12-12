@@ -29,6 +29,7 @@ errors = []
 path = false
 handles = []
 in_call = ""
+heap = "none"
 test_class = "terminal"
 test = ["abiprobe:wait for the child: exit status 7"]
 
@@ -43,6 +44,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_CLOSED", "ERROR_INVALID_ADDRESS", "ERROR
 path = false
 handles = [{ reg = 0, kinds = ["CONSOLE", "FILE", "PIPE"], need = ["WRITE"] }]
 in_call = ""
+heap = "gated"
+heap_max = 256
 test_class = "normal"
 test = ["abiprobe:gate", "abiprobe:pipe write", "FILE TEST: pipetest"]
 order = "abiprobe"
@@ -58,6 +61,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_INTERRUPTED", "ERROR_INVALID_ADDRESS", "
 path = false
 handles = [{ reg = 0, kinds = ["CONSOLE", "FILE", "PIPE"], need = ["READ"] }]
 in_call = ""
+heap = "gated"
+heap_max = 112
 test_class = "normal"
 test = ["abiprobe:gate", "abiprobe:pipe read", "FILE TEST: pipetest"]
 order = "abiprobe"
@@ -73,6 +78,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_ALREADY_EXISTS", "ERROR_BUSY", "ERROR_IN
 path = true
 handles = []
 in_call = ""
+heap = "gated"
+heap_max = 64
 test_class = "normal"
 test = ["abiprobe:open a missing file", "FILE TEST: fdtest"]
 order = "abiprobe"
@@ -88,6 +95,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_HANDLE"]
 path = false
 handles = [{ reg = 0, kinds = ["ANY"], need = [] }]
 in_call = ""
+heap = "bounded"
+heap_max = 16
 test_class = "normal"
 test = ["abiprobe:gate", "abiprobe:close twice", "FILE TEST: fdtest"]
 
@@ -102,6 +111,7 @@ errors = []
 path = false
 handles = []
 in_call = ""
+heap = "none"
 test_class = "normal"
 test = ["abiprobe:getpid"]
 
@@ -116,6 +126,7 @@ errors = []
 path = false
 handles = []
 in_call = ""
+heap = "none"
 test_class = "normal"
 test = ["abiprobe:sleep 1 ms"]
 
@@ -130,6 +141,7 @@ errors = []
 path = false
 handles = []
 in_call = ""
+heap = "none"
 test_class = "normal"
 test = ["abiprobe:yield"]
 
@@ -144,6 +156,7 @@ errors = []
 path = false
 handles = []
 in_call = ""
+heap = "none"
 test_class = "normal"
 test = ["abiprobe:uptime"]
 
@@ -158,6 +171,8 @@ errors = ["ERROR_ABI", "ERROR_ACCESS_DENIED", "ERROR_ALREADY_EXISTS", "ERROR_BUS
 path = true
 handles = []
 in_call = "stdio handles: DUP"
+heap = "gated"
+heap_max = 16
 test_class = "stateful"
 test = ["abiprobe:spawn a child", "abiprobe:spawn with a bad path", "NOBKL TEST: famtest"]
 order = "abiprobe"
@@ -173,6 +188,8 @@ errors = ["ERROR_INTERRUPTED", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMENT"
 path = false
 handles = []
 in_call = ""
+heap = "bounded"
+heap_max = 16
 test_class = "blocking"
 test = ["abiprobe:wait without children", "abiprobe:wait for the child: exit status 7", "SVC TEST: waittest"]
 order = "abiprobe"
@@ -188,6 +205,7 @@ errors = []
 path = false
 handles = []
 in_call = ""
+heap = "none"
 test_class = "normal"
 test = ["abiprobe:getppid"]
 
@@ -202,6 +220,8 @@ errors = ["ERROR_NOT_PERMITTED", "ERROR_NO_PROCESS"]
 path = false
 handles = []
 in_call = "the target: the caller or its descendants"
+heap = "bounded"
+heap_max = 16
 test_class = "stateful"
 test = ["abiprobe:kill a process that does not exist", "IPC TEST: chantest"]
 
@@ -216,6 +236,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_ALREADY_EXISTS", "ERROR_BUSY", "ERROR_IN
 path = true
 handles = []
 in_call = ""
+heap = "gated"
+heap_max = 16
 test_class = "normal"
 test = ["abiprobe:chdir /", "FILE TEST: sandtest"]
 order = "abiprobe"
@@ -227,10 +249,12 @@ since = "1.0"
 status = "stable"
 args = [{ name = "buf", type = "ptr_out", meaning = "where to" }, { name = "len", type = "len", meaning = "room" }]
 returns = "length"
-errors = ["ERROR_BUFFER_TOO_SMALL", "ERROR_INVALID_ADDRESS"]
+errors = ["ERROR_BUFFER_TOO_SMALL", "ERROR_INVALID_ADDRESS", "ERROR_OUT_OF_MEMORY"]
 path = false
 handles = []
 in_call = ""
+heap = "gated"
+heap_max = 16
 test_class = "normal"
 test = ["abiprobe:getcwd"]
 order = "abiprobe"
@@ -246,6 +270,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_ALREADY_EXISTS", "ERROR_BUFFER_TOO_SMALL
 path = true
 handles = []
 in_call = ""
+heap = "gated"
+heap_max = 32
 test_class = "normal"
 test = ["abiprobe:readdir /", "FILE TEST: dirtest"]
 order = "abiprobe"
@@ -261,6 +287,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_ALREADY_EXISTS", "ERROR_BUSY", "ERROR_IN
 path = true
 handles = []
 in_call = ""
+heap = "gated"
+heap_max = 112
 test_class = "normal"
 test = ["abiprobe:stat a missing file", "FILE TEST: dirtest"]
 order = "abiprobe"
@@ -276,6 +304,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_ALREADY_EXISTS", "ERROR_BUSY", "ERROR_IN
 path = true
 handles = []
 in_call = ""
+heap = "gated"
+heap_max = 64
 test_class = "stateful"
 test = ["abiprobe:SYS_MKDIR", "FILE TEST: dirtest"]
 order = "abiprobe"
@@ -287,10 +317,11 @@ since = "1.0"
 status = "stable"
 args = [{ name = "path", type = "ptr_in", meaning = "path" }, { name = "path_len", type = "len", meaning = "its length" }]
 returns = "0"
-errors = ["ERROR_ACCESS_DENIED", "ERROR_ALREADY_EXISTS", "ERROR_BUSY", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMENT", "ERROR_IO", "ERROR_IS_DIRECTORY", "ERROR_NOT_DIRECTORY", "ERROR_NOT_EMPTY", "ERROR_NOT_FOUND", "ERROR_NOT_PERMITTED", "ERROR_NO_SPACE", "ERROR_READ_ONLY"]
+errors = ["ERROR_ACCESS_DENIED", "ERROR_ALREADY_EXISTS", "ERROR_BUSY", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMENT", "ERROR_IO", "ERROR_IS_DIRECTORY", "ERROR_NOT_DIRECTORY", "ERROR_NOT_EMPTY", "ERROR_NOT_FOUND", "ERROR_NOT_PERMITTED", "ERROR_NO_SPACE", "ERROR_OUT_OF_MEMORY", "ERROR_READ_ONLY"]
 path = true
 handles = []
 in_call = ""
+heap = "split"
 test_class = "stateful"
 test = ["abiprobe:SYS_UNLINK", "FILE TEST: dirtest"]
 order = "abiprobe"
@@ -302,10 +333,12 @@ since = "1.0"
 status = "stable"
 args = [{ name = "line", type = "ptr_in", meaning = "the line being edited (shown by the console)" }, { name = "line_len", type = "len", meaning = "its length" }]
 returns = "key code"
-errors = ["ERROR_INTERRUPTED", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_HANDLE"]
+errors = ["ERROR_INTERRUPTED", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_HANDLE", "ERROR_OUT_OF_MEMORY"]
 path = false
 handles = []
 in_call = ""
+heap = "gated"
+heap_max = 16
 test_class = "blocking"
 test = ["IPC TEST: handletest"]
 order = "none: the line is only drawn on the console and the key comes from the keyboard - a swap gives no other result to compare"
@@ -321,6 +354,8 @@ errors = ["ERROR_BUFFER_TOO_SMALL", "ERROR_INVALID_ADDRESS", "ERROR_OUT_OF_MEMOR
 path = false
 handles = []
 in_call = ""
+heap = "gated"
+heap_max = 48
 test_class = "normal"
 test = ["abiprobe:tasks", "NOBKL TEST: famtest"]
 order = "abiprobe"
@@ -336,6 +371,7 @@ errors = ["ERROR_NOT_IMPLEMENTED"]
 path = false
 handles = []
 in_call = ""
+heap = "none"
 test_class = "normal"
 test = ["abiprobe:reserved number"]
 
@@ -350,6 +386,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_HANDLE", "ERROR_OUT_OF_MEMORY", 
 path = false
 handles = [{ reg = 0, kinds = ["ANY"], need = ["DUP"] }]
 in_call = ""
+heap = "gated"
+heap_max = 16
 test_class = "normal"
 test = ["abiprobe:gate", "abiprobe:dup", "FILE TEST: fdtest"]
 
@@ -364,6 +402,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE
 path = false
 handles = [{ reg = 0, kinds = ["ANY"], need = ["DUP"] }]
 in_call = ""
+heap = "gated"
+heap_max = 16
 test_class = "normal"
 test = ["abiprobe:gate", "abiprobe:dup2 to slot 15", "FILE TEST: fdtest"]
 order = "abiprobe"
@@ -379,6 +419,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE
 path = false
 handles = [{ reg = 0, kinds = ["ANY"], need = [] }]
 in_call = ""
+heap = "bounded"
+heap_max = 16
 test_class = "normal"
 test = ["abiprobe:gate", "abiprobe:seek on a pipe", "FILE TEST: fdtest"]
 order = "abiprobe"
@@ -394,6 +436,8 @@ errors = ["ERROR_INVALID_ADDRESS", "ERROR_OUT_OF_MEMORY"]
 path = false
 handles = []
 in_call = ""
+heap = "gated"
+heap_max = 32
 test_class = "normal"
 test = ["abiprobe:pipe", "FILE TEST: pipetest"]
 
@@ -403,11 +447,13 @@ name = "SYS_BRK"
 since = "1.0"
 status = "stable"
 args = [{ name = "addr", type = "u64", meaning = "new end of the heap (0 = ask)" }]
-returns = "the end"
+returns = "the end (unchanged when it cannot move – also when the kernel heap gate refuses)"
 errors = []
 path = false
 handles = []
 in_call = ""
+heap = "gated"
+heap_max = 160
 test_class = "normal"
 test = ["abiprobe:brk(0)", "FILE TEST: memtest"]
 
@@ -422,6 +468,8 @@ errors = ["ERROR_INVALID_ARGUMENT", "ERROR_OUT_OF_MEMORY"]
 path = false
 handles = []
 in_call = ""
+heap = "gated"
+heap_max = 160
 test_class = "normal"
 test = ["abiprobe:mmap 4 KiB", "FILE TEST: memtest"]
 order = "abiprobe"
@@ -437,6 +485,8 @@ errors = ["ERROR_INVALID_ARGUMENT"]
 path = false
 handles = []
 in_call = ""
+heap = "bounded"
+heap_max = 16
 test_class = "normal"
 test = ["abiprobe:munmap", "FILE TEST: memtest"]
 order = "abiprobe"
@@ -452,6 +502,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_HANDLE", "ERROR_OUT_OF_MEMORY", 
 path = false
 handles = [{ reg = 0, kinds = ["ANY"], need = ["DUP"] }]
 in_call = ""
+heap = "gated"
+heap_max = 16
 test_class = "normal"
 test = ["abiprobe:gate", "abiprobe:handle_dup(1, no rights)", "RIGHTS TEST: rightstest"]
 order = "abiprobe"
@@ -467,6 +519,7 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_HANDLE"]
 path = false
 handles = [{ reg = 0, kinds = ["ANY"], need = [] }]
 in_call = ""
+heap = "none"
 test_class = "normal"
 test = ["abiprobe:gate", "abiprobe:pipe kind", "RIGHTS TEST: rightstest"]
 
@@ -481,6 +534,8 @@ errors = ["ERROR_INVALID_ADDRESS", "ERROR_OUT_OF_MEMORY"]
 path = false
 handles = []
 in_call = ""
+heap = "gated"
+heap_max = 32
 test_class = "normal"
 test = ["abiprobe:channel_create", "IPC TEST: chantest"]
 
@@ -495,6 +550,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_CLOSED", "ERROR_INVALID_ADDRESS", "ERROR
 path = false
 handles = [{ reg = 0, kinds = ["CHANNEL"], need = ["SEND"] }]
 in_call = "handles in the message: TRANSFER"
+heap = "gated"
+heap_max = 48
 test_class = "normal"
 test = ["abiprobe:gate", "abiprobe:chan_send", "IPC TEST: chantest"]
 order = "abiprobe"
@@ -510,6 +567,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_BUFFER_TOO_SMALL", "ERROR_CLOSED", "ERRO
 path = false
 handles = [{ reg = 0, kinds = ["CHANNEL"], need = ["RECV"] }]
 in_call = ""
+heap = "gated"
+heap_max = 16
 test_class = "blocking"
 test = ["abiprobe:gate", "abiprobe:chan_recv", "IPC TEST: chantest"]
 order = "abiprobe"
@@ -525,6 +584,8 @@ errors = ["ERROR_INVALID_ARGUMENT", "ERROR_OUT_OF_MEMORY"]
 path = false
 handles = []
 in_call = ""
+heap = "gated"
+heap_max = 48
 test_class = "normal"
 test = ["abiprobe:shm_create", "IPC TEST: shmtest"]
 
@@ -539,6 +600,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE
 path = false
 handles = [{ reg = 0, kinds = ["SHM"], need = ["MAP_READ"], conds = [{ reg = 1, bit = 2, right = "MAP_WRITE" }] }]
 in_call = ""
+heap = "gated"
+heap_max = 256
 test_class = "normal"
 test = ["abiprobe:gate", "abiprobe:shm_map", "IPC TEST: shmtest"]
 order = "abiprobe"
@@ -554,6 +617,8 @@ errors = ["ERROR_ABI", "ERROR_ACCESS_DENIED", "ERROR_ALREADY_EXISTS", "ERROR_BUS
 path = true
 handles = []
 in_call = "handles in the map: DUP"
+heap = "gated"
+heap_max = 32
 test_class = "stateful"
 test = ["abiprobe:SYS_SPAWN_EX", "FILE TEST: dirtest"]
 order = "abiprobe"
@@ -569,6 +634,7 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_HANDLE"]
 path = false
 handles = [{ reg = 0, kinds = ["SHM"], need = [] }]
 in_call = ""
+heap = "none"
 test_class = "normal"
 test = ["abiprobe:gate", "abiprobe:shm_size", "IPC TEST: shmtest"]
 
@@ -583,6 +649,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_INTERRUPTED", "ERROR_INVALID_ADDRESS", "
 path = false
 handles = []
 in_call = "list: RECV / SEND (channel), READ / WRITE (pipe), RECV (interrupt), RECV (SCREEN: GUI input)"
+heap = "gated"
+heap_max = 16
 test_class = "blocking"
 test = ["abiprobe:wait_many with a bad list", "SVC TEST: irqtest"]
 order = "abiprobe"
@@ -598,6 +666,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_BUSY", "ERROR_INVALID_ARGUMENT", "ERROR_
 path = false
 handles = [{ reg = 0, kinds = ["HW_ROOT"], need = [] }]
 in_call = ""
+heap = "gated"
+heap_max = 16
 test_class = "hardware"
 test = ["abiprobe:gate", "SVC TEST: devtest"]
 order = "SVC TEST: devtest"
@@ -609,10 +679,12 @@ since = "1.0"
 status = "stable"
 args = [{ name = "h", type = "handle", meaning = "device" }, { name = "out", type = "ptr_out", meaning = "device record" }]
 returns = "0"
-errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_HANDLE"]
+errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_HANDLE", "ERROR_OUT_OF_MEMORY"]
 path = false
 handles = [{ reg = 0, kinds = ["DEVICE"], need = [] }]
 in_call = ""
+heap = "gated"
+heap_max = 16
 test_class = "hardware"
 test = ["abiprobe:gate", "SVC TEST: devtest"]
 order = "SVC TEST: devtest"
@@ -628,6 +700,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE
 path = false
 handles = [{ reg = 0, kinds = ["DEVICE"], need = ["MAP_READ"], conds = [{ reg = 2, bit = 2, right = "MAP_WRITE" }] }]
 in_call = ""
+heap = "gated"
+heap_max = 256
 test_class = "hardware"
 test = ["abiprobe:gate", "SVC TEST: devtest"]
 order = "SVC TEST: devtest"
@@ -643,6 +717,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_HANDLE", "ERROR_OUT_OF_MEMORY"]
 path = false
 handles = [{ reg = 0, kinds = ["DEVICE"], need = ["MAP_WRITE"] }]
 in_call = ""
+heap = "gated"
+heap_max = 16
 test_class = "hardware"
 test = ["abiprobe:gate", "SVC TEST: irqtest"]
 
@@ -657,6 +733,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_HANDLE"]
 path = false
 handles = [{ reg = 0, kinds = ["IRQ"], need = ["RECV"] }]
 in_call = ""
+heap = "bounded"
+heap_max = 16
 test_class = "hardware"
 test = ["abiprobe:gate", "SVC TEST: irqtest"]
 
@@ -671,6 +749,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_HANDLE", "ERROR_OUT_OF_MEMORY"]
 path = false
 handles = [{ reg = 0, kinds = ["DEVICE"], need = ["MAP_WRITE"] }]
 in_call = ""
+heap = "gated"
+heap_max = 64
 test_class = "hardware"
 test = ["abiprobe:gate", "SVC TEST: dmatest"]
 order = "SVC TEST: dmatest"
@@ -686,6 +766,7 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE
 path = false
 handles = [{ reg = 0, kinds = ["SHM"], need = [] }]
 in_call = ""
+heap = "none"
 test_class = "hardware"
 test = ["abiprobe:gate", "SVC TEST: dmatest"]
 
@@ -700,6 +781,8 @@ errors = ["ERROR_BUFFER_TOO_SMALL", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGU
 path = false
 handles = []
 in_call = ""
+heap = "gated"
+heap_max = 32
 test_class = "normal"
 test = ["abiprobe:sysinfo rights", "abiprobe:sysinfo of an unknown topic", "RIGHTS TEST: rightstest"]
 order = "abiprobe"
@@ -711,10 +794,11 @@ since = "1.0"
 status = "stable"
 args = [{ name = "h", type = "handle", meaning = "SYSCTL" }, { name = "op", type = "u64", meaning = "SYSCTL_*" }, { name = "arg", type = "u64", meaning = "argument" }, { name = "out", type = "handle", meaning = "where the text goes" }, { name = "name", type = "ptr_in", meaning = "snapshot name" }, { name = "name_len", type = "len", meaning = "its length" }]
 returns = "0"
-errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE"]
+errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE", "ERROR_OUT_OF_MEMORY"]
 path = false
 handles = [{ reg = 0, kinds = ["SYSCTL"], need = [] }]
 in_call = "output handle: WRITE (checked before the action); snapshot name copied and checked"
+heap = "split"
 test_class = "stateful"
 test = ["abiprobe:gate", "INIT TEST: dsfstest"]
 order = "INIT TEST: dsfstest"
@@ -726,10 +810,12 @@ since = "1.0"
 status = "stable"
 args = [{ name = "root", type = "handle", meaning = "HW_ROOT" }, { name = "class", type = "u64", meaning = "PCI class" }, { name = "nr", type = "u64", meaning = "index" }]
 returns = "bdf"
-errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE", "ERROR_NOT_FOUND"]
+errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE", "ERROR_NOT_FOUND", "ERROR_OUT_OF_MEMORY"]
 path = false
 handles = [{ reg = 0, kinds = ["HW_ROOT"], need = [] }]
 in_call = ""
+heap = "gated"
+heap_max = 16
 test_class = "hardware"
 test = ["abiprobe:gate", "USB TEST: usbtest"]
 order = "USB TEST: usbtest"
@@ -741,10 +827,12 @@ since = "1.0"
 status = "stable"
 args = [{ name = "h", type = "handle", meaning = "INPUT" }, { name = "events", type = "ptr_in", meaning = "events" }, { name = "n", type = "len", meaning = "how many" }]
 returns = "0"
-errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE"]
+errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE", "ERROR_OUT_OF_MEMORY"]
 path = false
 handles = [{ reg = 0, kinds = ["INPUT"], need = ["WRITE"] }]
 in_call = ""
+heap = "gated"
+heap_max = 16
 test_class = "hardware"
 test = ["abiprobe:gate", "USB TEST: inputtest"]
 order = "USB TEST: inputtest"
@@ -756,10 +844,12 @@ since = "1.0"
 status = "stable"
 args = [{ name = "blk", type = "handle", meaning = "BLK" }, { name = "chan", type = "handle", meaning = "ublk channel" }, { name = "buf", type = "handle", meaning = "shared buffer" }, { name = "info", type = "ptr_in", meaning = "disk record" }]
 returns = "disk number"
-errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE"]
+errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE", "ERROR_OUT_OF_MEMORY"]
 path = false
 handles = [{ reg = 0, kinds = ["BLK"], need = ["WRITE"] }, { reg = 1, kinds = ["CHANNEL"], need = ["SEND", "RECV", "TRANSFER"] }, { reg = 2, kinds = ["SHM"], need = ["MAP_READ"] }]
 in_call = ""
+heap = "gated"
+heap_max = 16
 test_class = "hardware"
 test = ["abiprobe:gate", "USB TEST: blktest"]
 order = "USB TEST: blktest"
@@ -775,6 +865,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_ALREADY_EXISTS", "ERROR_BUSY", "ERROR_IN
 path = true
 handles = []
 in_call = ""
+heap = "gated"
+heap_max = 32
 test_class = "normal"
 test = ["abiprobe:dir_open /", "FILE TEST: dirtest"]
 order = "abiprobe"
@@ -790,6 +882,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMEN
 path = false
 handles = [{ reg = 0, kinds = ["DIR"], need = [], conds = [{ reg = 3, bit = 1, right = "READ" }, { reg = 3, bit = 2, right = "WRITE" }] }]
 in_call = ""
+heap = "gated"
+heap_max = 16
 test_class = "normal"
 test = ["abiprobe:gate", "abiprobe:SYS_OPENAT", "FILE TEST: dirtest"]
 order = "abiprobe"
@@ -805,6 +899,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_BUFFER_TOO_SMALL", "ERROR_INVALID_ADDRES
 path = false
 handles = [{ reg = 0, kinds = ["DIR"], need = ["READ"] }]
 in_call = ""
+heap = "gated"
+heap_max = 32
 test_class = "normal"
 test = ["abiprobe:gate", "abiprobe:readdirat /", "FILE TEST: dirtest"]
 order = "abiprobe"
@@ -820,6 +916,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMEN
 path = false
 handles = [{ reg = 0, kinds = ["DIR"], need = ["READ"] }]
 in_call = ""
+heap = "gated"
+heap_max = 16
 test_class = "normal"
 test = ["abiprobe:gate", "abiprobe:statat bin", "FILE TEST: dirtest"]
 order = "abiprobe"
@@ -835,6 +933,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMEN
 path = false
 handles = [{ reg = 0, kinds = ["DIR"], need = ["WRITE"] }]
 in_call = ""
+heap = "gated"
+heap_max = 16
 test_class = "stateful"
 test = ["abiprobe:gate", "abiprobe:mkdirat without WRITE", "FILE TEST: dirtest"]
 order = "abiprobe"
@@ -846,10 +946,11 @@ since = "1.0"
 status = "stable"
 args = [{ name = "dir", type = "handle", meaning = "directory" }, { name = "path", type = "ptr_in", meaning = "path below it" }, { name = "path_len", type = "len", meaning = "its length" }]
 returns = "0"
-errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE"]
+errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE", "ERROR_OUT_OF_MEMORY"]
 path = false
 handles = [{ reg = 0, kinds = ["DIR"], need = ["WRITE"] }]
 in_call = ""
+heap = "split"
 test_class = "stateful"
 test = ["abiprobe:gate", "abiprobe:SYS_UNLINKAT", "FILE TEST: dirtest"]
 order = "abiprobe"
@@ -865,6 +966,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_BUFFER_TOO_SMALL", "ERROR_INVALID_ADDRES
 path = false
 handles = [{ reg = 0, kinds = ["DIR"], need = ["READ"] }]
 in_call = ""
+heap = "gated"
+heap_max = 80
 test_class = "normal"
 test = ["abiprobe:gate", "abiprobe:readdir_part /", "FILE TEST: dirtest"]
 order = "abiprobe"
@@ -880,6 +983,7 @@ errors = ["ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMENT"]
 path = false
 handles = []
 in_call = ""
+heap = "none"
 test_class = "normal"
 test = ["abiprobe:getrandom 16", "RNG TEST: rngtest"]
 order = "abiprobe"
@@ -895,6 +999,7 @@ errors = ["ERROR_INVALID_ADDRESS"]
 path = false
 handles = []
 in_call = ""
+heap = "none"
 test_class = "normal"
 test = ["abiprobe:time", "LKG TEST: timetest"]
 
@@ -905,10 +1010,12 @@ since = "1.0"
 status = "stable"
 args = [{ name = "h", type = "handle", meaning = "SETTIME" }, { name = "t_ms", type = "u64", meaning = "time (ms since 1970)" }, { name = "u_ms", type = "u64", meaning = "uncertainty" }, { name = "servers", type = "u64", meaning = "operators that agreed" }]
 returns = "TIME_SET_* bits"
-errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE", "ERROR_NOT_PERMITTED"]
+errors = ["ERROR_ACCESS_DENIED", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE", "ERROR_NOT_PERMITTED", "ERROR_OUT_OF_MEMORY"]
 path = false
 handles = [{ reg = 0, kinds = ["SETTIME"], need = ["WRITE"] }]
 in_call = ""
+heap = "gated"
+heap_max = 48
 test_class = "stateful"
 test = ["abiprobe:gate", "NTS TEST: timetest"]
 order = "NTS TEST: timetest"
@@ -924,6 +1031,7 @@ errors = ["ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMENT"]
 path = false
 handles = []
 in_call = ""
+heap = "none"
 test_class = "normal"
 test = ["abiprobe:time_bound", "NTS TEST: timetest"]
 order = "abiprobe"
@@ -939,6 +1047,7 @@ errors = ["ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HAND
 path = false
 handles = [{ reg = 0, kinds = ["SCREEN"], need = [] }]
 in_call = ""
+heap = "none"
 test_class = "normal"
 test = ["abiprobe:gate", "SCREEN TEST: screentest"]
 order = "SCREEN TEST: screentest"
@@ -954,6 +1063,8 @@ errors = ["ERROR_ACCESS_DENIED", "ERROR_BUSY", "ERROR_INVALID_ARGUMENT", "ERROR_
 path = false
 handles = [{ reg = 0, kinds = ["SCREEN"], need = ["WRITE"] }, { reg = 1, kinds = ["SHM"], need = ["MAP_READ"] }]
 in_call = ""
+heap = "bounded"
+heap_max = 16
 test_class = "stateful"
 test = ["abiprobe:gate", "SCREEN TEST: screentest"]
 order = "SCREEN TEST: screentest"
@@ -969,6 +1080,8 @@ errors = ["ERROR_BUSY", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMENT", "ERRO
 path = false
 handles = [{ reg = 0, kinds = ["SCREEN"], need = ["RECV"] }]
 in_call = ""
+heap = "bounded"
+heap_max = 16
 test_class = "stateful"
 test = ["abiprobe:gate", "SCREEN TEST: screentest"]
 order = "SCREEN TEST: screentest"

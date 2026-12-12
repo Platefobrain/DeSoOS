@@ -2,6 +2,88 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.90.16 — 2026-12-12 (whole-disk checksums in parts; MM TEST and oomtest follow the new growth)
+
+- v0.90.15 tests: TCG FAIL (47/50), KVM panic. MM TEST 9/10 expected the heap to grow by the whole 4 MiB – since
+  v0.90.15 the free block at the end is used first, so it grows by 4 MiB minus that block; the check failed, left
+  the 4 MiB block behind, and USER TEST then saw frames "leaked". Fixed: the test expects 4 MiB minus the free end
+  (`free_tail_bytes`).
+- The new `[HEAP]` line confirmed the cause of the v0.90.14 panic: at the 8 MiB allocation 42 MiB of the heap were
+  free, but in 416 pieces, the largest 6.7 MiB, the mapped end at 58 MiB. The block was a copy of a whole test disk
+  for its SHA-256 (`disk_sum` in DESOFS TEST 17–28). Now `desofs::disk_sha256` hashes the disk in 64 KiB parts; no
+  test needs one heap block of a disk's size.
+- FILE TEST 9 (oomtest), part 4: up to 512 sleeping children per push (64 were not enough to take the last 160 KiB
+  on TCG – "0 children" in the failure was printed after the cleanup), up to 900 children in all; the message says
+  how many there were.
+- `irq_read` is `bounded`, 16 KiB (was `none`): it allocated 32 B (`[MEM] none allocated: SYS_irq_read
+  alloc_max_b=32`) – not `readkey`, which v0.90.15 made `gated` anyway (it does copy the line).
+
+## v0.90.15 — 2026-12-12 (heap growth uses the free end; quotas of area calls, readkey gated)
+
+- v0.90.14 tests: KVM PASS (404, soak PASS); TCG panicked in DESOFS TEST 24/32 – "memory allocation of 8388608
+  bytes failed" (the 8 MiB RAM disk of the FAT32 case), with only ~10.5 MiB of the heap in use. `Heap::allocate`
+  grew the heap by the whole block size from its mapped end even when a free block already lay at the end: with
+  the end high up (a long-lived block left there after FILE TEST 9 filled the heap) 8 MiB more did not fit below
+  64 MiB, and the free room lower down was in smaller pieces. Now only what the end block lacks is mapped (the
+  pages merge with it); with a stricter alignment, once more the whole size.
+- **Quotas from the code where it gives more than the runs:** v0.90.14 KVM had `over_quota=1` – `shm_map` held
+  32 896 B, its quota was 32 KiB. A call that adds a memory area may double the process's area list (4097 × 24 B,
+  old and new at once – 144 KiB): `brk` 16 → 160 KiB (as `mmap`), `shm_map` 32 → 256 and `dev_map` 16 → 256 (they
+  also grow the list of shared mappings, up to 96 KiB more).
+- **`readkey` is `gated`, 16 KiB** (was `none`, as the plan listed it): with a line to redraw it copies the line
+  (up to 1 KiB) and keeps two copies while it waits – it allocates, and `none` means nothing. It gives the ticket
+  back while waiting (`heapgate::wait`, as a console `read`); `ERROR_OUT_OF_MEMORY` added to its errors. `/bin/sh`
+  waits 10 ms and asks again on that error instead of ending (it treated every error as end of input).
+- `[MEM] over quota: SYS_x held_max_b= quota_b=` and `[MEM] none allocated: SYS_x alloc_max_b=` name the rows behind
+  `over_quota` / `ungated_alloc` (`ungated_alloc=1` in v0.90.14 – most likely `readkey`; the next run says).
+- A refused allocation prints `[HEAP] allocation of N bytes failed: used, mapped, free blocks, the largest, at the
+  end` before the panic (sizes that could never fit not reported; at most 16 lines) – if it happens again, the log
+  says whether the heap was full or broken into pieces.
+
+## v0.90.14 — 2026-12-12 (syscalls reserve their kernel heap quota)
+
+The integration part of v0.91 (plan `V091-PLAN-ver10`, §6.2.4). MEM TEST, the per-run quota check and the mutants
+come next.
+
+- **`heap` in `abi/abi.toml`** for every syscall: `gated` (39, with `heap_max` – the calibrated quotas, e.g. `write`
+  256 KiB, `read` / `stat` 112, `mmap` 160, `open` / `mkdir` 64, most others 16–48), `bounded` (7: close, wait, kill,
+  munmap, seek, screen_present, screen_event – 16 KiB), `none` (15, and the reserved number), `split` (`sysctl`, `unlink`, `unlinkat`).
+  `seek`, `screen_present` and `screen_event` are `bounded`, not `none` as the plan listed them: they allocated
+  32–128 B in the calibration, and `none` means nothing at all. Newly gated calls got `ERROR_OUT_OF_MEMORY` in their
+  errors (`time_set`, `blk_attach`, `getcwd`, `dev_info`, `dev_find`, `input_inject`); `brk` is gated but reports a
+  refusal as its unchanged end (a program's allocator reads the result as an address), so it lists no such error.
+  The class is not in the locks – ABI 1.0 / 1.1 unchanged.
+- **`tools/abigen.py`**: the rules (every call has `heap`; `gated` ⇒ `heap_max` and `ERROR_OUT_OF_MEMORY`, except
+  `brk`; `bounded` ⇒ `heap_max`; `none` ⇒ none; `split` only on the three calls), the bounded sum (16 CPUs × the
+  largest `bounded` quota + 1024 processes × 1 KiB ≤ 4 MiB, half the kernel reserve), the tables `HEAP_CLASS` /
+  `HEAP_MAX_KIB` / `HEAP_SUM` in `abi_generated.rs`, the "Heap" column in `docs/abi/SYSCALLS.md`; 4 new mutations
+  (34).
+- **The gate** (`kernel/user/heapgate.rs`, `syscall_dispatch`): the hand list `allocates()` and the fixed 128 KiB
+  check are gone; a `gated` call reserves its quota once the sandbox and rights gate passed (refused =
+  `ERROR_OUT_OF_MEMORY`, nothing done); `sysctl` picks by action (restore 448 KiB, info / check / format / mount /
+  snapshot list / mount / delete 256, repair 64, snapshot create 32, stress 16, a RAM disk 16 + 3 KiB × MiB; sync /
+  unmount / reboot / halt bounded); `unlink` / `unlinkat` reserve 64 KiB once the mount is known to be DeSoFS
+  (`fs::remove_gated`; `FsError::OutOfMemory`).
+- **The ticket** lives in the process (`Process::heap_ticket`) and goes back exactly once: at the end of the call, in
+  `heapgate::cleanup` – the first thing `exit_current` does (exit, kill, an exception) – or by its Drop when the
+  process is freed.
+- **Unbounded waits give the ticket back** (`heapgate::wait`): pipe read / write, channel receive / blocking send,
+  a line from the console; the same bytes are reserved again after the wake, before any data is taken (refused –
+  `ERROR_OUT_OF_MEMORY`, the data stays; a pipe write that had written returns its count). `wait_many` gives it back
+  for good (`heapgate::wait_last`) – after the wake it needs no heap, so it is not refused there (the plan had a
+  refusal; this cannot fail a call for nothing, e.g. windowd's or usbd's main loop). `readkey` has no ticket – the
+  same function is then just the wait. Disk waits keep the ticket.
+- **FILE TEST 9** (`/bin/oomtest`, part 4): the heap is pushed to the gate with `mmap` (160 KiB quota) and then with
+  sleeping children until `spawn` (16 KiB, the smallest quota) is refused – only then are pipe and channel (32 KiB)
+  sure to be refused; with one fixed 128 KiB check for all calls this was not needed. Up to 800 children (was 600).
+- `heap::admit` removed (only reservations now); `[RESULT-MEM]` has `over_quota` (gated / bounded rows whose
+  clean-window peak is above the quota – reported, not yet a failure) instead of `over_admit`; new line `[MEM] gate:`;
+  ABI TEST 1/3 also checks the heap table and the bounded sum.
+- **MEM HOST TEST 5/6**: the reservation model has the add, the read of `used`, the read of the CPU lists and the check
+  as separate steps (a chunk from a CPU list or the heap, a free to a list or the heap); the limit is checked after
+  every step, also between the reads – 20 690 states. `heap.rs` says that `reserve()` and the model change together.
+  Still 404 tests.
+
 ## v0.90.13 — 2026-12-12 (NTP TEST: the number of ignored kiss-o'-death answers is not fixed)
 
 - **NTP TEST, NTP answers 8 and 9** (`user/tests/ntptest.rs`; case 121 in a KVM run): the server sends an

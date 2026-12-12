@@ -68,8 +68,19 @@ pub fn self_test() {
             return;
         }
     };
-    serial_println!("[ABI TEST] 1/3 kernel = description: ABI {}.{}, rights table ({} rows, {} numbers, {} reserved) byte for byte, {} syscall numbers and constants equal; the gate: {} handle arguments, {} cases PASS",
-        abi::ABI_MAJOR, abi::ABI_MINOR, rows, abi::SYSCALL_COUNT, abi::RESERVED.len(), n, abi::GATE.len(), gate);
+    // The heap classes (abi.toml `heap`): the generated table keeps the class rules and the
+    // bounded sum (at most half the kernel reserve) that tools/abigen.py checked.
+    if let Err(e) = super::heapgate::check_table() {
+        check!(false, "heap classes: {}", e);
+        return;
+    }
+    let count = |c: u8| abi::HEAP_CLASS.iter().filter(|&&x| x == c).count();
+    let (cpus, procs, sw, split, limit) = abi::HEAP_SUM;
+    let bmax = abi::HEAP_CLASS.iter().zip(abi::HEAP_MAX_KIB.iter()).filter(|(c, _)| **c == abi::HEAP_BOUNDED).map(|(_, q)| *q).max().unwrap_or(0).max(split);
+    serial_println!("[ABI TEST] 1/3 kernel = description: ABI {}.{}, rights table ({} rows, {} numbers, {} reserved) byte for byte, {} syscall numbers and constants equal; the gate: {} handle arguments, {} cases; heap classes {} gated / {} bounded / {} none / {} split, bounded at once {} KiB <= {} KiB PASS",
+        abi::ABI_MAJOR, abi::ABI_MINOR, rows, abi::SYSCALL_COUNT, abi::RESERVED.len(), n, abi::GATE.len(), gate,
+        count(abi::HEAP_GATED), count(abi::HEAP_BOUNDED), count(abi::HEAP_NONE), count(abi::HEAP_SPLIT),
+        cpus as u32 * bmax + procs as u32 * sw, limit);
 
     // 2. abiprobe – the program side of the same description.
     let opts = SpawnOptions { stdin: Some(alloc::vec::Vec::new()), capture: true, ..SpawnOptions::default() };

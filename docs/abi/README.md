@@ -118,6 +118,18 @@ order of headers and sections in the file does not matter. The loader also refus
    belongs, a length longer than the data, a handle number that does not exist), `<SUITE> TEST: <program>` (calls
    that need a privileged handle: the program uses them with real values and fails otherwise) or `none: <why>`.
 5. `status = "unstable"` entries never go into a lock and promise nothing.
+6. **Every call has a kernel heap class** (`heap`; `heap_max` in KiB, a multiple of 16) – what the kernel heap gate
+   does with it (`kernel/user/heapgate.rs`, [ARCHITECTURE](../ARCHITECTURE.md#kernel-heap)):
+
+   | `heap` | Meaning | Rules the host test checks |
+   |---|---|---|
+   | `gated` | reserves `heap_max` before it works; refused = `ERROR_OUT_OF_MEMORY`, nothing done | `heap_max`; `ERROR_OUT_OF_MEMORY` in `errors` – except `brk`, which reports a refusal as an unchanged end of the heap (its result is an address) and lists no such error |
+   | `bounded` | always works (close, wait, kill, munmap, seek...); holds at most `heap_max`, nothing while off the CPU | `heap_max`; all of them at once – 16 CPUs × the largest `heap_max` (16 KiB) + 1024 processes × 1 KiB – at most 4 MiB, half the kernel reserve |
+   | `none` | allocates nothing | no `heap_max` |
+   | `split` | the kernel picks per argument: `sysctl` by action, `unlink` / `unlinkat` by file system | only these three calls; `ERROR_OUT_OF_MEMORY` in `errors` |
+
+   The class is not in the locks (a call may move between classes within a major version, as `brk` and `time_set`
+   did); `docs/abi/SYSCALLS.md` has it in the "Heap" column.
 
 A broken rule is reported in plain words:
 
@@ -133,7 +145,8 @@ ABI 1.0 lock: FAILED (1 changes)
 1. The kernel: the call in `kernel/user/syscalls.rs` (a new number = the next free one), its row in
    `kernel/user/sysrights.rs`.
 2. `abi/abi.toml`: a `[[syscall]]` with `since = "1.1"`, its arguments, errors, `handles` (the same as the row),
-   `test_class`, `test` and `order`; `[abi] version = "1.1"`.
+   `test_class`, `test`, `order` and `heap` (+ `heap_max` – measured: `tests/memcal.sh`, `[MEM-CAL]` held × 1.5);
+   `[abi] version = "1.1"`.
 3. `python3 tools/abigen.py` (the generated files), `python3 tools/abigen.py --new-lock` (`abi/abi-1.1.lock`).
 4. The library wrapper in the fitting module of `sdk/libdeso/src/` and a probe in `user/tests/abiprobe.rs` (with an
    argument-order case `p.order("SYS_...", ...)` for 2 or more arguments).
@@ -146,16 +159,17 @@ ABI 1.0 lock: FAILED (1 changes)
 | | What |
 |---|---|
 | 1 locks | every `abi/abi-*.lock` is intact (each line's SHA-256 and the total) and matches the description – the human diff above on any difference; every frozen SDK `sdk/compat/abi-X.Y` equals its `sdk/compat/abi-X.Y.lock` file by file (`COMPAT CHANGED / ADDED / REMOVED: …`) |
-| 2 description | `abi.toml` is complete: no holes in the numbers, every argument typed, handle arguments match the rights rows, errors are `ERROR_*` constants, every stable entry has a test, every call with 2 or more arguments says where its argument order is tested, no value outside its type |
+| 2 description | `abi.toml` is complete: no holes in the numbers, every argument typed, handle arguments match the rights rows, errors are `ERROR_*` constants, every stable entry has a test, every call with 2 or more arguments says where its argument order is tested, no value outside its type; every call has a heap class by rule 6 and the `bounded` sum is at most 4 MiB |
 | 3 generator | two runs give the same bytes, and they are the files in the tree |
 | 4 code = description | the syscall numbers in `kernel/user/syscalls.rs`; the argument registers each dispatch arm reads = the number of arguments; `libdeso` defines no constant by hand (only the generated `abi.rs`) and re-exports `abi`; every test and order reference points at something that exists (probe label, suite, a program the suite runs that calls the function, a `p.order` case) |
-| 5 mutations | 30 changes, each must be caught: renumbered call, arguments swapped, argument type changed / added, right changed, error value changed, entry removed, added without a new minor, added as the next minor (1.2) without its lock, a line of the 1.1 lock edited, an entry of 1.1 renumbered, a hole in the numbers, an entry without a test, a test that does not exist, a suite that does not exist, a suite that does not run the program, a program that does not call the function, a 2-argument call without `order`, an order case missing in abiprobe, a lock line edited / removed, a generated file edited, a constant copied by hand into the library, a library constant not described, the library not re-exporting `abi`, the kernel renumbered, the kernel reading another argument, a file of the frozen SDK or its program edited, its lock edited |
+| 5 mutations | 34 changes, each must be caught: renumbered call, arguments swapped, argument type changed / added, right changed, error value changed, entry removed, added without a new minor, added as the next minor (1.2) without its lock, a line of the 1.1 lock edited, an entry of 1.1 renumbered, a hole in the numbers, an entry without a test, a test that does not exist, a suite that does not exist, a suite that does not run the program, a program that does not call the function, a 2-argument call without `order`, an order case missing in abiprobe, a lock line edited / removed, a generated file edited, a constant copied by hand into the library, a library constant not described, the library not re-exporting `abi`, the kernel renumbered, the kernel reading another argument, a file of the frozen SDK or its program edited, its lock edited, a `gated` call without `ERROR_OUT_OF_MEMORY`, a call without `heap`, a `none` call with `heap_max`, a `bounded` quota that puts the sum over 4 MiB |
 
 ABI TEST in QEMU is the kernel's half: `1/3` the kernel's rights table (`sysinfo rights`) byte for byte, the table's size,
 the reserved numbers without a row, every syscall number and constant value through its kernel path, and the kernel's
 gate itself (`sysrights::check_with`) on every handle argument of every row in turn – the others valid, this one
 missing or of a wrong kind (`ERROR_INVALID_HANDLE`), short of each right it needs or of a condition's right
-(`ERROR_ACCESS_DENIED`), all valid (passes): every handle argument of every row (36 in 1.1); `2/3` `/bin/abiprobe` – built on the
+(`ERROR_ACCESS_DENIED`), all valid (passes): every handle argument of every row (36 in 1.1); and the generated heap
+table (`HEAP_CLASS`, `HEAP_MAX_KIB`) keeps rule 6 and the `bounded` sum – the kernel's own check at start; `2/3` `/bin/abiprobe` – built on the
 generated constants, it puts a handle that does not exist into the first handle argument of every row
 (`ERROR_INVALID_HANDLE` – the later handles of a row, e.g. `SYS_BLK_ATTACH`'s channel and buffer, are reached only with
 real handles before them, which a program cannot get, so 1/3 does them), uses a handle without rights

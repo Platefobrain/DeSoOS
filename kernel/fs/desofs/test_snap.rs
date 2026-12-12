@@ -30,10 +30,7 @@ macro_rules! ensure {
 }
 
 fn disk_sum(d: usize) -> [u8; 32] {
-    let n = block::with_device(d, |x| x.sector_count()).unwrap_or(0);
-    let mut v = vec![0u8; (n as usize) * 512];
-    let _ = block::read(d, 0, &mut v);
-    super::sha256(&v)
+    super::disk_sha256(d)
 }
 
 fn snap_names(v: &Volume) -> Vec<String> {

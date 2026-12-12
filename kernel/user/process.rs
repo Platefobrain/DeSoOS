@@ -294,6 +294,11 @@ pub const ROLE_SERVICE: u8 = 1;
 pub const ROLE_DISKS: u8 = 2;
 
 pub struct Process {
+    /// The kernel heap ticket of the syscall this process is in (heapgate.rs) – one task per
+    /// process, so this is the task's ticket.  Some only inside a gated call (given back at
+    /// its end, before an unbounded wait, in `heapgate::cleanup` on exit; its Drop is the
+    /// backstop when the process is freed).
+    pub heap_ticket: Option<crate::memory::heap::HeapTicket>,
     /// Child of init (shell, services) – may dip into the process reserve.
     pub(super) trusted: bool,
     /// ROLE_PROGRAM / ROLE_SERVICE / ROLE_DISKS.
@@ -400,6 +405,7 @@ impl Process {
             stdin: None,
             stdout: None,
             stdout_creator: false,
+            heap_ticket: None,
             syscalls: 0,
             initial_rsp: super::USER_STACK_TOP,
             cwd: String::from("/"),

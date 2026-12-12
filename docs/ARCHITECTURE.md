@@ -113,28 +113,58 @@ part. Protection: NX, SMEP, SMAP, CR0.WP, W^X for programs.
 - Larger blocks and alignment > 16 (for example structures containing a `SpinLock`, which is aligned to a
   64 B cache line) go to a shared address-ordered list (first-fit, coalescing) under one lock – avoid this
   on hot paths.
-- The heap grows and returns pages from its end.
+- The heap grows and returns pages from its end. A block that does not fit maps only what the free block at the
+  end lacks (the new pages merge with it). First-fit cannot move blocks: after the heap was nearly full, a few
+  long-lived blocks left high up can split the free room so that no large block fits (seen in the tests: 42 MiB free
+  in 416 pieces, the largest 6.7 MiB) – so nothing allocates megabytes in one block (tests hash whole disks in parts,
+  `desofs::disk_sha256`). A refused allocation prints
+  `[HEAP] allocation of N bytes failed: used …, mapped …, free blocks (…, the largest …, at the end …)` (sizes that
+  could never fit are not reported, of the rest the first 16) – an infallible one panics right after.
 - **Rule: a hot allocator has no global lock per operation.** Why: a single heap lock once consumed 83% of
   CPU time on 16 cores.
 - **Kernel heap reserve (8 MiB).** An empty heap is a kernel panic (a stable Rust toolchain has no fallible `Box`
-  / `Arc`), so programs may fill the heap only up to 56 MiB: every syscall that makes the kernel allocate for the
-  caller (data copies, new objects, processes, memory areas, paths, text for the caller – `allocates()` in
-  `syscalls.rs`) is refused with `ERROR_OUT_OF_MEMORY` beforehand while less than the reserve plus 128 KiB is left
-  (`heap::admit`, lock-free: an atomic copy of the bytes in use, plus the bytes promised by reservations). A
-  **reservation** (`heap::reserve(bytes) -> Option<HeapTicket>`) promises room before the work starts: the bytes go
-  into `RESERVED` first (an atomic add), only then is `used` read and the limit checked, and on failure the bytes come
-  out again – so two callers never both get the same last bytes, and a caller preempted in the middle cannot check
-  against an old `used` (a holder allocates before it drops its ticket; the drop is a release on `RESERVED`, the
-  next add an acquire, so the next check sees those blocks); two callers at the very edge may both be refused. MEM
-  HOST TEST 5/6 checks a model of it: every interleaving of 3 tasks, the limit after every step, and the two broken
-  orders (read first, drop the ticket before allocating) caught;
-  the ticket gives the bytes back exactly once, when it is dropped (a give-back below zero is counted, never
-  wrapped). It allocates nothing – while the holder allocates, its blocks count twice, on the safe side. User so
-  far: the DeSoFS cache index (below). Calls that give memory back or need none (exit,
-  close, wait, kill, sleep, unlink, munmap) always work. The rest belongs to the kernel itself – the scheduler,
-  interrupts, process exit, services' own work. This covers every way a program can grow the heap at once (many
-  processes with many memory areas, blocked pipe writers, empty files, many objects – each with its own budget,
-  but all of them together could exceed the heap); the budgets stay as the first line.
+  / `Arc`), so programs may fill the heap only up to 56 MiB; the rest belongs to the kernel itself – the scheduler,
+  interrupts, process exit, services' own work.
+- **Reservations.** `heap::reserve(bytes) -> Option<HeapTicket>` promises room before the work starts: the bytes go
+  into `RESERVED` first (an atomic add), only then are `used` and the CPU lists' bytes read and the limit
+  (`used − cached + RESERVED + KERNEL_RESERVE ≤ 64 MiB`) checked, and on failure the bytes come out again – so two
+  callers never both get the same last bytes, and a caller preempted in the middle cannot check against an old `used`
+  (a holder allocates before it drops its ticket; the drop is a release on `RESERVED`, the next add an acquire, so the
+  next check sees those blocks); two callers at the very edge may both be refused. MEM HOST TEST 5/6 checks a model
+  of it: every interleaving of 3 tasks with the add, the two reads and the check as separate steps, the limit after
+  every step, and the two broken orders (read first, drop the ticket before allocating) caught – `reserve()` and the
+  model must change together. The ticket gives the bytes back exactly once, when it is dropped (a give-back below
+  zero is counted, never wrapped). It allocates nothing – while the holder allocates, its blocks count twice, on the
+  safe side. Users: every `gated` syscall (below) and the DeSoFS cache index (below).
+- **Syscall heap classes** (`abi/abi.toml` `heap`, generated `HEAP_CLASS` / `HEAP_MAX_KIB`, `user/heapgate.rs`;
+  the table with quotas is `docs/abi/SYSCALLS.md`): `gated` calls (40 – data copies, new objects, processes, memory
+  areas, paths, text for the caller) reserve their quota in `syscall_dispatch` once the sandbox and rights gate
+  passed – refused = `ERROR_OUT_OF_MEMORY` and nothing done (`brk` returns its unchanged end instead); `bounded` calls
+  (close, wait, kill, munmap, seek, irq_read, screen_present, screen_event) always work, hold at most 16 KiB and nothing while
+  off the CPU; `none` calls allocate nothing; `split` calls choose inside – `sysctl` by action (`heapgate::sysctl_need`:
+  restore 448 KiB, info / check / format / mount / snapshot list / mount / delete 256, repair 64, snapshot create 32,
+  stress 16, a RAM disk 16 + 3 KiB × its MiB; sync / unmount / reboot / halt bounded), `unlink` / `unlinkat` by the
+  file system once the mount is known (`fs::remove_gated`: DeSoFS 64 KiB, ramfs / FAT32 bounded). Quotas are the most
+  one call held at once in every calibration run (`[MEM-CAL]` clean windows and `[MEM-SWITCH]`) × 1.5, rounded up to
+  16 KiB – except where the code gives a larger bound than any run reached: a call that adds a memory area may
+  double the process's area list (up to 4097 × 24 B, the old and the new list at once – 144 KiB), so `mmap` and
+  `brk` have 160 KiB, and `shm_map` / `dev_map`, which also grow the list of shared mappings, 256 KiB. **The ticket lives in the process** (`Process::heap_ticket`, one task per process) and goes back exactly
+  once: at the end of `syscall_dispatch`; in `heapgate::cleanup`, the first thing `exit_current` does (exit, kill, a
+  CPU exception – every way out); by its Drop when the process is freed (only the backstop). **Unbounded waits give
+  it back** (`heapgate::wait`: a read from an empty pipe, a write to a full one, a receive from an empty channel, a
+  blocking send to a full one, a line or a key from the console): the ticket goes before the sleep and the same bytes are
+  reserved again after the wake, before any data is taken – refused = `ERROR_OUT_OF_MEMORY` (a short count for a pipe
+  write that had written), the data stays; a task told to exit does not reserve again. `wait_many` gives it back for
+  good (`heapgate::wait_last`): after the wake it only reads its objects' readiness, so a reservation there would
+  only fail a call that needs nothing. The check and the
+  sleep are one step under the scheduler lock (`WaitQueue::wait_until`), so no wake-up is lost; without a ticket
+  (a kernel task) it is just the wait. So 1000 sleeping readers hold no reservation and the others still
+  get theirs. Waits for the disk keep the ticket (they end on their own). **The bounded sum:** 16 CPUs × 16 KiB on
+  the CPU + 1024 processes × 1 KiB off it = 1.25 MiB, at most 4 MiB (half the reserve) – checked by
+  `tools/abigen.py` and by ABI TEST 1/3 at start.
+  This covers every way a program can grow the heap at once (many processes with many memory areas, blocked pipe
+  writers, empty files, many objects – each with its own budget, but all of them together could exceed the heap);
+  the budgets stay as the first line.
 - **Heap measurement (self-test build only, `memory/heapacct.rs`).** Per syscall, kernel task and CPU interrupts:
   `alloc` (bytes allocated by that task itself, exact), `rise` (highest allocated-minus-freed, approximate), and
   for the whole heap `LIVE` / `PEAK_LIVE` and `PEAK_USED`; at the end `[MEM]` and `[RESULT-MEM]`. **Rule: one entry
@@ -2327,7 +2357,7 @@ No program can take resources the kernel depends on – it gets an error or dies
 | ramfs (heap): file data + 384 B and the name per file / directory | 24 MiB | `ERROR_NO_SPACE` |
 | handles per process | 64 | `ERROR_TOO_MANY_HANDLES` |
 | mappings per process | 4 GiB (`brk` ≤ 1 GiB), 4096 areas | `ERROR_OUT_OF_MEMORY` |
-| kernel heap, all of the above together | programs stop 8 MiB before the 64 MiB maximum | allocating syscalls → `ERROR_OUT_OF_MEMORY` |
+| kernel heap, all of the above together | programs stop 8 MiB before the 64 MiB maximum; each `gated` call reserves its quota first | `gated` syscalls → `ERROR_OUT_OF_MEMORY` |
 | channel queue | 64 messages, 4 KiB + 8 handles each | `ERROR_WOULD_BLOCK` / blocking |
 | stack per process | 8 MiB | #PF → process killed |
 | shared memory object | 16 MiB | error |

@@ -7,9 +7,10 @@
 //   3. children that each map 4 KiB areas until refused, then wait: they are started
 //      until the kernel heap reaches its reserve – a child stopped short of the area limit,
 //      or spawn refused with ERROR_OUT_OF_MEMORY,
-//   4. with the heap at its reserve (this process maps areas until refused, then at
-//      once): pipe, channel, spawn are refused with ERROR_OUT_OF_MEMORY; getpid, uptime,
-//      sleep, close still work,
+//   4. with the heap at its reserve (this process maps areas until refused, then starts
+//      sleeping children until spawn is refused – spawn has the smallest heap quota, 16 KiB,
+//      so less than that is left – then at once): pipe, channel (32 KiB quotas) and spawn
+//      are refused with ERROR_OUT_OF_MEMORY; getpid, uptime, sleep, close still work,
 //   5. everything released (children end, messages and files gone): the heap comes back,
 //      pipe / channel / spawn work again.
 // Result: "oomtest: N checks OK, ..." and code 0, or the first failure and code 1.
@@ -32,7 +33,7 @@ entry!(main);
 const PER_DIR: u32 = 4096;
 /// Safety stops.
 const MAX_FILES: u32 = 500_000;
-const MAX_KIDS: usize = 600;
+const MAX_KIDS: usize = 900;
 /// The per-process area limit (vm.rs MAX_VMAS) minus the areas every process has.
 const AREA_LIMIT_NEAR: u32 = 4000;
 
@@ -278,29 +279,46 @@ fn main(args: Args) -> i32 {
     check!(n, h, !why.is_empty(), "{} children with {} areas each and the heap never reached its reserve", h.kids, last_areas);
 
     // 4. At the reserve.  The heap moves a little all the time (other tasks free and
-    // allocate a few hundred bytes), so before each call this process maps areas itself
-    // until refused – the heap is then exactly at the reserve – and the call right after
-    // must be refused too.  A call that still got through (the heap moved down in
-    // between) is kept, the push repeated, and the call tried again: at most 8 times.
+    // allocate a few hundred bytes), so before each call this process pushes the heap to the
+    // gate itself – maps areas until refused (mmap reserves 160 KiB, so up to that much may be
+    // left), then starts sleeping children until spawn is refused (spawn reserves 16 KiB, the
+    // smallest quota: less than that is left) – and the call right after must be refused too.
+    // A call that still got through (the heap moved down in between) is kept, the push
+    // repeated, and the call tried again: at most 8 times.
     let mut own = 0u32;
-    let push = |own: &mut u32| -> i64 {
+    let push = |own: &mut u32, h: &mut Held| -> i64 {
         loop {
             match mmap(4096, PROT_READ) {
                 Ok(_) => *own += 1,
+                Err(ERROR_OUT_OF_MEMORY) => break,
                 Err(e) => return e,
             }
             if *own >= 3 * AREA_LIMIT_NEAR {
                 return 0;
             }
         }
+        // A sleeping child holds only a few KiB of the heap: up to 160 KiB to fill.
+        for _ in 0..512 {
+            if h.kids >= MAX_KIDS {
+                return 0;
+            }
+            let pid = spawn("/bin/sleep", &["sleep", "3600000"], 0, STDIO);
+            if pid <= 0 {
+                return pid;
+            }
+            unsafe { (*core::ptr::addr_of_mut!(KIDS))[h.kids] = pid as u64 };
+            h.kids += 1;
+        }
+        0
     };
-    let own_stop = push(&mut own);
-    check!(n, h, own_stop == ERROR_OUT_OF_MEMORY, "own areas: {} after {}", error_name(own_stop), own);
+    let own_stop = push(&mut own, &mut h);
+    let kids_now = h.kids;
+    check!(n, h, own_stop == ERROR_OUT_OF_MEMORY, "own areas and sleepers: {} after {} areas, {} children (0 = the area or child limit came first)", error_name(own_stop), own, kids_now);
     let mut extra: [u64; 32] = [0; 32];
     let mut nextra = 0;
-    let refused = |what: &str, call: &mut dyn FnMut() -> Result<(u64, u64), i64>, own: &mut u32, extra: &mut [u64; 32], nextra: &mut usize| -> Result<u32, ()> {
+    let refused = |what: &str, call: &mut dyn FnMut() -> Result<(u64, u64), i64>, own: &mut u32, h: &mut Held, extra: &mut [u64; 32], nextra: &mut usize| -> Result<u32, ()> {
         for attempt in 1..=8u32 {
-            if push(own) != ERROR_OUT_OF_MEMORY {
+            if push(own, h) != ERROR_OUT_OF_MEMORY {
                 return Err(());
             }
             match call() {
@@ -316,8 +334,8 @@ fn main(args: Args) -> i32 {
         let _ = what;
         Err(())
     };
-    let rp = refused("pipe", &mut || pipe(), &mut own, &mut extra, &mut nextra);
-    let rc = refused("channel", &mut || channel_create(), &mut own, &mut extra, &mut nextra);
+    let rp = refused("pipe", &mut || pipe(), &mut own, &mut h, &mut extra, &mut nextra);
+    let rc = refused("channel", &mut || channel_create(), &mut own, &mut h, &mut extra, &mut nextra);
     let rs = refused(
         "spawn",
         &mut || {
@@ -332,6 +350,7 @@ fn main(args: Args) -> i32 {
             }
         },
         &mut own,
+        &mut h,
         &mut extra,
         &mut nextra,
     );

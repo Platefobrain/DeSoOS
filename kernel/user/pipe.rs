@@ -139,10 +139,13 @@ impl PipeEnd {
             if max == 0 {
                 return Ok(Vec::new());
             }
-            p.readable.wait_until(
+            // An unbounded wait: the call's heap ticket is given back while it sleeps and
+            // reserved again before the data is taken (heapgate::wait).
+            super::heapgate::wait(
+                &p.readable,
                 || p.len.load(Ordering::SeqCst) > 0 || p.writers.load(Ordering::SeqCst) == 0 || crate::sched::should_exit(),
                 None,
-            );
+            )?;
             if crate::sched::should_exit() {
                 return Err(ERROR_INTERRUPTED);
             }
@@ -176,10 +179,15 @@ impl PipeEnd {
                 p.wake_readers();
                 continue;
             }
-            p.writable.wait_until(
+            // Full pipe: the ticket is given back while it waits; refused after the wake =
+            // what was written so far, or ERROR_OUT_OF_MEMORY (the rest stays with the caller).
+            if let Err(e) = super::heapgate::wait(
+                &p.writable,
                 || p.len.load(Ordering::SeqCst) < PIPE_CAP || p.readers.load(Ordering::SeqCst) == 0 || crate::sched::should_exit(),
                 None,
-            );
+            ) {
+                return if done > 0 { Ok(done) } else { Err(e) };
+            }
             if crate::sched::should_exit() {
                 return if done > 0 { Ok(done) } else { Err(ERROR_INTERRUPTED) };
             }

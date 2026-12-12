@@ -586,8 +586,7 @@ impl BlockDevice for FlushFailDisk {
 }
 
 fn disk_sum(d: usize) -> [u8; 32] {
-    let blocks = crate::block::with_device(d, |x| x.sector_count()).unwrap_or(0) / 8;
-    sha256(&image(d, blocks))
+    super::disk_sha256(d)
 }
 
 pub fn t_format_mounted() -> T {
