@@ -2,6 +2,15 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.91.12 — 2026-12-13 (a write of 0 bytes to a directory is refused)
+
+- Review of v0.91.11 (9.7/10): `fs::write` with 0 bytes returned 0 for any existing path, a directory too, while a
+  write with data to a directory is IsADirectory. Not reachable from programs (`open` of a directory is
+  ERROR_IS_DIRECTORY, `write` on a directory handle ERROR_INVALID_HANDLE, no kernel caller writes 0 bytes) – the
+  two answers now agree: 0 bytes → 0 only for a file, IsADirectory for a directory.
+- FILE TEST 6/9 (ramfs chunks): `fs::write` of 0 bytes past the end leaves the size; a directory is refused with 0
+  and with 1 byte.
+
 ## v0.91.11 — 2026-12-12 (a write of 0 bytes changes nothing)
 
 - Review of v0.91.10 (9.6/10): a write of 0 bytes at an offset past the end grew a ramfs file to that offset

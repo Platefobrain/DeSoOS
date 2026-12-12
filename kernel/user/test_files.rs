@@ -189,6 +189,13 @@ nofiles --dir-ro /nd cp x.txt y.txt\nnofiles --dir /nd cp x.txt y.txt\ncat /nd/y
         }
         check!(crate::fs::truncate(path, 70_000).is_ok(), "truncate");
         check!(crate::fs::write(path, 139_999, &[7]) == Ok(1), "extend by writing");
+        // A write of 0 bytes past the end changes nothing; a directory is refused with or
+        // without data.
+        check!(crate::fs::write(path, 1_000_000, &[]) == Ok(0) && crate::fs::stat(path).map(|m| m.size).ok() == Some(140_000), "a write of 0 bytes past the end changed the file");
+        check!(crate::fs::mkdir("/ramchunk.dir").is_ok(), "mkdir /ramchunk.dir");
+        check!(crate::fs::write("/ramchunk.dir", 0, &[]) == Err(crate::fs::FsError::IsADirectory), "a write of 0 bytes to a directory: {:?}", crate::fs::write("/ramchunk.dir", 0, &[]));
+        check!(crate::fs::write("/ramchunk.dir", 0, b"x") == Err(crate::fs::FsError::IsADirectory), "a write of 1 byte to a directory: {:?}", crate::fs::write("/ramchunk.dir", 0, b"x"));
+        check!(crate::fs::remove("/ramchunk.dir").is_ok(), "remove /ramchunk.dir");
         let n = crate::fs::read(path, 69_000, &mut buf).unwrap_or(0);
         check!(n == 5000 && (0..1000).all(|i| buf[i] == pat(69_000 + i)) && buf[1000..].iter().all(|&b| b == 0), "after truncate + extend: old bytes, then zeros");
         let t0 = crate::time::ticks();
@@ -198,7 +205,7 @@ nofiles --dir-ro /nd cp x.txt y.txt\nnofiles --dir /nd cp x.txt y.txt\ncat /nd/y
         let ms = crate::time::ticks() - t0;
         check!(crate::fs::remove(path).is_ok(), "remove");
         check!(crate::fs::ramfs::bytes_used() == ram_a, "ramfs bytes after the chunk test: {} -> {}", ram_a, crate::fs::ramfs::bytes_used());
-        serial_println!("[FILE TEST]   ramfs chunks: 300 KiB pattern, edges, truncate + extend OK; 10 MiB of 4 KiB appends in {} ms", ms);
+        serial_println!("[FILE TEST]   ramfs chunks: 300 KiB pattern, edges, truncate + extend, a write of 0 bytes past the end, a directory refused with 0 and 1 byte OK; 10 MiB of 4 KiB appends in {} ms", ms);
     }
     serial_println!("[FILE TEST] 6/9 limits (processes, kernel memory reserve, ramfs, IPC buffers): {} PASS", out.trim());
 

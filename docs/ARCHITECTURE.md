@@ -729,7 +729,7 @@ execute `hlt`.
   far offset taking 609 KiB in one call (TCG); up to the ramfs limit (24 MiB, beyond the 8 MiB reserve) a single
   write could have taken past its ticket. The ramfs limit still counts the file's length, holes included. A write of
   0 bytes returns 0 and changes nothing whatever the offset (POSIX) – in `fs::write` for every file system (the file
-  must exist), in ramfs also directly; it used to grow the file to the offset (review of v0.91.10; fdtest part 6
+  must exist; a directory gets IsADirectory, as with data), in ramfs also directly; it used to grow the file to the offset (review of v0.91.10; fdtest part 6
   checks it through the syscall on ramfs and on DeSoFS). The data
   part (`FileData`: grow, shrink, read, write, to_vec) is `kernel/fs/ramfs_data.rs`, without kernel dependencies –
   `ramfs.rs` includes it and RAMFS HOST TEST compiles the same file on the host (chunk edges, 20000 random operations

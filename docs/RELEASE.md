@@ -322,6 +322,18 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.91.12 — 2026-12-13
+
+**Status: a write of 0 bytes to a directory is IsADirectory, like a write with data.**
+
+### Tests
+
+- TCG (2026-12-13): 604 s, **PASS** – 51/51 suites, 413 tests, ramfs host 4/4, MEM host 6/6, short soak PASS,
+  `quota_ok=yes`.
+- KVM (2026-12-13): 481 s, **PASS** – 51/51 suites, 413 tests, short soak PASS, `quota_ok=yes`.
+
+---
+
 ## v0.91.11 — 2026-12-12
 
 **Status: a write of 0 bytes returns 0 and changes nothing, on every file system (POSIX).**

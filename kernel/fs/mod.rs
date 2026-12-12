@@ -931,9 +931,13 @@ pub fn read(path: &str, offset: u64, buf: &mut [u8]) -> Result<usize> {
 
 pub fn write(path: &str, offset: u64, data: &[u8]) -> Result<usize> {
     // A write of 0 bytes returns 0 and changes nothing, whatever the offset (POSIX) – on every
-    // file system; the file must still be there.
+    // file system; the file must still be there, and be a file (a directory: IsADirectory, as
+    // for a write with data).
     if data.is_empty() {
-        return stat(path).map(|_| 0);
+        return match stat(path)?.kind {
+            FileType::File => Ok(0),
+            FileType::Directory => Err(FsError::IsADirectory),
+        };
     }
     with_fs_change(path, |c, p| c.write(p, offset, data), |fs, p| fs.write(p, offset, data))
 }
