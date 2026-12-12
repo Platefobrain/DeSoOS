@@ -137,7 +137,13 @@ part. Protection: NX, SMEP, SMAP, CR0.WP, W^X for programs.
   (LIVE at entry, the highest LIVE while it allocates); every allocation or free by anyone else during it is noise, and
   a window with at most 16 KiB of noise is a clean sample (peak − entry). Calls that never return or mostly wait (exit,
   wait, sleep, yield, readkey, wait_many, irq_read) do not take the window; one held over 2 s is taken over and its sample
-  dropped. Sub-rows `sysctl:<action>` and `unlink:<file system>`. `[MEM-CAL]` lines in every run; `tests/memcal.sh`
+  dropped. A clean window also gives `kept` – the call's own `run` at the end: what its allocations still held after
+  it returned (a cache, an object it created), not a buffer of the call; from the task's counters, so others cannot
+  add to it. **Switch-out:** when the scheduler takes the CPU from a task
+  in the middle of a syscall (it blocks, or an interrupt preempts it – kernel code is preemptible outside spinlocks),
+  what the call holds then (its `run`) goes to the row: `[MEM-SWITCH] SYS_x held_blocked_max_b=… held_preempted_max_b=…`.
+  A call that holds heap across a switch can be in progress in many tasks at once, not only on as many CPUs as there
+  are. Sub-rows `sysctl:<action>` and `unlink:<file system>`. `[MEM-CAL]` lines in every run; `tests/memcal.sh`
   (fw_cfg phase `memcal`, `/bin/memcal`) runs the heavy cases on a quiet system. The arithmetic – saturating additions, `LIVE`'s add and remove, the margin
   in i128, the overflow counters – is in `heapacct_math.rs`, one source: the kernel includes it and MEM HOST TEST compiles
   it for the build host (with a broken copy that must fail). Limits: no owner per block (no headers, a block table would change what is measured),
@@ -181,6 +187,10 @@ zeroing and no TLB shootdown).
 - **Protection:** `PROT_READ`, `PROT_READ | PROT_WRITE`, or `0` (`PROT_NONE` – a reserved range, never mapped: every
   access is a #PF, a kernel copy is `ERROR_INVALID_ADDRESS`). Pages are never executable.
 - `munmap` skips stretches without a page table (2 MiB / 1 GiB / 512 GiB) instead of walking every page.
+- `munmap` allocates nothing: it changes the area list in place, and the room for the one extra area a hole makes is
+  kept by every insert (`mmap`, which may be refused). It must work with a full kernel heap – it gives memory back –
+  and a copy of the list was up to 4096 × 24 B = 96 KiB. The list grows by doubling, but never past 4097 entries
+  (plain `reserve` would double 4096 to 8192 = 192 KiB).
 - `munmap` (and a shrinking `brk`) frees the page tables, directories and PDPTs that are left without any entry
   in the unmapped range (`AddressSpace::prune`), then reloads CR3 on this CPU so no cached entry points at a freed
   table (other CPUs load another CR3 whenever they leave the process). Before v0.67.0 they stayed until the process

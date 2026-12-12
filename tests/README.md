@@ -155,9 +155,12 @@ HANG (no line for 5 minutes), 3 QEMU ended by itself, 4 too long.
 another, each case 5 times – files on DeSoFS and ramfs (64 KiB pieces, 200 files listed in parts), spawn of a small and
 the largest program and with many arguments, channels with the largest message and handles, a full pipe, mmap /
 munmap 16 MiB, shared memory, `tasks`, `sysinfo`, `wait_many`, the sysctl actions (info, sync, snapshots, unmount /
-check / mount, format and repair on a RAM disk), kill and wait. The kernel's heap measurement keeps, for every syscall
+check / mount, snapshot restore on the unmounted volume, RAM disks of 1, 64 and 128 MiB with the heap before /
+after each – `[MEMCAL] ramdisk N MiB: heap +X KiB` – format and repair on one), kill and wait. The kernel's heap measurement keeps, for every syscall
 and for the sub-rows `sysctl:<action>` and `unlink:<file system>`, the most heap one call held at once in a clean
-window (no other allocation or free during it beyond 16 KiB): `[MEM-CAL] SYS_x held_max_b=… clean=… noisy=…`. The
+window (no other allocation or free during it beyond 16 KiB) and what was still there when it returned:
+`[MEM-CAL] SYS_x held_max_b=… clean=… noisy=… kept_max_b=…`; and what a call held when its task left the CPU in the
+middle (blocked or preempted): `[MEM-SWITCH] SYS_x held_blocked_max_b=… held_preempted_max_b=…`. The
 same lines come from every self-test run and soak (more calls, fewer clean windows). The numbers are the input for
 the v0.91 heap quotas. Log `logs/memcal.log`, the lines largest first `logs/memcal-result.txt`; exit code 0 done, 1
 FAIL, 2 HANG, 3 QEMU ended by itself, 4 too long.

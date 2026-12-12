@@ -985,6 +985,12 @@ fn schedule() {
         },
     };
     QUANTUM[me].store(QUANTUM_TICKS, Ordering::Relaxed);
+    // Heap measurement: what the current task's syscall holds as it leaves the CPU.
+    // A task that is ending (Dead) is not counted – its call never returns.
+    #[cfg(selftest)]
+    if cur.state != State::Dead {
+        crate::memory::heapacct::on_switch_out(&cur.heapacct, cur.state == State::Blocked);
+    }
     // The picked task may still be leaving another CPU (woken or
     // put back in the queue right before its switch) – wait until that CPU
     // saves its registers (it clears the flag without the scheduler lock: a few hundred ns).

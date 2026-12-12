@@ -2,6 +2,30 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.90.8 — 2026-12-12 (heap measurement before the quotas: kept, switch-out; munmap without heap)
+
+The first part of v0.91.0 (plan `V091-PLAN-ver5`, §4 and §6.2): what the calibration did not say yet. Self-test build
+only, except `munmap`.
+
+- **`kept`** (`kernel/memory/heapacct.rs`): a clean window also records the call's own `run` at the end – what its
+  allocations still held after it returned (a cache, an object), not a buffer of the call. `[MEM-CAL] … kept_max_b=…
+  kept_max_kib=…`. (First taken from LIVE at the end minus LIVE at entry; another CPU's allocation counted in LIVE but
+  not yet as noise when the window closed showed up as `kept` of calls that allocate nothing – `uptime` 64 KiB.)
+  For `write` / `unlink` / `open` on DeSoFS (held 599 / 537 / 281 KiB) it separates the cache index from the commit.
+- **Switch-out** (`heapacct::on_switch_out`, called from `sched::schedule` for a task that is not ending): what the
+  current syscall holds when its task leaves the CPU – blocked or preempted. `[MEM-SWITCH] SYS_x switched_calls=…
+  held_blocked_max_b=… held_preempted_max_b=…` for every row where it was above 0. Kernel code is preemptible outside
+  spinlocks, so a call that holds heap across a switch is not bounded by the number of CPUs – the sum in the plan
+  (§5 B) needs these numbers.
+- **`munmap` allocates nothing** (`kernel/user/vm.rs`, also the normal image): it changed the area list through a copy
+  (`out`, up to 4096 × 24 B = the 96 KiB the calibration found); now it changes the list in place, and every `insert`
+  (`mmap`, which may be refused) keeps room for one more area, so the hole a `munmap` cuts needs no heap. The list
+  doubles as before but never past 4097 entries (with room for one more, plain `reserve` doubled 4096 to 8192: `mmap`
+  192 KiB in the first run).
+- `/bin/memcal`: `snapshot restore` on the unmounted volume (every round), RAM disks of 1, 64 and 128 MiB with
+  `[MEMCAL] ramdisk N MiB: heap +X KiB` (the frame list: 2 KiB a MiB). `tests/memcal.sh` shows the `[MEM-SWITCH]`
+  and ramdisk lines too. Still 404 tests.
+
 ## v0.90.7 — 2026-12-10 (kernel heap calibration: how much heap one call holds at once)
 
 The first step of v0.91 (kernel heap quotas). The measurement of v0.90.4 showed that neither `alloc` nor `rise` says

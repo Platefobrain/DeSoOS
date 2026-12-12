@@ -170,11 +170,21 @@ impl ProcMem {
     }
 
     /// Adds an area in its place in the sorted list – ERROR_OUT_OF_MEMORY at MAX_VMAS
-    /// areas or when the kernel heap has no room (nothing is changed then).
+    /// areas or when the kernel heap has no room (nothing is changed then).  Room for one
+    /// more is kept as well: a munmap that cuts a hole (one area more) then needs no heap.
     fn insert(&mut self, v: Vma) -> Result<(), i64> {
         use super::syscalls::ERROR_OUT_OF_MEMORY;
-        if self.vmas.len() >= MAX_VMAS || self.vmas.try_reserve(1).is_err() {
+        if self.vmas.len() >= MAX_VMAS {
             return Err(ERROR_OUT_OF_MEMORY);
+        }
+        // Doubling as Vec does, but never past MAX_VMAS + 1 (4097 × 24 B): reserve() alone
+        // would double 4096 to 8192 – 192 KiB of heap for a list that never gets that long.
+        let (len, cap) = (self.vmas.len(), self.vmas.capacity());
+        if len + 2 > cap {
+            let want = (cap * 2).max(len + 2).max(4).min(MAX_VMAS + 1);
+            if self.vmas.try_reserve_exact(want - len).is_err() {
+                return Err(ERROR_OUT_OF_MEMORY);
+            }
         }
         let i = self.vmas.partition_point(|o| o.start < v.start);
         self.vmas.insert(i, v);
@@ -408,6 +418,9 @@ impl ProcMem {
     /// releases faulted-in pages.  A shared area only as a whole
     /// (the range covers it) – partially: ERROR_INVALID_ARGUMENT.  Cutting a hole in
     /// the middle of an area makes two of them – at MAX_VMAS: ERROR_OUT_OF_MEMORY.
+    /// The list is changed in place: munmap must work with a full kernel heap (it gives
+    /// memory back), so it allocates nothing – the room for the extra area of a hole was
+    /// kept by `insert` (a copy of the list would be up to MAX_VMAS × 24 B = 96 KiB).
     pub fn munmap(&mut self, space: &mut AddressSpace, addr: u64, len: u64) -> Result<(), i64> {
         use super::syscalls::{ERROR_INVALID_ARGUMENT, ERROR_OUT_OF_MEMORY};
         if addr % PAGE != 0 || len == 0 || addr < MMAP_BASE {
@@ -420,8 +433,7 @@ impl ProcMem {
         }
         // A hole inside one area: one area more (at most one – areas do not overlap).
         let splits = self.vmas.iter().any(|v| v.kind == VmaKind::Mmap && v.start < addr && v.end > end);
-        let mut out = Vec::new();
-        if (splits && self.vmas.len() >= MAX_VMAS) || out.try_reserve(self.vmas.len() + 1).is_err() {
+        if splits && (self.vmas.len() >= MAX_VMAS || (self.vmas.capacity() == self.vmas.len() && self.vmas.try_reserve(1).is_err())) {
             return Err(ERROR_OUT_OF_MEMORY);
         }
         for v in self.vmas.iter().filter(|v| shared_hit(v)) {
@@ -430,22 +442,36 @@ impl ProcMem {
             self.shared.retain(|(s, _)| *s != v.start);
         }
         self.vmas.retain(|v| !shared_hit(v));
-        for v in self.vmas.drain(..) {
+        let mut i = 0;
+        while i < self.vmas.len() {
+            let v = self.vmas[i];
             if v.kind != VmaKind::Mmap || v.end <= addr || v.start >= end {
-                out.push(v);
+                i += 1;
                 continue;
-            }
-            if v.start < addr {
-                out.push(Vma { end: addr, ..v });
-            }
-            if v.end > end {
-                out.push(Vma { start: end, ..v });
             }
             let (a, b) = (v.start.max(addr), v.end.min(end));
             unmap_range(space, a, b);
             self.mapped -= b - a;
+            match (v.start < addr, v.end > end) {
+                // A hole: the left part stays here, the right part goes right after it.
+                (true, true) => {
+                    self.vmas[i].end = addr;
+                    self.vmas.insert(i + 1, Vma { start: end, ..v });
+                    i += 2;
+                }
+                (true, false) => {
+                    self.vmas[i].end = addr;
+                    i += 1;
+                }
+                (false, true) => {
+                    self.vmas[i].start = end;
+                    i += 1;
+                }
+                (false, false) => {
+                    self.vmas.remove(i);
+                }
+            }
         }
-        self.vmas = out;
         // Tables left without any entry go too (a later access maps them again).
         if space.prune(addr, end) > 0 {
             space.flush_if_active();

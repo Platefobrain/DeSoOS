@@ -8,8 +8,9 @@
 // read, stat, mkdir, readdir_part of 200 files, unlink; spawn / spawn_ex (a small program, the
 // largest one, many arguments); channels (the largest message, with handles); a full pipe;
 // mmap / munmap 16 MiB; shared memory; tasks, sysinfo, wait_many; every sysctl action it may
-// run on the test disk (info, check, snapshots, sync, unmount / mount, a RAM disk: format,
-// repair); close, kill, wait.  An error is printed and the next case goes on – the numbers of
+// run on the test disk (info, check, snapshots and their restore, sync, unmount / mount, RAM
+// disks of 1, 64 and 128 MiB – heap before / after each printed – format, repair on one);
+// close, kill, wait.  An error is printed and the next case goes on – the numbers of
 // the calls that worked still count.  Exit 0 = every case was tried; 1 = no SYSCTL handle or
 // the disk is not the test disk.
 #![no_std]
@@ -77,6 +78,14 @@ fn sysctl_text(op: u64, arg: u64, name: Option<&str>) -> Result<String, i64> {
         return Err(rc);
     }
     Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// heap_used from `sysinfo counters` (bytes; 0 when missing).
+fn heap_used() -> u64 {
+    info_text("counters")
+        .lines()
+        .find_map(|l| l.strip_prefix("heap_used ").and_then(|v| v.trim().parse().ok()))
+        .unwrap_or(0)
 }
 
 fn info_text(topic: &str) -> String {
@@ -351,6 +360,10 @@ fn sysctls() {
             err("sysctl snapshot delete", e);
         }
     }
+    // A snapshot to go back to: restored on the unmounted volume in every round (snapshots stay).
+    if let Err(e) = sysctl_text(SYSCTL_SNAPSHOT_CREATE, 0, Some("rst")) {
+        err("sysctl snapshot create rst", e);
+    }
     for _ in 0..REPS {
         if let Err(e) = sysctl_text(SYSCTL_DESOFS_UNMOUNT, 0, None) {
             err("sysctl desofs unmount", e);
@@ -359,12 +372,37 @@ fn sysctls() {
         if let Err(e) = sysctl_text(SYSCTL_DESOFS_CHECK, 0, None) {
             err("sysctl desofs check", e);
         }
+        match sysctl_text(SYSCTL_SNAPSHOT_RESTORE, SYSCTL_YES, Some("rst")) {
+            Ok(t) if t.contains("back to snapshot") => {}
+            Ok(t) => {
+                unsafe { ERRORS += 1 };
+                println!("[MEMCAL] sysctl snapshot restore: {:?}", t.trim());
+            }
+            Err(e) => err("sysctl snapshot restore", e),
+        }
         if let Err(e) = sysctl_text(SYSCTL_DESOFS_MOUNT, 0, None) {
             err("sysctl desofs mount", e);
         }
     }
-    // A RAM disk of its own: format and repair there (never on a real disk).
-    match sysctl_text(SYSCTL_RAMDISK, 64, None) {
+    // RAM disks of 1, 64 and 128 MiB: the kernel keeps a list of their frames on the heap
+    // (8 B a page = 2 KiB a MiB, for good) – heap_used before / after shows it per size.
+    let mut fmt_disk = None;
+    for mib in [1u64, 64, 128] {
+        let before = heap_used();
+        let r = sysctl_text(SYSCTL_RAMDISK, mib, None);
+        let after = heap_used();
+        println!("[MEMCAL] ramdisk {} MiB: heap +{} KiB (expected about {} KiB)", mib, after.saturating_sub(before) / 1024, 2 * mib);
+        match r {
+            Ok(t) => {
+                if mib == 64 {
+                    fmt_disk = Some(t);
+                }
+            }
+            Err(e) => err("sysctl ramdisk", e),
+        }
+    }
+    // Format and repair on the 64 MiB one (never on a real disk).
+    match fmt_disk.ok_or(-1i64) {
         Ok(t) => match t.strip_prefix("disk ").and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<u64>().ok()) {
             Some(n) => {
                 for _ in 0..REPS {
@@ -378,7 +416,7 @@ fn sysctls() {
             }
             None => println!("[MEMCAL] sysctl ramdisk: {:?}", t.trim()),
         },
-        Err(e) => err("sysctl ramdisk", e),
+        Err(_) => {}
     }
 }
 

@@ -322,6 +322,42 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.90.8 — 2026-12-12
+
+**Status: heap measurement before the v0.91 quotas (`kept`, switch-out) and `munmap` without heap. Self-test build
+only, except `munmap` and the area list. Two runs PASS (the second with two fixes).**
+
+### What is new (details: `CHANGELOG.md`)
+
+- `[MEM-CAL] … kept_max_b=…`: what stayed after a call.
+- `[MEM-SWITCH] SYS_x held_blocked_max_b=… held_preempted_max_b=…`: what a call held when its task left the CPU.
+- `munmap` changes the area list in place – no heap (was up to 96 KiB).
+- `/bin/memcal`: snapshot restore, RAM disks of 1 / 64 / 128 MiB.
+
+### Tests
+
+- First run: `tests/test.sh` TCG **PASS** 572 s, KVM **PASS** 464 s, 404 tests; `tests/memcal.sh` **DONE**, 0 errors.
+  - `munmap`: `alloc_max` 0 in every run (was 96 KiB). But `mmap` went from 120 to 192 KiB: keeping room for one more
+    area doubled the list from 4096 to 8192 entries – fixed (never past 4097).
+  - Switch-out: preempted calls do hold heap – `write` 86 KiB, `read` 64, `sysctl:snapshot_list` 58, `open` /
+    `unlink:desofs` / `mkdir` 21–25, `shm_create` 16 (soak / self-tests); blocked: `sysctl:snapshot_restore` 301 KiB,
+    `write` 160, `stat` / `read` 69. All of them are calls that will reserve their quota. The calls that must always
+    work hold nearly nothing at a switch (`unlink:ramfs` 144 B; `close`, `kill`, `wait`, `munmap` never above 0).
+  - `kept`: `unlink:desofs` 256 KiB and `open` 128 (the DeSoFS cache index growing), `write` 64–128,
+    `sysctl:ramdisk` exactly 2 KiB a MiB (`[MEMCAL] ramdisk 1 / 64 / 128 MiB: heap +2 / +128 / +256 KiB`). In the soak
+    `uptime` showed 64 KiB `kept` – another CPU's allocation counted in LIVE but not yet as noise; fixed (`kept` from
+    the call's own `run`).
+- Second run (with both fixes): `tests/test.sh` TCG **PASS** 568 s, KVM **PASS** 467 s, 404 tests; `tests/memcal.sh`
+  **DONE**, 0 errors. `mmap` 96 KiB (the list at most 4097 entries), `munmap` 0; `uptime` and other calls that
+  allocate nothing show no `kept` any more; the largest `kept`: `write` 256 KiB and `unlink:desofs` 256 (soak /
+  memcal), `sysctl:ramdisk` 2 KiB a MiB, `open` 128. Calls that must always work hold 0 at every switch in this run.
+  The plan's sum for them is corrected for preemption (`V091-PLAN-ver6`): 16 CPUs × 16 KiB on the CPU + 1024
+  processes × at most 1 KiB at a switch ≈ 1.3 MiB, under half the reserve.
+- Before delivery: the kernel type-checked with and without `--cfg selftest` (no warnings); `/bin/memcal` type-checked
+  against libdeso (no warnings).
+
+---
+
 ## v0.90.7 — 2026-12-10
 
 **Status: the kernel heap calibration (how much heap one syscall holds at once) – the input for the v0.91 quotas.

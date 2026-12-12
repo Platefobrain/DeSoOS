@@ -19,6 +19,14 @@
 // * `LIVE` – bytes handed to callers (all CPUs), `PEAK_LIVE` – its highest value,
 //   `PEAK_USED` – the highest heap `used` (blocks in the CPU lists included).
 // * a table per syscall number: calls, sum of `alloc`, highest `alloc`, highest `rise`.
+// * calibration (clean windows, below): `held` – the most one call held at once – and `kept` –
+//   what the call's own allocations still held when it returned (its `run` at the end, not
+//   below 0: a cache or object that stays, not a buffer of the call).  From the task's own
+//   counters, so other tasks cannot add to it.
+// * the switch-out check: what a call held (its `run`) when its task left the CPU in the
+//   middle of the call – blocked (it waits for something) or preempted (an interrupt took
+//   the CPU).  Either way another task can start the same call meanwhile, so a call that
+//   holds heap across a switch is not bounded by the number of CPUs.
 //
 // The one rule that keeps the numbers right: the counters are updated ONLY at the two
 // entries of the allocator, `GlobalAlloc::alloc` and `GlobalAlloc::dealloc` – once per
@@ -89,6 +97,11 @@ pub struct TaskCounters {
     /// `unlink:<file system>`.
     nr: AtomicU32,
     sub: AtomicU32,
+    /// The current call: the most it held when its task left the CPU – blocked / preempted –
+    /// and how many times it left.
+    sw_block: AtomicU64,
+    sw_preempt: AtomicU64,
+    sw_n: AtomicU32,
 }
 
 impl TaskCounters {
@@ -100,6 +113,9 @@ impl TaskCounters {
             in_call: AtomicBool::new(false),
             nr: AtomicU32::new(0),
             sub: AtomicU32::new(0),
+            sw_block: AtomicU64::new(0),
+            sw_preempt: AtomicU64::new(0),
+            sw_n: AtomicU32::new(0),
         }
     }
 
@@ -175,6 +191,24 @@ pub fn on_free(size: usize) {
         charge(size, false);
         cal_note(size, None);
     });
+}
+
+/// The scheduler is switching task `t` out (schedule(), scheduler lock held, IF = 0):
+/// `blocked` – it waits (block_current), otherwise it was preempted or yielded.  Inside a
+/// syscall: what the call holds now (its `run`, not below 0) goes to its switch maxima.
+/// Atomics only – no lock, no allocation.
+pub fn on_switch_out(t: &TaskCounters, blocked: bool) {
+    if !t.in_call.load(Relaxed) {
+        return;
+    }
+    let held = t.call.get().run.max(0) as u64;
+    if blocked {
+        t.sw_block.fetch_max(held, Relaxed);
+    } else {
+        t.sw_preempt.fetch_max(held, Relaxed);
+    }
+    let n = t.sw_n.load(Relaxed);
+    t.sw_n.store(n.saturating_add(1), Relaxed);
 }
 
 /// To the interrupt counters of this CPU, or to the current task.  IF = 0.
@@ -265,13 +299,35 @@ fn cal_try_own(t: &TaskCounters, nr: u64) {
     }
 }
 
-/// call_end: the sample (held bytes, noise) if this call still owns the window.  IF = 0.
-fn cal_release(t: &TaskCounters) -> Option<(u64, u64)> {
+/// One clean-window sample: held at once, noise, kept at the end (the call's `run`).
+#[derive(Clone, Copy)]
+struct CalSample {
+    held: u64,
+    noise: u64,
+    kept: u64,
+}
+
+/// call_end: the sample if this call still owns the window.  IF = 0.
+fn cal_release(t: &TaskCounters) -> Option<CalSample> {
     if CAL_OWNER.load(Relaxed) != me(t) {
         return None;
     }
-    let sample = (CAL_PEAK.load(Relaxed).saturating_sub(CAL_ENTRY.load(Relaxed)), CAL_NOISE.load(Relaxed));
+    // `kept` from the task's own `run`, not from LIVE: another CPU may have counted an
+    // allocation in LIVE and not yet as noise when this window closes.
+    let sample = CalSample {
+        held: CAL_PEAK.load(Relaxed).saturating_sub(CAL_ENTRY.load(Relaxed)),
+        noise: CAL_NOISE.load(Relaxed),
+        kept: t.call.get().run.max(0) as u64,
+    };
     CAL_OWNER.compare_exchange(me(t), 0, Relaxed, Relaxed).ok().map(|_| sample)
+}
+
+/// The switch-out numbers of one call (call_end).
+#[derive(Clone, Copy, Default)]
+struct SwSample {
+    block: u64,
+    preempt: u64,
+    n: u32,
 }
 
 /// Next to `USED.store` in the heap (under the heap lock): the highest `used`.
@@ -373,6 +429,13 @@ struct Row {
     cal_max: AtomicU64,
     cal_n: AtomicU64,
     cal_noisy: AtomicU64,
+    /// The most still there at the end of a clean window.
+    kept_max: AtomicU64,
+    /// Switch-out: calls that left the CPU in the middle, the most held then (blocked /
+    /// preempted).
+    sw_calls: AtomicU64,
+    sw_block_max: AtomicU64,
+    sw_preempt_max: AtomicU64,
 }
 
 static TABLE: [Row; ALL_ROWS] = [const {
@@ -384,10 +447,14 @@ static TABLE: [Row; ALL_ROWS] = [const {
         cal_max: AtomicU64::new(0),
         cal_n: AtomicU64::new(0),
         cal_noisy: AtomicU64::new(0),
+        kept_max: AtomicU64::new(0),
+        sw_calls: AtomicU64::new(0),
+        sw_block_max: AtomicU64::new(0),
+        sw_preempt_max: AtomicU64::new(0),
     }
 }; ALL_ROWS];
 
-fn table_record(i: usize, s: &Scope, cal: Option<(u64, u64)>) {
+fn table_record(i: usize, s: &Scope, cal: Option<CalSample>, sw: SwSample) {
     let row = &TABLE[i.min(ALL_ROWS - 1)];
     let c = sat_add_shared(&row.calls, 1);
     let a = sat_add_shared(&row.sum_alloc, s.alloc);
@@ -396,9 +463,17 @@ fn table_record(i: usize, s: &Scope, cal: Option<(u64, u64)>) {
     }
     row.alloc_max.fetch_max(s.alloc, Relaxed);
     row.rise_max.fetch_max(s.rise, Relaxed);
+    if sw.n > 0 {
+        if sat_add_shared(&row.sw_calls, 1) {
+            sat_inc_shared(&TABLE_OVERFLOW);
+        }
+        row.sw_block_max.fetch_max(sw.block, Relaxed);
+        row.sw_preempt_max.fetch_max(sw.preempt, Relaxed);
+    }
     match cal {
-        Some((held, noise)) if noise <= CAL_NOISE_MAX => {
-            row.cal_max.fetch_max(held, Relaxed);
+        Some(c) if c.noise <= CAL_NOISE_MAX => {
+            row.cal_max.fetch_max(c.held, Relaxed);
+            row.kept_max.fetch_max(c.kept, Relaxed);
             if sat_add_shared(&row.cal_n, 1) {
                 sat_inc_shared(&TABLE_OVERFLOW);
             }
@@ -425,6 +500,9 @@ pub fn call_begin(nr: usize, a1: u64) {
                 0
             };
             t.sub.store(sub as u32, Relaxed);
+            t.sw_block.store(0, Relaxed);
+            t.sw_preempt.store(0, Relaxed);
+            t.sw_n.store(0, Relaxed);
             cal_try_own(t, nr as u64);
         }
     });
@@ -447,16 +525,17 @@ pub fn note_fs(kind: &str) {
 /// table row of `nr` and to its sub-row.
 pub fn call_end(nr: usize) {
     let s = scope_read();
-    let (sub, cal) = crate::arch::x86_64::interrupts::without_interrupts(|| match crate::sched::heapacct_current() {
+    let (sub, cal, sw) = crate::arch::x86_64::interrupts::without_interrupts(|| match crate::sched::heapacct_current() {
         Some(t) => {
             t.in_call.store(false, Relaxed);
-            (t.sub.load(Relaxed) as usize, cal_release(t))
+            let sw = SwSample { block: t.sw_block.load(Relaxed), preempt: t.sw_preempt.load(Relaxed), n: t.sw_n.load(Relaxed) };
+            (t.sub.load(Relaxed) as usize, cal_release(t), sw)
         }
-        None => (0, None),
+        None => (0, None, SwSample::default()),
     });
-    table_record(nr.min(ROWS - 1), &s, cal);
+    table_record(nr.min(ROWS - 1), &s, cal, sw);
     if sub != 0 {
-        table_record(sub, &s, cal);
+        table_record(sub, &s, cal, sw);
     }
 }
 
@@ -594,15 +673,36 @@ pub fn report() {
             continue;
         }
         let r = &TABLE[i];
+        let kept = r.kept_max.load(Relaxed);
         serial_println!(
-            "[MEM-CAL] SYS_{} held_max_b={} held_max_kib={} clean={} noisy={} alloc_max_kib={} rise_max_kib={}",
+            "[MEM-CAL] SYS_{} held_max_b={} held_max_kib={} clean={} noisy={} alloc_max_kib={} rise_max_kib={} kept_max_b={} kept_max_kib={}",
             name(i),
             held,
             kib(held),
             n,
             noisy,
             kib(r.alloc_max.load(Relaxed)),
-            kib(r.rise_max.load(Relaxed))
+            kib(r.rise_max.load(Relaxed)),
+            kept,
+            kib(kept)
+        );
+    }
+    // Switch-out: calls whose task left the CPU in the middle while holding heap (every row
+    // where it happened; a row with 0 held at every switch is not printed).
+    for i in 0..ALL_ROWS {
+        let r = &TABLE[i];
+        let (b, p) = (r.sw_block_max.load(Relaxed), r.sw_preempt_max.load(Relaxed));
+        if b == 0 && p == 0 {
+            continue;
+        }
+        serial_println!(
+            "[MEM-SWITCH] SYS_{} switched_calls={} held_blocked_max_b={} held_preempted_max_b={} held_blocked_max_kib={} held_preempted_max_kib={}",
+            name(i),
+            r.sw_calls.load(Relaxed),
+            b,
+            p,
+            kib(b),
+            kib(p)
         );
     }
 

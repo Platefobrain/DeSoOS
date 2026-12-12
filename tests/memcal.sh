@@ -204,10 +204,14 @@ VER=$(grep -a -m1 -o "DeSo OS v[0-9.]*" "$LOG" | head -n1 | sed 's/DeSo OS //')
 {
   echo "# heap calibration ${VER:-?} accel=$ACCEL cpus=$SMP $(date -u +%Y-%m-%dT%H:%MZ)"
   grep -a "^\[MEM-CAL\]" "$LOG" | tr -d '\r' | sort -t= -k2 -n -r
+  # What a call held when its task left the CPU in the middle (blocked / preempted).
+  grep -a "^\[MEM-SWITCH\]" "$LOG" | tr -d '\r'
   grep -a "^\[RESULT-MEM\]" "$LOG" | tail -n1 | tr -d '\r'
   grep -a "^\[MEMCAL\]" "$LOG" | tr -d '\r'
 } > "$RES"
 grep -a "^\[MEM-CAL\]" "$RES" | head -n 25
+grep -a "^\[MEM-SWITCH\]" "$RES" || true
+grep -a "^\[MEMCAL\] ramdisk" "$RES" || true
 grep -a "^\[RESULT-MEM\]" "$RES" | sed "s/\$/ run=memcal accel=$ACCEL cpus=$SMP/" || true
 grep -a "^\[MEMCAL\] done" "$RES" || true
 echo "All lines: logs/memcal-result.txt"
