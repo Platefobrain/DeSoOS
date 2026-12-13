@@ -19,7 +19,7 @@ use super::layout::*;
 use super::test::{blk, locate, node_off, put64, rd, reseal, seal_sb};
 use super::test_crash::{attach, build, sectors, Image, Log, Rng};
 use super::test_write::{formatted, mount, pattern, read_all, walk_ok, write_all, T};
-use super::{probe, sha256, State};
+use super::{probe, State};
 use crate::block::{self, BlockDevice, BlockError, RamDisk};
 use crate::fs::{DirEntry, FileSystem, FsError};
 
@@ -98,10 +98,10 @@ pub fn t_check_clean() -> T {
         let rp = check::repair(d, true);
         ensure!(matches!(&rp, Err(e) if e.contains("unmount first")), "repair of a mounted volume: {:?}", rp);
         drop(v);
-        let before = image(d, 1024);
+        // In 64 KiB parts: one 4 MiB block may not be there on a fragmented heap.
+        let before = super::disk_sha256(d);
         let r = check::check(d, &mut |_, _| {})?;
-        let after = image(d, 1024);
-        ensure!(sha256(&before) == sha256(&after), "check changed the disk");
+        ensure!(super::disk_sha256(d) == before, "check changed the disk");
         ensure!(r.errors == 0 && r.warnings == 0, "after work: {}", text(&r));
         ensure!(r.lines.iter().any(|(_, l)| l.contains("live: 3 files, 3 directories, OK")), "live root counts: {}", text(&r));
         Ok(format!("{} data blocks read", r.data_blocks))

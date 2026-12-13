@@ -113,7 +113,8 @@ generated constants and the argument order of 32 calls, and the loader's ELF ABI
 rules (every `/bin` program carries this system's ABI, 1.1; 33 hand-built ELF files; exec of 1.0, 1.1, no note, 1.2).
 SCREEN TEST checks the screen for the GUI (`docs/ARCHITECTURE.md`, "Screen"): `/bin/screentest` through the real init
 with a SCREEN copy – the handles (the root never draws, a copy cannot be copied or sent), drawing pixel for pixel and
-the refusals that leave no pixel, 200 Ctrl+Alt+F1 / F2 switches while the owner presents the whole screen in a loop,
+the refusals that leave no pixel, the console held busy for 80 ms while the owner presents (the presents go on, the
+owner lives), 200 Ctrl+Alt+F1 / F2 switches while the owner presents the whole screen in a loop,
 20 Ctrl+Alt+F1 from the QEMU monitor (`sendkey`, through `qemu-hotplug.py`), the owner killed (the console comes back),
 the GUI input queue's rules and the input through the handle (`mouse_move` from the QEMU monitor).  GUI TEST checks the
 window service (`docs/gui/`): `windowd` with `/bin/guitest` through `init testgui`, read off the real framebuffer – two

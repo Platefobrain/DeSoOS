@@ -28,6 +28,10 @@
 //   queue.
 // * A kernel panic first stops the other processors (smp::halt_others), then takes the screen
 //   back without the lock.
+// * The framebuffer's address, size and format never change: they are read once from the
+//   console at the start (init) and kept here, so present and screen_info never wait for the
+//   console – it may be busy for a long time (redrawing the whole screen when it is shown
+//   again), and a present that gave up then would fail a working window service.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 
@@ -45,6 +49,14 @@ static WISH: AtomicU8 = AtomicU8::new(NONE);
 static WISH_WAIT: WaitQueue = WaitQueue::new();
 /// Switches done (tests wait for the next one).
 static SWITCHES: AtomicU64 = AtomicU64::new(0);
+/// The switch task is taking a wish (set before it takes WISH, cleared after the switch):
+/// presents wait for it instead of taking the lock first (see `present`).
+static SWITCHING: AtomicBool = AtomicBool::new(false);
+static SWITCH_DONE: WaitQueue = WaitQueue::new();
+/// The longest a present waits for a switch (a stuck switch task must not stop the GUI).
+const SWITCH_WAIT_MS: u64 = 2000;
+/// Presents that waited for a switch (tests).
+static PRESENTS_WAITED: AtomicU64 = AtomicU64::new(0);
 static TASK: AtomicBool = AtomicBool::new(false);
 
 /// Everything that writes to the framebuffer for the GUI or changes the mode.
@@ -59,6 +71,22 @@ static HIDDEN_PRESENTS: AtomicU64 = AtomicU64::new(0);
 static LAST_COPY_US: AtomicU64 = AtomicU64::new(0);
 /// The last copy of the whole screen (µs) – the number that matters on a slow framebuffer.
 static FULL_COPY_US: AtomicU64 = AtomicU64::new(0);
+
+/// The framebuffer (init): address, width, height, stride in pixels, BGR; width 0 – none.
+static FB_BASE: AtomicU64 = AtomicU64::new(0);
+static FB_W: AtomicU64 = AtomicU64::new(0);
+static FB_H: AtomicU64 = AtomicU64::new(0);
+static FB_STRIDE: AtomicU64 = AtomicU64::new(0);
+static FB_BGR: AtomicBool = AtomicBool::new(false);
+
+/// The framebuffer kept by init – without the console's lock.
+fn geometry() -> Option<(*mut u32, usize, usize, usize, bool)> {
+    let w = FB_W.load(Ordering::Acquire) as usize;
+    if w == 0 {
+        return None;
+    }
+    Some((FB_BASE.load(Ordering::Relaxed) as *mut u32, w, FB_H.load(Ordering::Relaxed) as usize, FB_STRIDE.load(Ordering::Relaxed) as usize, FB_BGR.load(Ordering::Relaxed)))
+}
 
 /// screen_info out-structure: width, height, format (0 BGRX, 1 RGBX), flags (bit 0 the GUI is
 /// shown, bit 1 this handle owns the screen, bit 2 somebody owns it).
@@ -110,6 +138,16 @@ pub fn init() {
     if crate::console::fb_size().is_none() {
         return;
     }
+    // Nothing else draws yet: the console lets us in at once.
+    let Some((base, w, h, stride, bgr)) = crate::console::with_framebuffer(|fb| fb.geometry()) else {
+        serial_println!("[SCREEN] cannot read the framebuffer - no GUI on the screen");
+        return;
+    };
+    FB_BASE.store(base as u64, Ordering::Relaxed);
+    FB_H.store(h as u64, Ordering::Relaxed);
+    FB_STRIDE.store(stride as u64, Ordering::Relaxed);
+    FB_BGR.store(bgr, Ordering::Relaxed);
+    FB_W.store(w as u64, Ordering::Release);
     if crate::sched::spawn("screen-switch", switch_task, 0).is_ok() {
         TASK.store(true, Ordering::SeqCst);
     } else {
@@ -139,12 +177,17 @@ fn request(mode: u8) {
 fn switch_task(_: usize) {
     loop {
         WISH_WAIT.wait_until(|| WISH.load(Ordering::SeqCst) != NONE, Some(SWITCH_POLL_MS));
-        let wish = WISH.swap(NONE, Ordering::SeqCst);
-        if wish == NONE {
+        if WISH.load(Ordering::SeqCst) == NONE {
             continue;
         }
-        apply(wish - 1);
-        SWITCHES.fetch_add(1, Ordering::SeqCst);
+        SWITCHING.store(true, Ordering::SeqCst);
+        let wish = WISH.swap(NONE, Ordering::SeqCst);
+        if wish != NONE {
+            apply(wish - 1);
+            SWITCHES.fetch_add(1, Ordering::SeqCst);
+        }
+        SWITCHING.store(false, Ordering::SeqCst);
+        SWITCH_DONE.wake_all();
     }
 }
 
@@ -196,7 +239,7 @@ pub fn owner() -> u64 {
 
 /// screen_info: the screen's size and format, the flags.
 pub fn info(end: &ScreenEnd) -> Option<[u8; INFO_BYTES]> {
-    let (w, h, bgr) = crate::console::with_framebuffer(|fb| fb.geometry()).map(|g| (g.1, g.2, g.4))?;
+    let (w, h, bgr) = geometry().map(|g| (g.1, g.2, g.4))?;
     let owner = OWNER.load(Ordering::SeqCst);
     let mut flags = 0u64;
     if gui_shown() {
@@ -255,7 +298,7 @@ pub fn present(end: &ScreenEnd, buf: &alloc::sync::Arc<crate::user::shm::ShmObj>
     if buf.dma_phys().is_some() {
         return Err(ERROR_ACCESS_DENIED);
     }
-    let Some((base, width, height, stride, bgr)) = crate::console::with_framebuffer(|fb| fb.geometry()) else {
+    let Some((base, width, height, stride, bgr)) = geometry() else {
         return Err(ERROR_NO_DEVICE);
     };
     let (x, y) = (xy & 0xFFFF_FFFF, xy >> 32);
@@ -277,6 +320,13 @@ pub fn present(end: &ScreenEnd, buf: &alloc::sync::Arc<crate::user::shm::ShmObj>
         return Ok(0);
     }
     PRESENTS.fetch_add(1, Ordering::Relaxed);
+    // A switch asked for goes first. The lock lets whoever comes first in: an owner that
+    // presents in a loop takes it again microseconds after letting it go, before the woken
+    // switch task gets to run – so a busy machine could keep Ctrl+Alt+F1 waiting for seconds.
+    if TASK.load(Ordering::SeqCst) && (WISH.load(Ordering::SeqCst) != NONE || SWITCHING.load(Ordering::SeqCst)) {
+        PRESENTS_WAITED.fetch_add(1, Ordering::Relaxed);
+        SWITCH_DONE.wait_until(|| WISH.load(Ordering::SeqCst) == NONE && !SWITCHING.load(Ordering::SeqCst), Some(SWITCH_WAIT_MS));
+    }
     let _g = LOCK.lock();
     let hidden = MODE.load(Ordering::SeqCst) != GUI;
     if hidden {
@@ -331,8 +381,7 @@ pub fn panic_takeover() {
 
 /// `sysinfo screen`.
 pub fn describe() -> alloc::string::String {
-    let geo = crate::console::with_framebuffer(|fb| fb.geometry());
-    match geo {
+    match geometry() {
         None => alloc::string::String::from("screen: none (serial console only)\n"),
         Some((_, w, h, _, bgr)) => {
             let (queued, keys, motion, read, resyncs) = crate::guiinput::stats();
@@ -383,6 +432,18 @@ pub fn switches() -> u64 {
 #[cfg(selftest)]
 pub fn full_copy_us() -> u64 {
     FULL_COPY_US.load(Ordering::Relaxed)
+}
+
+/// Self-test: presents that waited for a switch asked for.
+#[cfg(selftest)]
+pub fn presents_waited() -> u64 {
+    PRESENTS_WAITED.load(Ordering::Relaxed)
+}
+
+/// Self-test: presents that got past their checks (they found the screen's size).
+#[cfg(selftest)]
+pub fn presents() -> u64 {
+    PRESENTS.load(Ordering::Relaxed)
 }
 
 /// Self-test: whether the switch task runs.

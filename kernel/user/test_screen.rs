@@ -14,7 +14,9 @@
 //      2^32, a buffer without MAP_READ – refused, not one of their pixels on the screen;
 //      a second copy while the owner lives – ERROR_BUSY; a kernel log line while the GUI is
 //      shown writes no pixel
-//   3. the switch while the owner presents the whole screen in a loop: 200 times Ctrl+Alt+F1
+//   3. the switch while the owner presents the whole screen in a loop: first the console
+//      held busy for 80 ms (as while it redraws the whole screen on a slow machine) – the
+//      presents go on, the owner lives (present never waits for the console); then 200 times Ctrl+Alt+F1
 //      then Ctrl+Alt+F2 – after every switch to the console not one pixel of the GUI (checked
 //      right away and again 2 ms later: nothing of the GUI after the console was drawn)
 //      Then 20 times Ctrl+Alt+F1 from the QEMU monitor (sendkey – a real keyboard: usb-kbd
@@ -163,19 +165,37 @@ impl Fb {
 /// The last press: (switches before, after, ms it took) – for a failure message.
 static PRESS: [core::sync::atomic::AtomicU64; 3] = [const { core::sync::atomic::AtomicU64::new(0) }; 3];
 
+/// The end of `init test`'s output (what screentest printed, init's lines after it).
+fn output_tail(init: TaskId) -> String {
+    let out = String::from_utf8_lossy(&captured_output(init).unwrap_or_default()).into_owned();
+    let out = out.trim();
+    let mut from = out.len().saturating_sub(400);
+    while !out.is_char_boundary(from) {
+        from += 1;
+    }
+    String::from(&out[from..])
+}
+
+/// The screentest program itself (`init` is its parent: the task `start` returns).
+fn drawer(init: Option<TaskId>) -> String {
+    let Some(init) = init else { return String::from("no drawing program") };
+    match sched::tasks().into_iter().find(|t| t.name == "screentest") {
+        Some(t) => alloc::format!("screentest alive ({:?})", t.state),
+        None => alloc::format!(
+            "screentest gone, init {}; output {:?}",
+            match sched::task_info(init) {
+                Some(t) => alloc::format!("alive ({:?})", t.state),
+                None => alloc::format!("ended ({:?})", exit_info(init).map(|e| e.kind)),
+            },
+            output_tail(init)
+        ),
+    }
+}
+
 /// The state behind a failed switch: the last press, the screen, the owner program.
 fn state(draw: Option<TaskId>) -> String {
     use core::sync::atomic::Ordering::SeqCst;
-    let drawer = match draw {
-        Some(id) => match sched::task_info(id) {
-            Some(t) => alloc::format!("screentest draw alive ({:?})", t.state),
-            None => {
-                let out = String::from_utf8_lossy(&captured_output(id).unwrap_or_default()).into_owned();
-                alloc::format!("screentest draw gone ({:?}, output {:?})", exit_info(id).map(|e| e.kind), out.trim())
-            }
-        },
-        None => String::from("no drawing program"),
-    };
+    let drawer = drawer(draw);
     alloc::format!(
         "switches {} -> {} in {} ms (limit 2000), now {}; owner {}, GUI shown {}, switch task running {}; {}",
         PRESS[0].load(SeqCst),
@@ -275,6 +295,32 @@ pub fn self_test() {
     // 3. The switch while the owner presents in a loop.
     let _ = crate::fs::write_file("/tmp/screen-go", b"");
     check!(wait_for(10_000, || crate::fs::stat("/tmp/screen-looping").is_ok()), "screentest draw: no loop");
+    // The console busy for 80 ms – longer than anybody waits for it (50 ms) – while the owner
+    // presents: present must not need the console (a window service would fail otherwise).
+    let st = sched::tasks().into_iter().find(|t| t.name == "screentest").map(|t| t.id);
+    check!(st.is_some(), "screentest draw: no process ({})", drawer(Some(id)));
+    let p0 = screen::presents();
+    let held = crate::console::with_framebuffer(|_| {
+        let t = crate::arch::x86_64::clock::stamp();
+        while crate::arch::x86_64::clock::elapsed_us(t) < 80_000 {
+            core::hint::spin_loop();
+            crate::arch::x86_64::tlb::poll_from_wait();
+        }
+    });
+    let p1 = screen::presents();
+    crate::time::sleep_ms(20);
+    check!(held.is_some(), "the console did not let the test in");
+    let alive = st.and_then(sched::task_info).is_some();
+    check!(
+        p1 > p0 && alive && screen::owner() != 0 && screen::gui_shown(),
+        "the console busy for 80 ms: presents {} -> {}, owner {}, GUI shown {}; {}",
+        p0,
+        p1,
+        screen::owner(),
+        screen::gui_shown(),
+        drawer(Some(id))
+    );
+    let busy = p1 - p0;
     let t0 = ticks();
     let mut seen_gui = 0usize;
     for round in 0..200 {
@@ -310,7 +356,7 @@ pub fn self_test() {
         real += 1;
         check!(press(true) && screen::gui_shown(), "sendkey round {}: Ctrl+Alt+F2 did not show the GUI: {}", round, state(Some(id)));
     }
-    serial_println!("[SCREEN TEST] 3/6 200 switches while the owner presents the whole screen in a loop: no pixel of the GUI after the console was drawn (checked at once and 2 ms later), {} ms; {} times Ctrl+Alt+F1 from the QEMU monitor during the copying - the console each time PASS", ms, real);
+    serial_println!("[SCREEN TEST] 3/6 the console busy for 80 ms: {} presents meanwhile, the owner alive; 200 switches while the owner presents the whole screen in a loop: no pixel of the GUI after the console was drawn (checked at once and 2 ms later), {} ms, {} presents waited for a switch; {} times Ctrl+Alt+F1 from the QEMU monitor during the copying - the console each time PASS", busy, ms, screen::presents_waited(), real);
 
     // 4. The owner killed (screentest itself – init then ends the test by itself).
     let victim = sched::tasks().into_iter().find(|t| t.name == "screentest" && t.user);

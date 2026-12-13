@@ -2,6 +2,48 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.92.6 — 2026-12-13 (DESOFS TEST 19 hashes its disk in parts)
+
+- v0.92.5 tests: TCG 773 s and KVM 658 s – **51/51 suites, 425 tests PASS** both; GUI mutants 9/9 caught. noclamp's
+  first run never reached GUI TEST: the kernel panicked in DESOFS TEST 19/32 – "allocation of 4194304 bytes failed:
+  … 440 free blocks (44643 KiB, the largest 3125 KiB)".
+- The cause: test 19 (check on sound volumes) copied its whole 4 MiB test disk into one heap block, twice, only to
+  compare SHA-256 before and after `check` – the same kind of block as the 8 MiB one of v0.90.16, which
+  `desofs::disk_sha256` (64 KiB parts) replaced in tests 17–28; test 19 was missed. Now it uses `disk_sha256` too.
+  The other whole-disk copies in DESOFS TEST are of disks of at most 128 blocks (512 KiB).
+
+## v0.92.5 — 2026-12-13 (a switch goes before the owner's next present)
+
+- v0.92.4 tests: TCG 796 s – **51/51 suites, 425 tests PASS**, SCREEN TEST included (the first TCG run without a
+  failure since v0.91.9), short soak PASS. KVM 494 s – 49/51: SCREEN TEST round 8 ("Ctrl+Alt+F1 did not show the
+  console: switches 18 -> 18 in 2001 ms … screentest alive (Running)") and ALLOC TEST case 7 ("both tasks ran on one
+  CPU in 5 tries").
+- SCREEN: the screen lock (`KMutex`) lets whoever comes first in. screentest presents in a loop and takes the lock
+  again microseconds after letting it go; the switch task, woken on another CPU, comes too late every time – on a busy
+  host for over 2 s. kernel/screen.rs: the switch task marks itself busy (`SWITCHING`) before it takes a wish and wakes
+  the presents after the switch; a present that sees a wish or a switch under way waits for it (at most 2 s), then
+  takes the lock. SCREEN TEST 3/6 prints how many presents waited.
+- ALLOC TEST case 7 not touched: the scheduler places the two tasks itself, the test tries 5 times; the same run
+  shows the host was slow.
+
+## v0.92.4 — 2026-12-13 (present never waits for the console: the cause of the intermittent SCREEN TEST failure)
+
+- v0.92.3 tests: KVM 51/51 suites, 425 tests PASS, the short soak PASS (recovery 202 / 614 / 921 ms); TCG 50/51 –
+  SCREEN TEST round 1; reliability mutants 5/5 caught. GitHub: v0.92.3.
+- The cause of the SCREEN TEST failures since v0.91.9 ("Ctrl+Alt+F2 did not show the GUI … owner 0, GUI shown
+  false"): `screen_present` asked the console for the framebuffer's size every time, and the console gives up after
+  waiting 50 ms. Redrawing the whole console after Ctrl+Alt+F1 (1280×800 and all its text, interrupts off) takes
+  longer than that under TCG on a busy host, so a present at that moment got `ERROR_NO_DEVICE`, screentest ended on
+  it, its copy of SCREEN with it – nobody owned the screen and the next Ctrl+Alt+F2 stayed on the console. The
+  failure line said "screentest draw alive" about init (the task the test watched), not screentest. The same could
+  stop a working window service on real hardware.
+- kernel/screen.rs: the framebuffer's address, size and format are read once at boot (`screen::init`) and kept;
+  present, `screen_info` and `sysinfo screen` use that copy and never wait for the console.
+- SCREEN TEST 3/6: first the console held busy for 80 ms (longer than the console's 50 ms) while screentest presents in
+  its loop – the presents must go on, the owner live and the GUI stay shown (without the fix it cannot pass, on KVM
+  either: the present gives up after 50 ms). A failed switch now says whether the screentest program itself lives, and if not, the end of init's
+  output.
+
 ## v0.92.3 — 2026-12-13 (the soak waits for a service's streak to reset)
 
 - v0.92.2 tests: KVM 51/51 suites, 424 tests PASS (SVC TEST and USB DISK TEST too), but the short soak failed its

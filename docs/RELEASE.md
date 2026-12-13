@@ -327,6 +327,53 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.92.6 — 2026-12-13
+
+**Status: DESOFS TEST 19 no longer needs a 4 MiB heap block.**
+
+### Tests
+
+- TCG (2026-12-13): 757 s – **51/51 suites, 425 tests PASS** (the third TCG run in a row without a failure); short soak
+  PASS: 6 kills, recovery 112 / 618 / 947 ms, leaks 0, `quota_ok=yes`.
+- KVM (2026-12-13): 661 s – **51/51 suites, 425 tests PASS** (audio without MSI, restart, USB restart, one stick
+  PASS); short soak PASS: 5 kills, recovery 105 / 511 / 883 ms, leaks 0, `quota_ok=yes`.
+
+---
+
+## v0.92.5 — 2026-12-13
+
+**Status: a Ctrl+Alt+F1 / F2 switch goes before the screen owner's next present.**
+
+### Tests
+
+- TCG (2026-12-13): 773 s – **51/51 suites, 425 tests PASS** (SCREEN TEST included, the second TCG run in a row);
+  short soak PASS: 4 kills, recovery 118 / 612 / 935 ms, leaks 0, `quota_ok=yes`.
+- KVM (2026-12-13): 658 s – **51/51 suites, 425 tests PASS** (audio without MSI, restart, USB restart, one stick
+  PASS); SCREEN TEST 3/6: 56 presents while the console was busy for 80 ms, 200 switches in 2077 ms, 427 presents
+  waited for a switch; short soak PASS: 5 kills, recovery 202 / 576 / 886 ms, leaks 0, `quota_ok=yes`.
+- GUI mutants (2026-12-13, KVM): **9/9 caught** – presentshown, nosizecheck, noconsole (SCREEN TEST), keysall, rwmap,
+  nograb, nolost, nohover and noclamp (GUI TEST). noclamp's first run never reached GUI TEST: the kernel panicked in
+  DESOFS TEST 19/32 – "allocation of 4194304 bytes failed", 44 MiB of the heap free but the largest piece 3 MiB (the
+  test copies a 4 MiB test disk in one block for its SHA-256); run again alone: caught.
+
+---
+
+## v0.92.4 — 2026-12-13
+
+**Status: present and screen_info never wait for the console – the intermittent SCREEN TEST failure found.**
+
+### Tests
+
+- TCG (2026-12-13): 796 s – **51/51 suites, 425 tests PASS** (audio without MSI, restart, USB restart, one stick
+  PASS; SCREEN TEST included – the busy console for 80 ms passed); short soak PASS: 5 kills, recovery 102 / 582 / 949
+  ms, leaks 0, `quota_ok=yes`.
+- KVM (2026-12-13): 494 s, **FAIL** – 49/51 suites, 397 tests PASS; SCREEN TEST round 8: "Ctrl+Alt+F1 did not show the
+  console: switches 18 -> 18 in 2001 ms" with screentest alive and presenting – the switch task lost the screen lock to
+  the owner's presents (fixed in v0.92.5); ALLOC TEST case 7: "both tasks ran on one CPU in 5 tries" (where the
+  scheduler puts two tasks; not touched).
+
+---
+
 ## v0.92.3 — 2026-12-13
 
 **Status: the soak kills a service again only after its streak of failures has reset.**

@@ -2600,6 +2600,15 @@ Full description: [`gui/README.md`](gui/README.md) (in plain words) and [`gui/PR
   holds from checking the mode to the end of its copy – nothing of the GUI lands on the screen after the console was
   drawn. The copy runs with interrupts on. While the GUI is shown the console keeps its text but writes no pixel. A
   panic stops the other processors (`smp::halt_others`) and takes the console back without the lock.
+- **Present never waits for the console.** The framebuffer's address, size and format are read from the console once
+  at boot (`screen::init`) and kept; present and `screen_info` use that copy. Asking the console each time failed a
+  working owner with `ERROR_NO_DEVICE` whenever the console was busy longer than its 50 ms limit – redrawing the
+  whole screen after Ctrl+Alt+F1 takes that long under QEMU TCG (the intermittent SCREEN TEST failure of v0.91.9 –
+  v0.92.3: screentest ended, "owner 0").
+- **A switch goes before the next present.** The screen lock lets whoever comes first in, and an owner presenting in a
+  loop takes it again microseconds after letting it go – before the woken switch task runs. So the switch task marks
+  itself busy (`SWITCHING`) before it takes a wish, and a present that sees a wish or a switch under way waits for it
+  (at most 2 s – a stuck switch task does not stop the GUI).
 - **The input queue** (`guiinput.rs`, read with `SYS_SCREEN_EVENT` / `wait_many`): 256 events, 64 only for keys and
   buttons; movement and the wheel merged with the event right before them; a button change never merged; down /
   delivered / dropped per key, so the window service never gets a release without a press; resync with SYNC first
