@@ -698,7 +698,10 @@ execute `hlt`.
   the time to the report, 50 ms … 1 s; the report gives the window's measured length), not since the wait began:
   a CPU that ran at first and was stopped later is seen as stopped from the next window on. A snapshot of the
   holders is taken only when their mask is the same before and after reading their work; a lock that changed hands
-  starts over ("the holder changed - not judged yet"). The rule:
+  starts over ("the holder changed - not judged yet"). A window that ended more than twice its length after it began
+  is not judged – the waiter itself did not look in time (it was printing the report, slow under QEMU TCG, or its
+  own CPU stood still), and such a window mixes what the holder did before and after; the verdict stays and a new
+  window starts. The rule:
 
   | waited | ran in the last window / holder unknown | did nothing / not judged yet |
   |---|---|---|

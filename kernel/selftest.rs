@@ -239,6 +239,7 @@ pub const LOOPABLE: &[&str] = &["smp", "lock", "tlb", "alloc", "nobkl", "files",
 pub fn suite(name: &str, run: fn()) {
     let Some(spec) = loop_spec() else {
         run();
+        crate::memory::heap::sample_pieces(name);
         return;
     };
     let wanted = core::str::from_utf8(&spec.name[..spec.len]).unwrap_or("");

@@ -1183,8 +1183,12 @@ pub fn report() {
     }
     let reliable = if why.is_empty() { String::from("yes") } else { alloc::format!("no reason={}", why.join(",")) };
     serial_println!("[MEM] overflow task={} irq={} live={} table={}", o_task, o_irq, o_live, o_table);
+    // How broken into pieces the free heap got: the smallest "largest block one allocation
+    // could get" seen (after which suite), the most free blocks.
+    crate::memory::heap::sample_pieces("end");
+    let (piece_kib, piece_at, piece_n) = crate::memory::heap::pieces_worst();
     serial_println!(
-        "[RESULT-MEM] ver={} heap_peak_kib={}/{} heap_free_min_kib={} reserve_margin_min_kib={} refused={} call_alloc_max=SYS_{}:{}_kib quota_over={} rise_note={} ungated_alloc={} switch_over={} bounded_sum_kib={} task_over={} irq_over={} reserve_over={} reserved_max_kib={} quota_ok={} irq_rise_kib={} live_drift_b={} overflow={} reliable={}",
+        "[RESULT-MEM] ver={} heap_peak_kib={}/{} heap_free_min_kib={} reserve_margin_min_kib={} refused={} call_alloc_max=SYS_{}:{}_kib quota_over={} rise_note={} ungated_alloc={} switch_over={} bounded_sum_kib={} task_over={} irq_over={} reserve_over={} reserved_max_kib={} quota_ok={} irq_rise_kib={} live_drift_b={} overflow={} heap_largest_min_kib={} heap_largest_min_at={} heap_pieces_max={} reliable={}",
         crate::shell::VERSION,
         kib(peak),
         kib(PEAK_USED.load(Relaxed)),
@@ -1206,6 +1210,9 @@ pub fn report() {
         kib(irq_max),
         d,
         overflow,
+        piece_kib,
+        piece_at,
+        piece_n,
         reliable
     );
 }

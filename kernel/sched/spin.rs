@@ -162,6 +162,32 @@ struct Watch {
     /// The real length of the window the verdict is about (the check runs every 1024
     /// spins, so a window ends a little after `window`).
     measured: u64,
+    /// The last look (µs of the wait), the longest pause between two looks, windows left
+    /// unjudged because the waiter itself looked too late (diagnostics, `wait_looks`).
+    last: u64,
+    max_gap: u64,
+    stretched: u32,
+}
+
+/// A window that ended more than this many window lengths after it began is not judged: the
+/// waiter itself did not look in time (it printed a report – slow on an emulated machine – or
+/// its own CPU stood still), and such a window mixes what the holder did before and after.
+const STRETCHED: u64 = 2;
+
+/// Per CPU, its last wait of at least one window (tests): the longest pause between two
+/// looks (µs) and how many windows were too long to judge.
+static WAIT_LOOKS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// Per CPU: how long its last deadlock report took to print (µs) – the waiter prints it
+/// itself and does not look at the lock meanwhile.
+static REPORT_PRINT_US: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// Tests: (the longest pause between two looks in µs, windows not judged, how long the
+/// report took to print in µs) of this CPU's last wait of at least one window.
+#[allow(dead_code)]
+pub fn wait_looks() -> (u64, u32, u64) {
+    let v = WAIT_LOOKS[cpu::id() % MAX_CPUS].load(Ordering::Relaxed);
+    (v >> 16, (v & 0xFFFF) as u32, REPORT_PRINT_US[cpu::id() % MAX_CPUS].load(Ordering::Relaxed))
 }
 
 impl Watch {
@@ -175,6 +201,9 @@ impl Watch {
             fresh: false,
             verdict: Verdict::Pending,
             measured: 0,
+            last: 0,
+            max_gap: 0,
+            stretched: 0,
         }
     }
 
@@ -208,6 +237,11 @@ impl Watch {
     /// One check of a wait: a new holder starts over; a window that is over gets its verdict
     /// (only when the holder stayed the same to its end) and the next window starts.
     fn step(&mut self, now: u64, mask: impl Fn() -> u64, act: impl Fn(usize) -> u64) {
+        let gap = now.saturating_sub(self.last);
+        self.last = now;
+        if gap > self.max_gap {
+            self.max_gap = gap;
+        }
         if !self.fresh {
             self.restart(now, &mask, &act);
             return;
@@ -219,6 +253,16 @@ impl Watch {
         }
         let len = now.saturating_sub(self.since);
         if len < self.window {
+            return;
+        }
+        if len > STRETCHED * self.window {
+            // Too long to say what the holder did at its end: the verdict stays, a new window
+            // starts now.
+            self.stretched = self.stretched.saturating_add(1);
+            if !self.snap(now, &mask, &act) || self.mask != m {
+                self.verdict = Verdict::Pending;
+                self.measured = 0;
+            }
             return;
         }
         if m == 0 {
@@ -243,6 +287,9 @@ impl Watch {
     /// One look of a real wait: the HPET wait time, the CPUs' real work.
     fn step_live(&mut self, now: u64, mask: impl Fn() -> u64) {
         self.step(now, mask, activity);
+        if now >= self.window {
+            WAIT_LOOKS[cpu::id() % MAX_CPUS].store(self.max_gap.min(u64::MAX >> 16) << 16 | self.stretched.min(0xFFFF) as u64, Ordering::Relaxed);
+        }
     }
 
     fn text(&self) -> VerdictText {
@@ -424,6 +471,18 @@ pub fn window_check() -> Result<usize, &'static str> {
     work[1].set(9);
     y.step(1005 * ms, &late, act); // window end: reads 3, 4 (same holder) – snapshot: 5, 6 (new)
     check(y.verdict == Verdict::Pending && y.mask == 1 << 2 && y.measured == 0, "holder changed right after the window: not judged")?;
+    // A window over twice its length (the waiter looked too late): not judged, the verdict
+    // stays; the next window of the right length is.
+    let mut v = Watch::new(2_000_000);
+    work[1].set(20);
+    v.step(0, || 1 << 1, act);
+    work[1].set(21);
+    v.step(1002 * ms, || 1 << 1, act);
+    check(v.verdict == Verdict::Ran, "stretched: the first window ran")?;
+    v.step(3500 * ms, || 1 << 1, act);
+    check(v.verdict == Verdict::Ran && v.stretched == 1 && v.max_gap == 2498 * ms, "a window of 2498 ms (window 1000 ms) not judged, the verdict kept")?;
+    v.step(4510 * ms, || 1 << 1, act);
+    check(v.verdict == Verdict::Stopped && v.measured == 1010 * ms, "the next window judged: did nothing")?;
     // The window is half the time to the report, 50 ms … 1 s.
     check(
         Watch::new(150_000).window == 75_000 && Watch::new(20_000).window == 50_000 && Watch::new(10_000_000).window == 1_000_000,
@@ -792,6 +851,7 @@ impl RawSpin {
         let (hf, hl) = site_str(self.site.load(Ordering::Relaxed));
         let held_for = crate::time::ticks().saturating_sub(self.since.load(Ordering::Relaxed));
         note_verdict(watch.mask, watch.verdict);
+        let t0 = clock::stamp();
         crate::serial_println!(
             "[LOCK] possible deadlock: CPU {} waits {} ms for '{}' at {}:{}; held by CPU {} for {} ms, taken at {}:{}; {}",
             cpu::id(),
@@ -805,6 +865,7 @@ impl RawSpin {
             hl,
             watch.text()
         );
+        REPORT_PRINT_US[cpu::id() % MAX_CPUS].store(clock::elapsed_us(t0), Ordering::Relaxed);
     }
 
     /// Tests: waits at most `us` microseconds; Err = (owner CPU, site).
@@ -1111,6 +1172,7 @@ impl RwSpinLock {
                 said = watch.verdict;
                 DEADLOCK_REPORTS.fetch_add(1, Ordering::Relaxed);
                 note_verdict(watch.mask, watch.verdict);
+                let t0 = clock::stamp();
                 crate::serial_println!(
                     "[LOCK] possible deadlock: CPU {} waits {} ms for rwlock '{}' (writer {}; readers on CPU {}; writers waiting {}); {}",
                     cpu::id(),
@@ -1121,6 +1183,7 @@ impl RwSpinLock {
                     self.writers_waiting.load(Ordering::Relaxed),
                     watch.text()
                 );
+                REPORT_PRINT_US[cpu::id() % MAX_CPUS].store(clock::elapsed_us(t0), Ordering::Relaxed);
             } else if reported && watch.verdict != said && matches!(watch.verdict, Verdict::Ran | Verdict::Stopped) && lines < HOLDER_NOW_MAX {
                 said = watch.verdict;
                 lines += 1;

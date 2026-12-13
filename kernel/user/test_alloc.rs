@@ -573,6 +573,18 @@ fn give(p: *mut u8, size: usize) {
 }
 
 /// Waits without allocating (no sleep queue, no printing): yields until `cond`.
+/// Like `spin_until`, but without giving the CPU up (the timer may still preempt).
+fn busy_until(ms: u64, mut cond: impl FnMut() -> bool) -> bool {
+    let end = ticks() + ms;
+    while !cond() {
+        if ticks() > end {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
+    true
+}
+
 fn spin_until(ms: u64, mut cond: impl FnMut() -> bool) -> bool {
     let end = ticks() + ms;
     while !cond() {
@@ -708,7 +720,10 @@ fn m7_task(i: usize) {
         let s = acct::scope_read();
         M7_CPUS.fetch_or(1 << cpu::id(), Ordering::SeqCst);
         M7_READY.fetch_add(1, Ordering::SeqCst);
-        if spin_until(10_000, || M7_READY.load(Ordering::SeqCst) >= 2) {
+        // Busy without yielding: this CPU stays taken, so the other task starts on another one
+        // (yielding here let the first CPU run both tasks in turn while a woken idle CPU
+        // came too late – "both tasks ran on one CPU").
+        if busy_until(10_000, || M7_READY.load(Ordering::SeqCst) >= 2) {
             // Both hold their block now (each counted itself only after taking it).
             M7_BOTH.fetch_add(1, Ordering::SeqCst);
             M7_LIVE.fetch_max(acct::live(), Ordering::SeqCst);

@@ -165,7 +165,10 @@ what other tasks allocated in the window, the rise what other tasks freed of the
 tasks over 256 KiB, interrupts over 64 KiB per CPU), `reserve_over` (gated calls in the kernel reserve beyond their
 ticket), `reserved_max_kib`, and `quota_ok` – **`quota_ok=no` in the self-test run is a FAIL of `test.sh`** (the rows
 that broke a rule are printed on the screen; the short soak fails the same way in `soak.sh`) –, interrupts,
-`live_drift_b`, `overflow` and `reliable`; the `[MEM]` lines above it in `logs/test.log` give every syscall, the
+`live_drift_b`, `overflow`, `heap_largest_min_kib` / `heap_largest_min_at` / `heap_pieces_max` (how broken into
+pieces the free heap got: the smallest "largest block one allocation could get" – a free block, or the free end plus
+the heap not mapped yet – seen after a self-test suite or at the end, after which suite, and the most free blocks;
+measured only, no limit) and `reliable`; the `[MEM]` lines above it in `logs/test.log` give every syscall, the
 kernel tasks with the highest peak, each CPU's interrupts, `[MEM] gate:` (refusals, waits that ended without
 sleeping, tickets given back before an unbounded wait and reserved again, refused after it, given back for good by
 wait_many, given back at exit), `[MEM] over quota call:` (the first 8 calls whose own need was above their quota: the

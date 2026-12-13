@@ -830,6 +830,65 @@ pub fn free_tail_bytes() -> usize {
     HEAP_LOCK.lock().free_tail()
 }
 
+/// How broken into pieces the free heap is: (free blocks, free bytes in them, the largest
+/// block one allocation can get – a free block, or the free end plus the part of the heap
+/// not mapped yet).  The per-CPU caches of small blocks are not counted.
+#[cfg(selftest)]
+pub fn pieces() -> (usize, usize, usize) {
+    let h = HEAP_LOCK.lock();
+    let (mut count, mut free, mut largest) = (0usize, 0usize, 0usize);
+    let mut n = h.head;
+    // SAFETY: as in free_tail – the list is ours under HEAP_LOCK.
+    unsafe {
+        while !n.is_null() {
+            count += 1;
+            free += (*n).size;
+            largest = largest.max((*n).size);
+            n = (*n).next;
+        }
+    }
+    let grow = h.free_tail() + (HEAP_START + HEAP_MAX_SIZE).saturating_sub(h.mapped_end);
+    (count, free, largest.max(grow))
+}
+
+/// The worst look so far (`sample_pieces`): the smallest "largest block" (KiB), the most free
+/// blocks, and the name of the self-test suite after which the smallest was seen (16 bytes).
+#[cfg(selftest)]
+static PIECES_MIN_KIB: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(u64::MAX);
+#[cfg(selftest)]
+static PIECES_MAX_N: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+#[cfg(selftest)]
+static PIECES_AT: [core::sync::atomic::AtomicU64; 2] = [const { core::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Takes one look (after each self-test suite, and when the run's [RESULT-MEM] is printed).
+#[cfg(selftest)]
+pub fn sample_pieces(at: &str) {
+    use core::sync::atomic::Ordering::Relaxed;
+    let (n, _, largest) = pieces();
+    PIECES_MAX_N.fetch_max(n as u64, Relaxed);
+    let kib = (largest / 1024) as u64;
+    if kib < PIECES_MIN_KIB.fetch_min(kib, Relaxed) {
+        let mut b = [0u8; 16];
+        let k = at.len().min(16);
+        b[..k].copy_from_slice(&at.as_bytes()[..k]);
+        PIECES_AT[0].store(u64::from_le_bytes(b[..8].try_into().unwrap_or([0; 8])), Relaxed);
+        PIECES_AT[1].store(u64::from_le_bytes(b[8..].try_into().unwrap_or([0; 8])), Relaxed);
+    }
+}
+
+/// [RESULT-MEM]: (the smallest "largest block" seen in KiB, where, the most free blocks).
+#[cfg(selftest)]
+pub fn pieces_worst() -> (u64, alloc::string::String, u64) {
+    use core::sync::atomic::Ordering::Relaxed;
+    let mut b = [0u8; 16];
+    b[..8].copy_from_slice(&PIECES_AT[0].load(Relaxed).to_le_bytes());
+    b[8..].copy_from_slice(&PIECES_AT[1].load(Relaxed).to_le_bytes());
+    let len = b.iter().position(|&c| c == 0).unwrap_or(16);
+    let at = alloc::string::String::from(core::str::from_utf8(&b[..len]).unwrap_or("?"));
+    let min = PIECES_MIN_KIB.load(Relaxed);
+    (if min == u64::MAX { 0 } else { min }, if at.is_empty() { alloc::string::String::from("none") } else { at }, PIECES_MAX_N.load(Relaxed))
+}
+
 #[allow(dead_code)]
 pub fn free_region_count() -> usize {
     let h = HEAP_LOCK.lock();

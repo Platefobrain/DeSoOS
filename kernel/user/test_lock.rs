@@ -319,12 +319,16 @@ pub fn self_test() {
             let waited0 = crate::arch::x86_64::clock::stamp();
             bkl::unlocked(|| drop(RW.write_reporting_after(report_us)));
             let waited_ms = crate::arch::x86_64::clock::elapsed_us(waited0) / 1000;
+            let (gap_us, stretched, print_us) = spin::wait_looks();
             let timeline = || {
                 let t: [u64; 6] = core::array::from_fn(|i| RW_T[i].load(Ordering::SeqCst));
                 alloc::format!(
-                    "the waiter (CPU {}) waited {} ms; the holder (CPU {}): interrupts off at {} ms (its timer ticks {} -> {}), let go at {} ms (ticks {} while interrupts were off)",
+                    "the waiter (CPU {}) waited {} ms, its longest pause between two looks {} ms (printing its report took {} ms), {} window(s) too long to judge; the holder (CPU {}): interrupts off at {} ms (its timer ticks {} -> {}), let go at {} ms (ticks {} while interrupts were off)",
                     cpu::id(),
                     waited_ms,
+                    gap_us / 1000,
+                    print_us / 1000,
+                    stretched,
                     HOLD_CPU.load(Ordering::SeqCst),
                     t[2] / 1000,
                     t[1],

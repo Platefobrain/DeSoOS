@@ -2,6 +2,37 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.92.8 — 2026-12-13 (the report's print time, ALLOC TEST case 7 keeps its CPU, the heap's pieces measured)
+
+- v0.92.7 tests: TCG 764 s and KVM 659 s – **51/51 suites, 425 tests PASS** both (LOCK TEST 7/7 included).
+- LOCK TEST 7: the waiter measures how long printing its own deadlock report took (per CPU, spinlocks and rwlocks);
+  `spin::wait_looks` returns it and the 7/7 failure line prints it next to the longest pause between two looks – a
+  next failure tells whether printing or a CPU standing still made the pause.
+- ALLOC TEST case 7 ("both tasks ran on one CPU in 5 tries", KVM once): each task waited for the other with
+  `spin_until`, which yields – the first CPU could run both in turn before a woken idle CPU took one. Now
+  `busy_until`: the task keeps its CPU (the timer may still preempt it), so the other starts on another one.
+- The kernel heap's pieces, measured (self-test builds): after every self-test suite and at the end the kernel looks
+  at the free list – the largest block one allocation could get (a free block, or the free end plus the heap not
+  mapped yet) and the number of free blocks. `[RESULT-MEM]` gains `heap_largest_min_kib`, `heap_largest_min_at`
+  (the suite after which the smallest was seen) and `heap_pieces_max`, before `reliable=`. Measured only, no limit –
+  the numbers for the plan of the heap allocator (v0.92.6's DESOFS panic: 44 MiB free, the largest piece 3 MiB).
+
+## v0.92.7 — 2026-12-13 (a lock wait's window too long to judge is not judged)
+
+- v0.92.6 tests: TCG 757 s and KVM 661 s – **51/51 suites, 425 tests PASS** both. GitHub: v0.92.6.
+- LOCK TEST 7/7, the intermittent TCG failure ("writer that stopped after working: last verdict ran Some(true), want
+  false; 0 "holder now" lines"): the holder worked 500 ms, then its CPU stood still 700 ms (0 timer ticks), and the
+  waiter never saw it stop. All three failures in the logs had the waiter on CPU 0; in the passing runs the
+  "holder now" line comes at 800–809 ms, and once, with the waiter on CPU 0, at 844 ms after a window of 214 ms –
+  the waiter's own looks come late there. The likely cause: after its report at 400 ms the waiter, which prints
+  the report itself, did not look again for a long time, so its next window ran from about 400 ms to past the
+  holder's 500 ms of work and said "ran"; no window of the right length was left before the lock was let go at
+  1200 ms. Not proven – the failure line did not show the waiter's looks.
+- kernel/sched/spin.rs: a window that ended more than twice its length after it began is not judged – the verdict
+  stays and a new window starts (spinlocks and rwlocks). The longest pause between two looks and the number of
+  such windows are kept per CPU (`spin::wait_looks`); LOCK TEST 7's failure line prints them. LOCK TEST 7's window
+  check gained a case (a window of 2.5 lengths kept the verdict, the next one judged).
+
 ## v0.92.6 — 2026-12-13 (DESOFS TEST 19 hashes its disk in parts)
 
 - v0.92.5 tests: TCG 773 s and KVM 658 s – **51/51 suites, 425 tests PASS** both; GUI mutants 9/9 caught. noclamp's

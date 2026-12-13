@@ -327,6 +327,36 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.92.8 — 2026-12-13
+
+**Status: LOCK TEST 7 also measures the report's print time; ALLOC TEST case 7 keeps its CPU; the heap's pieces in
+`[RESULT-MEM]`.**
+
+### Tests
+
+- TCG (2026-12-13): 766 s – **51/51 suites, 425 tests PASS** (the fifth TCG run in a row without a failure); short
+  soak PASS: 5 kills, recovery 205 / 665 / 944 ms, leaks 0, `quota_ok=yes`.
+- KVM (2026-12-13): 653 s – **51/51 suites, 425 tests PASS**; short soak PASS: 5 kills, recovery 202 / 675 / 876 ms.
+- The heap's pieces: self-test run – the largest block one allocation could get fell to **7641 KiB (TCG) / 8940 KiB
+  (KVM) after FILE TEST**, at most 629 / 522 free blocks; soak – 53767 / 53849 KiB, 218 / 242 blocks. Looks are
+  taken only between suites: v0.92.6's panic in the middle of DESOFS TEST saw 3125 KiB.
+
+---
+
+## v0.92.7 — 2026-12-13
+
+**Status: a lock wait's window that the waiter looked at too late is not judged; LOCK TEST 7 shows the waiter's looks.**
+
+### Tests
+
+- TCG (2026-12-13): 764 s – **51/51 suites, 425 tests PASS** (the fourth TCG run in a row without a failure; LOCK
+  TEST 7/7 passed – one run proves little for a rare failure); short soak PASS: 5 kills, recovery 109 / 569 / 955 ms,
+  leaks 0, `quota_ok=yes`.
+- KVM (2026-12-13): 659 s – **51/51 suites, 425 tests PASS**; short soak PASS: 6 kills, recovery 105 / 571 / 902 ms,
+  leaks 0, `quota_ok=yes`.
+
+---
+
 ## v0.92.6 — 2026-12-13
 
 **Status: DESOFS TEST 19 no longer needs a 4 MiB heap block.**
@@ -931,6 +961,10 @@ changes in the normal image. Stable on QEMU (TCG and KVM).**
 - `over_admit` – syscalls behind the gate with `alloc` above its 128 KiB request; `ungated_alloc` – syscalls outside
   the gate that allocated at all.
 - `overflow` – saturated counters (task, interrupt, `LIVE`, table); `reliable=no` – do not use the numbers.
+- `heap_largest_min_kib` / `heap_largest_min_at` / `heap_pieces_max` (since v0.92.8) – how broken into pieces the
+  free heap got: the smallest "largest block one allocation could get" (a free block, or the free end plus the part
+  of the heap not mapped yet) seen after a self-test suite or at the end, the suite after which it was seen, and the
+  most free blocks. Measured only; no limit.
 - All in `block_size` bytes: a 30 KiB block counts as 32 KiB (its class).
 
 ### Tests
