@@ -4,6 +4,7 @@
 // the exit code and the output.
 
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use super::*;
 use crate::time::ticks;
@@ -132,27 +133,35 @@ pub fn self_test() {
     // Services come from /etc/services manifests: a broken one (an unknown grant) is
     // refused with its line, the others start.
     // Bad manifests, each refused with its reason while the others start: an unknown
-    // grant, a key given twice, a name already used, and a device the kernel itself drives
-    // (dev_claim -> ERROR_ACCESS_DENIED: "not started" once, no retrying).
-    const BAD: [(&str, &[u8]); 4] = [
+    // grant, a key given twice, a name already used, a device the kernel itself drives
+    // (dev_claim -> ERROR_ACCESS_DENIED: "not started" once, no retrying), and two roles at once
+    // (a disk service and a network client – roles are disjoint).
+    // Supervision: svctest checks start / stop, the heartbeat (a hung echo and a hung netd
+    // come back by themselves, a slow one does not), the reply rules and no second instance; here
+    // init's own lines: the start and stop order by role, the heartbeat summary (every service
+    // with a heartbeat answered, no reply channel left open, misses only where svctest made
+    // them), and init's handles at the end not above the start.
+    const BAD: [(&str, &[u8]); 5] = [
         ("/etc/services/zz-bad.svc", b"name bad\nprogram /bin/echod\ngrant root\nfiles none\n"),
         ("/etc/services/zz-dup.svc", b"name dup\nprogram /bin/echod\nfiles none\nfiles all\n"),
         ("/etc/services/zz-name.svc", b"name echo\nprogram /bin/echod\nfiles none\n"),
         ("/etc/services/zz-kern.svc", b"name kern\nprogram /bin/echod\ndevice pci 00:04.0\nfiles none\n"),
+        ("/etc/services/zz-roles.svc", b"name roles\nprogram /bin/echod\ngrant blk\ngrant net\nfiles none\n"),
     ];
     for (path, text) in BAD {
         check!(crate::fs::write_file(path, text).is_ok(), "write {}", path);
     }
     let free0 = crate::selftest::settled_free_frames();
     let vectors0 = crate::arch::x86_64::msi::free_count();
-    let r = run_ex("/bin/init", &["init", "test", "/bin/svctest"], 60_000, true, true);
+    let r = run_ex("/bin/init", &["init", "test", "/bin/svctest"], 400_000, true, true);
     for (path, _) in BAD {
         let _ = crate::fs::remove(path);
     }
     check!(r.is_some(), "init test /bin/svctest did not finish");
     let (kind, out) = r.unwrap();
-    let line = out.lines().find(|l| l.starts_with("svctest:")).unwrap_or("").trim();
-    check!(kind == ExitKind::Exit(0) && line.contains("checks OK"), "svctest via init: {:?} {:?}", kind, out.trim());
+    // svctest also prints other lines (the hung netd's time) – its result is the one with "checks OK".
+    let line = out.lines().find(|l| l.starts_with("svctest:") && l.contains("checks OK")).unwrap_or("").trim();
+    check!(kind == ExitKind::Exit(0) && !line.is_empty(), "svctest via init: {:?} {:?}", kind, out.trim());
     check!(out.contains("init: service edu started") && out.contains("init: service echo started"), "init did not report service start: {:?}", out.trim());
     check!(out.contains("zz-bad.svc: bad manifest (line 3: unknown grant") && !out.contains("service bad started"), "a manifest with an unknown grant must be refused: {:?}", out.trim());
     check!(out.contains("zz-dup.svc: bad manifest (line 4: key given twice)") && !out.contains("service dup started"), "a manifest with a key given twice must be refused: {:?}", out.trim());
@@ -162,12 +171,46 @@ pub fn self_test() {
         "a device the kernel drives must be refused once, without retrying: {:?}",
         out.trim()
     );
+    check!(out.contains("zz-roles.svc: bad manifest (line 0: roles: grant net, network device class and grant blk exclude each other)") && !out.contains("service roles started"), "a manifest with two roles must be refused: {:?}", out.trim());
+    // The order by role: start – disk services first, network cards before their clients;
+    // stop – network clients first, disk services last.  Names from today's manifests.
+    let order = |prefix: &str| -> Vec<String> {
+        out.lines().find_map(|l| l.trim().strip_prefix(prefix)).map(|t| t.split(", ").map(String::from).collect()).unwrap_or_default()
+    };
+    let start = order("init: starting services: ");
+    let stop = order("init: stopping services: ");
+    let pos = |v: &[String], n: &str| v.iter().position(|x| x == n);
+    let usb_first = start.iter().take_while(|n| n.starts_with("usb")).count();
+    check!(usb_first > 0 && start.iter().skip(usb_first).all(|n| !n.starts_with("usb")) && pos(&start, "echo") < pos(&start, "net0"), "start order by role: {:?}", start);
+    let usb_last = stop.iter().rev().take_while(|n| n.starts_with("usb")).count();
+    check!(usb_last > 0 && stop.iter().rev().skip(usb_last).all(|n| !n.starts_with("usb")) && pos(&stop, "net0") < pos(&stop, "echo"), "stop order by role (network cards and others in table order from the end, disk services last): {:?}", stop);
+    // The heartbeat summary after every service stopped.
+    for svc in ["echo", "edu", "net0", "usb0"] {
+        let head = alloc::format!("init: heartbeat {}: ", svc);
+        let hb = out.lines().map(|l| l.trim()).find(|l| l.starts_with(&head)).unwrap_or("");
+        let rest = hb.strip_prefix(head.as_str()).unwrap_or("");
+        // "N pings, slowest M ms, misses K, open 0|1"
+        let num = |key: &str| -> Option<u64> { rest.split(key).nth(1)?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok() };
+        let pings: Option<u64> = rest.split(' ').next().and_then(|t| t.parse().ok());
+        check!(pings.is_some_and(|p| p >= 1) && num("open ") == Some(0), "heartbeat of {}: {:?}", svc, hb);
+        if svc == "edu" || svc == "usb0" {
+            check!(num("misses ") == Some(0), "{} missed heartbeat questions: {:?}", svc, hb);
+        } else {
+            // echo and net0 were made to hang by svctest.
+            check!(num("misses ").is_some_and(|m| m >= 3), "{} hung by svctest but too few misses: {:?}", svc, hb);
+        }
+    }
+    check!(out.contains("init: service echo not answering for 6 s (supervision time) - killed") && out.contains("init: service net0 not answering for 30 s (supervision time) - killed"), "init did not report the hung services: {:?}", out.trim());
+    check!(out.contains("init: service echo stopped (exited in ") && out.contains("init: service echo stopped (killed after 3 s), heartbeat open 0"), "echo stopped by request / killed after 3 s: {:?}", out.trim());
+    let handles = out.lines().find_map(|l| l.trim().strip_prefix("init: handles ")).unwrap_or("");
+    let hn: Vec<u64> = handles.split(|c: char| !c.is_ascii_digit()).filter_map(|t| t.parse().ok()).collect();
+    check!(hn.len() == 2 && hn[1] <= hn[0], "init's handles at the end above the start: {:?}", handles);
     check!(pci::owner(edu.unwrap()) == pci::OWNER_FREE, "edu still claimed after init stopped its services");
     check!(d.command() & pci::CMD_BUS_MASTER == 0, "edu bus mastering still on after init stopped edud");
     check!(crate::arch::x86_64::msi::free_count() == vectors0, "MSI vectors leaked by init services");
     let free1 = crate::selftest::settled_free_frames();
     check!(free1 >= free0, "frames leaked by init services ({} -> {})", free0, free1);
-    serial_println!("[SVC TEST] 6/7 service manager in init: edud + echod started by init, restart with backoff after crash / kill, connect by name, 'services' via sh, broken after 5 failures, services stopped cleanly, sysinfo / SYSCTL, services from manifests (files none = no file access and no file or directory handed over, 4 bad manifests refused with their reason, a refused device not retried): {} PASS", line);
+    serial_println!("[SVC TEST] 6/7 service manager in init: edud + echod started by init, restart with backoff after crash / kill, connect by name, 'services' via sh, broken after 5 failures in 10 min, services start / stop (svc 1.1), heartbeat (a hung echo and a hung netd come back by themselves, a slow one not, late / wrong answers and bad pulses), never two instances, start and stop order by role, services stopped cleanly, sysinfo / SYSCTL, services from manifests (files none = no file access and no file or directory handed over, 5 bad manifests refused with their reason, a refused device not retried): {} PASS", line);
 
     // 7. Measurement – the same work in the kernel and in user space on edu:
     // interrupt -> driver woken up, factorial completed by an interrupt; in user

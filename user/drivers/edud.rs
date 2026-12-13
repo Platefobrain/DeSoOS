@@ -6,7 +6,8 @@
 //   1 = console (messages), 3 = device (DEVICE), 4 = connection channel.
 // Protocol: user/lib/edu_proto.rs.  The service handles requests one at a time (there is
 // one device); while waiting on the device, other requests wait in the channel queues.
-// Exit: connection channel closed and no clients left -> code 0.
+// The heartbeat from init is answered by libdeso's listen_recv.
+// Exit: "stop" from init, or the connection channel closed and no clients left -> code 0.
 #![no_std]
 #![no_main]
 
@@ -166,17 +167,20 @@ fn main(_args: Args) -> i32 {
         }
         // New client: a message carrying its end of the channel.
         if listening && ready & 1 != 0 {
-            let mut hs = [0u64; 1];
-            let r = chan_recv_h(LISTEN, &mut msg, &mut hs, CHAN_NONBLOCK, &mut info);
-            if r == ERROR_CLOSED {
-                listening = false;
-            } else if r >= 0 && info.handles == 1 {
-                if nclients < MAX_CLIENTS {
-                    clients[nclients] = hs[0];
-                    nclients += 1;
-                } else {
-                    close(hs[0]); // too many clients – the client will get ERROR_CLOSED
+            // listen_recv answers init's heartbeat itself.
+            match listen_recv(LISTEN, &mut msg) {
+                Listen::Closed => listening = false,
+                // Stopped by init: the same end as an unreachable service.
+                Listen::Stop => return 0,
+                Listen::Client(_, h) => {
+                    if nclients < MAX_CLIENTS {
+                        clients[nclients] = h;
+                        nclients += 1;
+                    } else {
+                        close(h); // too many clients – the client will get ERROR_CLOSED
+                    }
                 }
+                Listen::Nothing => {}
             }
         }
         // Client requests (iterated from the end – removing closed ones keeps indices valid).

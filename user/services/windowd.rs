@@ -24,6 +24,8 @@
 // * windowd ends – init starts a new one: a clean desktop (nothing of the old one is kept;
 //   the kernel shows the console while there is none).
 //
+// The heartbeat from init is answered by libdeso's listen_recv; "stop" from init ends it (code 0,
+// the console comes back).
 // Exit codes: 78 – no screen (no SCREEN handle, no framebuffer – not restarted); 1 – the screen
 // is owned by another handle; 2 – no memory for the desktop.
 #![no_std]
@@ -1003,17 +1005,20 @@ fn main(_args: Args) -> i32 {
             }
         }
         if listening && ready & 2 != 0 {
-            let mut hs = [0u64; 1];
-            let r = chan_recv_h(LISTEN, &mut msg, &mut hs, CHAN_NONBLOCK, &mut rinfo);
-            if r == ERROR_CLOSED {
-                listening = false;
-            } else if r >= 0 && rinfo.handles == 1 {
-                if d.nclients < MAX_CLIENTS {
-                    d.clients[d.nclients] = Client { ch: hs[0], bad: 0, windows: 0, bytes: 0, lost: false };
-                    d.nclients += 1;
-                } else {
-                    close(hs[0]);
+            // listen_recv answers init's heartbeat itself.
+            match listen_recv(LISTEN, &mut msg) {
+                Listen::Closed => listening = false,
+                // Stopped by init: ending gives the screen back to the console.
+                Listen::Stop => return 0,
+                Listen::Client(_, h) => {
+                    if d.nclients < MAX_CLIENTS {
+                        d.clients[d.nclients] = Client { ch: h, bad: 0, windows: 0, bytes: 0, lost: false };
+                        d.nclients += 1;
+                    } else {
+                        close(h);
+                    }
                 }
+                Listen::Nothing => {}
             }
         }
         // Clients, from the last (a dropped one is replaced by the last).

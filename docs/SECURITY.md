@@ -62,3 +62,38 @@ quota, waiting with the ticket) – each must make MEM TEST fail.
   with the SYSCTL handle, which the kernel gives only to `init` (and to its own tests).
 - Quotas measured, not proven: a new code path with a bigger need shows up in the next run's quota check as a failure,
   not before – and only if that run's estimates of the call are not both low (above).
+
+## 2. A service that hangs, or a program that pretends to be init – v0.92
+
+**Threat.** A service (a driver in user space) stays alive but stops serving – a loop, a lost interrupt, a deadlock in
+its own code: every client times out, and nothing ends it, because init only restarted services that ended. Or a
+program tries to fake init's heartbeat or its `stop`, to keep a hung service "alive" or to stop one.
+
+**What stops it.**
+- **The heartbeat comes from init, on the service's connection channel.** Only init can send there (clients get
+  channel ends of their own, `connect` hands the end over without letting the client write to the connection
+  channel), so neither `ping N` nor `stop` can come from a program. The answer is checked strictly: exactly `pong N`
+  with the number of the current question, no handle, on that question's own reply channel before init closed it;
+  every handle that comes with anything else is closed by init (a service cannot make init hold handles). Numbers
+  grow while init lives, so an answer of an old instance can never count for a new one.
+- **The service answers from its main loop** (libdeso `listen_recv`, called where it waits for its clients), so a
+  service that still runs but no longer serves cannot pass – unlike a heartbeat the service sends on its own.
+- **Never two instances** of a service (a new process only after `wait` gave the old PID back), so a restart never
+  races the old process for its device or its clients.
+- **Bad pulses leave nothing behind:** a heartbeat text with 0 or 2+ handles, or not exactly `ping N`, has every handle
+  closed without an answer.
+
+**How it is tested.** SVC HOST TEST (`tests/svchost.rs`: the rules of `user/lib/supervise.rs`, the file init includes,
+with 15 broken copies that must fail); SVC TEST 6/7 (a hung echo and a hung netd come back by themselves, a slow one
+does not, a late answer and an answer with a handle do not count and the handle is closed, 100 bad pulses against an
+echod of the test's own leave no handle, stop and start at once never give two processes, start / stop refused on
+the program channel); USB DISK TEST 4/4 (a hung usbd stopped with `/disk` mounted); `reliability-mutants.sh`
+`noheartbeat`.
+
+**Not covered.**
+- A service with `heartbeat off` (the time service) or one that does not read its connection channel with
+  `listen_recv` (or answer the same way) is not checked for hanging.
+- A hung service is found after the heartbeat limit of init's supervision time (30 s by default; 90 s when it never
+  answered) – clients wait that long, each with its own limit (`ERROR_TIMED_OUT`).
+- A service that answers `pong` while its other work is stuck (a loop that only reads the connection channel) passes:
+  the heartbeat proves the loop that accepts clients runs, not every part of the service.

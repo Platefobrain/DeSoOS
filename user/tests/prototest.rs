@@ -174,12 +174,12 @@ fn main(args: Args) -> i32 {
     let text = core::str::from_utf8(&list[..l]).unwrap_or("");
     check!(n, text.contains("net0 ") && text.contains("echo "), "svc list: {:?}", text);
     // A new client: version.
-    check!(n, svc_version() == Ok((1, 0)), "svc version: {:?}", svc_version());
+    check!(n, svc_version() == Ok((1, 1)), "svc version: {:?}", svc_version());
     // An unknown request: answered "unknown request", the reply channel closed, the service
     // channel still works.
     let (r, closed) = svc_raw(b"bogus", &mut buf);
     check!(n, r.map(|k| &buf[..k] == b"unknown request") == Ok(true) && closed, "unknown request: {:?} closed {}", r, closed);
-    check!(n, svc_version() == Ok((1, 0)), "the service channel after an unknown request");
+    check!(n, svc_version() == Ok((1, 1)), "the service channel after an unknown request");
     // An unknown field: "version 2" is not "version"; connect with an extra word finds no
     // service (closed without an answer, as for any unknown name).
     let (r, closed) = svc_raw(b"version 2", &mut buf);
@@ -309,7 +309,7 @@ fn main(args: Args) -> i32 {
     check!(n, r == Err(ERROR_TIMED_OUT) && (450..5000).contains(&took), "a silent netd: {:?} after {} ms", r, took);
 
     println!(
-        "prototest: {} checks OK, svc 1.0 and net 1.0; old clients unchanged; unknown request / field answered, channels alive; fakes: old = 1.0, 1.7 / 1.3 / 2.0 read, garbage / bad / a handle = ERROR_IO, closed half-way = ERROR_CLOSED, silent = ERROR_TIMED_OUT; client limits: narrow / kill 5 s, udp_open 10 s, a full queue 5 s, a closed manager at once; a closed client frees its UDP socket",
+        "prototest: {} checks OK, svc 1.1 and net 1.0; old clients unchanged; unknown request / field answered, channels alive; fakes: old = 1.0, 1.7 / 1.3 / 2.0 read, garbage / bad / a handle = ERROR_IO, closed half-way = ERROR_CLOSED, silent = ERROR_TIMED_OUT; client limits: narrow / kill 5 s, udp_open 10 s, a full queue 5 s, a closed manager at once; a closed client frees its UDP socket",
         n
     );
     0

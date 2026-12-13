@@ -20,7 +20,8 @@
 //   copy a program there (`cp /usb1/prog /disk/bin/prog`) and type its name.  It never hides a
 //   name of the system: a built-in, a /bin program, an information command or a kernel-only
 //   command always wins.  It gets what a /bin program typed by hand gets (stdio and the
-//   program channel) – no SYSCTL, no SETTIME, no administration channel (only /bin/netconfig).
+//   program channel) – no SYSCTL, no SETTIME, no administration channel (only /bin/netconfig
+//   and /bin/services).
 // * Programs from packages (desopkg): a name found nowhere above – not even in /disk/bin –
 //   is a program of the current package generation (/disk/pkg/gen/<n>, the highest valid one –
 //   user/lib/pkgstate.rs, the same rule as desopkg).  It never hides a system name or a
@@ -679,8 +680,8 @@ fn close_redirects(fin: u64, fout: u64) {
 // ------------------------------------------------------------
 
 /// A shell started by init has a channel to the service manager in slot 3 –
-/// programs get the program channel (slot 5) in their slot 3, netconfig the
-/// shell's own (`services`, `svc_connect`).
+/// programs get the program channel (slot 5) in their slot 3, netconfig and services the
+/// shell's own (network administration; `services start` / `stop`).
 static SVC_SLOT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// The program channel in slot 5 (from init) – what programs get in slot 3.
 static PROG_SLOT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -726,9 +727,10 @@ fn spawn_child(path: &str, args: &[&str], flags: u64, fin: u64, fout: u64) -> i6
         return deso::spawn_ex(path, args, &[(fin, 0), (fout, 1), (2, 2)], flags);
     }
     if SVC_SLOT.load(core::sync::atomic::Ordering::Relaxed) {
-        // Network administration only for /bin/netconfig itself – not for any file of that
-        // name (a copy on /disk or a path ending in "netconfig" gets the program channel).
-        let admin = path == "/bin/netconfig";
+        // Network administration only for /bin/netconfig itself, starting and stopping services
+        // only for /bin/services itself – not for any file of that name (a copy on /disk or a
+        // path ending in "netconfig" gets the program channel).
+        let admin = path == "/bin/netconfig" || path == "/bin/services";
         let svc = if !admin && PROG_SLOT.load(core::sync::atomic::Ordering::Relaxed) { deso::PROG_SVC } else { deso::SVC };
         deso::spawn_ex(path, args, &[(fin, 0), (fout, 1), (2, 2), (svc, deso::SVC)], flags)
     } else {

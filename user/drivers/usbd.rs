@@ -67,14 +67,17 @@
 //   (controller port . hub port).
 // Clients (channel "usbN" via init): "status" – description + a "usbd-status k=v" line;
 // "list" – devices (usblist); "noop N" – N No-Op commands, "noop N <ns>";
-// "idle MS" – HID reports every MS ms even without changes (interrupt pipeline test in QEMU).
+// "idle MS" – HID reports every MS ms even without changes (interrupt pipeline test in QEMU);
+// self-test image only: "hang" – never reads again (heartbeat and stop tests).
+// The heartbeat from init is answered by libdeso's listen_recv.
 //
 // DMA without an IOMMU (docs/ARCHITECTURE.md): usbd itself writes physical addresses into the
 // controller's structures – the kernel does not check them.  Process isolation protects
 // against crashes and hangs, not against bad DMA; that is why usbd is system code (initrd).
 //
-// Exit: connection channel closed and no clients left -> controller
-// halted, code 0.  Controller error (HSE / HCE) -> code 3 (init restarts it,
+// Exit: "stop" from init (it syncs the disks first), or the connection channel closed and no
+// clients left -> controller halted, code 0.  (A closed channel alone – init ended – does not end
+// usbd while it has clients: the kernel unmounts its disks before it stops the services.)  Controller error (HSE / HCE) -> code 3 (init restarts it,
 // the new instance does a full reset).  Kill at any time – the kernel cleans up
 // (bus mastering off -> vector -> DMA frames -> claim).
 #![no_std]
@@ -3284,6 +3287,14 @@ fn handle(hc: &mut Hc, c: u64, req: &[u8]) -> Result<(), i64> {
     use core::fmt::Write;
     let text = core::str::from_utf8(req).unwrap_or("");
     let mut out = Text::new();
+    if cfg!(selftest) && text == "hang" {
+        // Self-test image only (SVC TEST, USB DISK TEST): alive but deaf – never reads anything
+        // again, so init's heartbeat finds it and a stop has to kill it.
+        chan_send(c, b"hanging", CHAN_NONBLOCK);
+        loop {
+            sleep_ms(1000);
+        }
+    }
     if text == "status" {
         hc.poll_events();
         hc.describe(&mut out, true);
@@ -3361,11 +3372,13 @@ fn main(args: Args) -> i32 {
     let mut clients = [0u64; MAX_CLIENTS];
     let mut nclients = 0usize;
     let mut listening = true;
+    // "stop" from init (after its sync): leave now, whoever is still connected.
+    let mut stop = false;
     let mut msg = [0u8; 256];
     let mut info = RecvInfo::default();
     let mut timeout = 1000;
     loop {
-        if !listening && nclients == 0 {
+        if stop || (!listening && nclients == 0) {
             hc.stop();
             return 0;
         }
@@ -3417,17 +3430,23 @@ fn main(args: Args) -> i32 {
         timeout = hc.service_ports().min(hc.service_hubs());
         hc.hid_maintenance();
         if listening && ready & 1 != 0 {
-            let mut hs = [0u64; 1];
-            let r = chan_recv_h(LISTEN, &mut msg, &mut hs, CHAN_NONBLOCK, &mut info);
-            if r == ERROR_CLOSED {
-                listening = false;
-            } else if r >= 0 && info.handles == 1 {
-                if nclients < MAX_CLIENTS {
-                    clients[nclients] = hs[0];
-                    nclients += 1;
-                } else {
-                    close(hs[0]);
+            // listen_recv answers init's heartbeat itself.  Only "stop" ends usbd: a closed
+            // channel (init ended) does not – the kernel unmounts its disks first.
+            match listen_recv(LISTEN, &mut msg) {
+                Listen::Closed => listening = false,
+                Listen::Stop => {
+                    listening = false;
+                    stop = true;
                 }
+                Listen::Client(_, h) => {
+                    if nclients < MAX_CLIENTS {
+                        clients[nclients] = h;
+                        nclients += 1;
+                    } else {
+                        close(h);
+                    }
+                }
+                Listen::Nothing => {}
             }
         }
         for j in (0..nclients).rev() {

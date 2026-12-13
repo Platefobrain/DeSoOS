@@ -9,3 +9,6 @@ grant    settime
 grant    roots
 tests    off
 files    none
+# No heartbeat: the service serves no clients (no loop on its connection channel), and its rounds
+# have limits of their own.  "running" means only that the process lives.
+heartbeat off

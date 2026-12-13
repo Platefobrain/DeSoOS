@@ -1,4 +1,6 @@
 # The simplest service: answers every message with the same message (tests, template).
-name     echo
-program  /bin/echod
-files    none
+name      echo
+program   /bin/echod
+files     none
+# A short heartbeat limit (a question every 2 s) – SVC TEST waits for it; the default is 30 s.
+heartbeat 6

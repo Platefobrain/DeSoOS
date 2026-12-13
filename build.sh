@@ -49,17 +49,17 @@ if [ -n "${DESO_PKG_MUTANT:-}" ]; then
   [ "$MODE" = "selftest" ] || { echo "DESO_PKG_MUTANT only with --selftest"; exit 1; }
 fi
 # DESO_RELIAB_MUTANT (tests/reliability-mutants.sh): one reliability rule switched off – only
-# with --selftest, only a known name; the kernel and libdeso get it.
+# with --selftest, only a known name; the kernel, libdeso and init get it.
 RELIAB_CFG=()
 if [ -n "${DESO_RELIAB_MUTANT:-}" ]; then
   case "$DESO_RELIAB_MUTANT" in
-    nolimit|noservices|nocheck) ;;
-    *) echo "DESO_RELIAB_MUTANT: nolimit, noservices or nocheck (got: $DESO_RELIAB_MUTANT)"; exit 1 ;;
+    nolimit|noservices|nocheck|noheartbeat|stoporder) ;;
+    *) echo "DESO_RELIAB_MUTANT: nolimit, noservices, nocheck, noheartbeat or stoporder (got: $DESO_RELIAB_MUTANT)"; exit 1 ;;
   esac
   [ "$MODE" = "selftest" ] || { echo "DESO_RELIAB_MUTANT only with --selftest"; exit 1; }
   RELIAB_CFG=(--cfg "reliab_mutant=\"$DESO_RELIAB_MUTANT\"")
 fi
-RELIAB_CHECK='cfg(reliab_mutant, values("nolimit", "noservices", "nocheck"))'
+RELIAB_CHECK='cfg(reliab_mutant, values("nolimit", "noservices", "nocheck", "noheartbeat", "stoporder"))'
 # DESO_IOMMU_MUTANT (tests/iommu-mutants.sh): one rule of the DMA isolation switched off – only
 # with --selftest, only a known name; the kernel gets it.
 IOMMU_MUTANT_CFG=()
@@ -259,8 +259,9 @@ for entry in "${PROGRAM_LIST[@]}"; do
     EXTRA_CFG=(--cfg selftest)
     [ -n "${DESO_PKG_MUTANT:-}" ] && EXTRA_CFG+=(--cfg "pkg_mutant=\"$DESO_PKG_MUTANT\"")
   fi
-  # init's panic on request (INIT RESTART TEST: /tmp/init-panic) – only in the self-test image.
-  [ "$name" = init ] && [ "$MODE" = "selftest" ] && EXTRA_CFG=(--cfg selftest)
+  # init's panic on request (INIT RESTART TEST: /tmp/init-panic) – only in the self-test image;
+  # DESO_RELIAB_MUTANT noheartbeat / stoporder switch off one of init's supervision rules.
+  [ "$name" = init ] && [ "$MODE" = "selftest" ] && EXTRA_CFG=(--cfg selftest "${RELIAB_CFG[@]}")
   # The shell's pause before starting a package program (PKG TEST: a gc between the lookup and
   # exec) – only in the self-test image.
   [ "$name" = sh ] && [ "$MODE" = "selftest" ] && EXTRA_CFG=(--cfg selftest)
@@ -282,6 +283,7 @@ for entry in "${PROGRAM_LIST[@]}"; do
     --check-cfg 'cfg(pkg_mutant, values("sig", "serial", "expires", "paths", "order", "hash"))' \
     --check-cfg "$GUI_MUTANT_CHECK" \
     --check-cfg "$AUDIO_MUTANT_CHECK" \
+    --check-cfg "$RELIAB_CHECK" \
     "${EXTRA_CFG[@]}" \
     -o "build/user/$name.full" \
     "$src"

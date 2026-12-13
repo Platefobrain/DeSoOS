@@ -59,7 +59,9 @@
 // Loopback: frames to 127.0.0.1 or to our own address never reach the card – they
 // go through a queue back into the receive path (client and server inside one
 // machine).
-// Exit: the connection channel closed and no clients left.
+// Self-test image only: "hang" (admin) – never reads again (SVC TEST: the heartbeat finds it and
+// init restarts it).  The heartbeat from init is answered by libdeso's listen_recv.
+// Exit: "stop" from init, or the connection channel closed and no clients left.
 #![no_std]
 #![no_main]
 
@@ -1420,6 +1422,14 @@ impl Nic {
                 None => {
                     let _ = writeln!(out, "dns: expected a.b.c.d[:port] or auto, not {:?}", arg);
                 }
+            }
+        } else if cfg!(selftest) && req == "hang" && self.conns[k].kind & K_ADMIN != 0 {
+            // Self-test image only (SVC TEST): alive but deaf – never reads anything again, so
+            // init's heartbeat finds it and restarts it.
+            let _ = writeln!(out, "hanging");
+            self.tell(k, &out);
+            loop {
+                sleep_ms(1000);
             }
         } else if cfg!(selftest) && req.starts_with("testport ") && self.conns[k].kind & K_ADMIN != 0 {
             // Self-test image only (NET TEST): the next TCP connection uses this local port.
@@ -3169,10 +3179,12 @@ fn main(args: Args) -> i32 {
     // Event loop: interrupt, connection channel, clients.  Operations advance
     // on frames and on their timers; nothing waits inside a request.
     let mut listening = true;
+    // "stop" from init: leave now, whoever is still connected.
+    let mut stop = false;
     let mut msg = [0u8; MSG_MAX];
     let mut info = RecvInfo::default();
     loop {
-        if !listening && nic.nconns == 0 && !nic.tcp.iter().any(|m| m.used) {
+        if stop || (!listening && nic.nconns == 0 && !nic.tcp.iter().any(|m| m.used)) {
             // Leaving: the address goes back to the DHCP server (a moment for the
             // card to send it before the DMA buffer goes away).
             if nic.dhcp.lease.is_some() {
@@ -3229,20 +3241,25 @@ fn main(args: Args) -> i32 {
         nic.dhcp_tick();
         nic.sync_config();
         if listening && ready & 2 != 0 {
-            let mut hs = [0u64; 1];
-            let r = chan_recv_h(LISTEN, &mut msg, &mut hs, CHAN_NONBLOCK, &mut info);
-            if r == ERROR_CLOSED {
-                listening = false;
-            } else if r >= 0 && info.handles == 1 {
-                if nic.nconns < MAX_CONNS {
-                    let kind = kind_of(core::str::from_utf8(&msg[..r as usize]).unwrap_or(""));
-                    nic.conns[nic.nconns] = Conn { chan: hs[0], op: Op::Idle, dead: false, ending: false, kind };
-                    nic.nconns += 1;
-                } else {
-                    // Full: tell the program instead of leaving it waiting.
-                    chan_send(hs[0], b"netd: too many programs connected, try again\nping-end\n", CHAN_NONBLOCK);
-                    close(hs[0]);
+            // listen_recv answers init's heartbeat itself.
+            match listen_recv(LISTEN, &mut msg) {
+                Listen::Closed => listening = false,
+                Listen::Stop => {
+                    listening = false;
+                    stop = true;
                 }
+                Listen::Client(r, h) => {
+                    if nic.nconns < MAX_CONNS {
+                        let kind = kind_of(core::str::from_utf8(&msg[..r]).unwrap_or(""));
+                        nic.conns[nic.nconns] = Conn { chan: h, op: Op::Idle, dead: false, ending: false, kind };
+                        nic.nconns += 1;
+                    } else {
+                        // Full: tell the program instead of leaving it waiting.
+                        chan_send(h, b"netd: too many programs connected, try again\nping-end\n", CHAN_NONBLOCK);
+                        close(h);
+                    }
+                }
+                Listen::Nothing => {}
             }
         }
         let now = uptime_ms();

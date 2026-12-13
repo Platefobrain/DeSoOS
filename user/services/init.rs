@@ -35,17 +35,40 @@
 //                                        window service – it owns the screen, SCREEN TEST must
 //                                        not find it there)
 //         files      none                no file access at all (SPAWN_NO_FILES) | all
+//         heartbeat  30                  the heartbeat limit in seconds (6-600, default 30) or
+//                                        `off` – see "Supervision" below
 //     An unknown key or grant, a missing name / program / files line: the manifest is
-//     refused ("bad manifest") and the service is not started.
+//     refused ("bad manifest") and the service is not started.  Roles are disjoint: at most
+//     one of `grant net`, `device class 020000` and `grant blk` (a network client, a network
+//     card, a disk service) – more is a bad manifest.
 //   * A service gets: 1 console, 3 device (dev_claim from HW_ROOT – init's slot 3),
 //     4 connection channel, and the grants of its manifest.
-//   * Restart after exit with a 100 ms delay, doubled up to 5 s (after 10 s of running –
-//     back to 100 ms); 5 failures within 30 s -> service broken (no more restarts).
-//     No device (ERROR_NO_DEVICE) -> "no device", no restarts.
+//   * Supervision (the rules are in user/lib/supervise.rs, tested on the host by tests/svchost.rs):
+//     restart after a failure with a delay of 100 ms, 1, 2, 4, 8, 16, 30 s by the streak (60 s
+//     of real healthy running sets it back to 0); 5 failures with less than 10 min between the
+//     first and the fifth -> "broken" (no more restarts until `services start`).  A failure is
+//     an end init did not ask for – an exit, a kill from outside, or a kill by init after the
+//     heartbeat.  No device (ERROR_NO_DEVICE) -> "no device", no restarts.
+//   * Heartbeat: every limit/3 of supervision time init sends "ping N" (with one handle, a
+//     reply channel of its own for each question) on the service's connection channel; libdeso
+//     `listen_recv` answers "pong N".  Only "pong N" with the current N and no handle, on that
+//     channel, is an answer; anything else is a miss.  3 misses in a row -> "not answering":
+//     init kills the service and it is restarted by the rules above.  The supervision clock
+//     adds at most 500 ms per turn of the loop, so time when init itself got no CPU does not
+//     count; misses count only after the first answer or after a start period of 2x limit.
+//     `heartbeat off`: the process is supervised only for ending ("running" = it lives).
+//   * `services stop`: init sends "stop" on the connection channel and closes it (a disk
+//     service is synced first), waits 3 s for the service to end, then kills it; a PID that
+//     does not end 5 s after the kill is reported and the service stays "stopping".  A new
+//     process of a service starts only after `wait` gave the old PID back – never two.
+//     Stop order by role: network clients, then network cards and the others, then the disk
+//     services; the start order is the reverse, except that network cards start before their
+//     clients.
 //   * The `svc` channel: the shell and its programs hold a send-only end in slot 3
 //     (SEND | DUP).  A request = a message with one handle (the client's channel
 //     end): "connect <name>" – init forwards the handle to the service's connection
-//     channel; "list" – init replies with the service list and closes the handle.
+//     channel; "list" – init replies with the service list and closes the handle;
+//     "start <name>" / "stop <name>" / "kill <name>" (the shell's own channel only).
 //     Unknown / non-running service – handle closed (client: ERROR_CLOSED).
 //   * Init waits on the svc channel (wait_many, 100 ms) and reaps children (WNOHANG).
 //
@@ -69,8 +92,9 @@
 // start too; the program gets no SCREEN copy (GUI TEST).
 //
 // `init test <program>` (kernel self-tests): runs <program> instead of the shell
-// (with the svc channel in slot 3), and when it finishes – shuts down services, waits for
-// them and exits with the program's exit code.
+// (with the svc channel in slot 3), and when it finishes – stops the services in the stop
+// order (as `services stop` does, without blocking its loop) and exits with the program's exit
+// code.
 #![no_std]
 #![no_main]
 
@@ -81,6 +105,12 @@ extern crate libdeso;
 use libdeso as deso;
 
 use deso::*;
+
+#[allow(dead_code)]
+mod supervise {
+    include!("../lib/supervise.rs");
+}
+use supervise::*;
 
 entry!(main);
 
@@ -137,10 +167,14 @@ struct Def {
     files: bool,
     /// `tests off` – not started in test mode; `tests gui` – only in `init testgui`.
     tests: u8,
+    /// Heartbeat limit in ms of supervision time; 0 = `heartbeat off`.
+    hb_ms: u64,
+    /// The role (stop / start order) – from the grants and the device class, never the name.
+    role: Role,
 }
 
 impl Def {
-    const EMPTY: Def = Def { name: Text::EMPTY, path: Text::EMPTY, title: Text::EMPTY, dev: None, grants: 0, files: false, tests: TESTS_ON };
+    const EMPTY: Def = Def { name: Text::EMPTY, path: Text::EMPTY, title: Text::EMPTY, dev: None, grants: 0, files: false, tests: TESTS_ON, hb_ms: HB_DEFAULT_S * 1000, role: Role::Other };
     fn name(&self) -> &str {
         self.name.as_str()
     }
@@ -155,6 +189,8 @@ const MANIFESTS: &str = "/etc/services";
 const MAX_SERVICES: usize = 16;
 /// Exit code of a service that has no driver for its device – not restarted.
 const EXIT_NO_DRIVER: u64 = 78;
+/// The PCI class of network cards (the network-card role).
+const NET_CLASS: u64 = 0x020000;
 
 enum Device {
     None,
@@ -179,7 +215,7 @@ fn parse_manifest(text: &str) -> Result<Manifest, (usize, &'static str)> {
     let (mut has_name, mut has_files) = (false, false);
     // Keys allowed once (bit per key).
     let mut seen = 0u32;
-    const ONCE: [&str; 7] = ["name", "title", "program", "device", "instances", "files", "tests"];
+    const ONCE: [&str; 8] = ["name", "title", "program", "device", "instances", "files", "tests", "heartbeat"];
     for (i, line) in text.lines().enumerate() {
         let line = line.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
@@ -244,6 +280,13 @@ fn parse_manifest(text: &str) -> Result<Manifest, (usize, &'static str)> {
                 "all" => (m.def.files, has_files) = (true, true),
                 _ => return err("files: none or all"),
             },
+            "heartbeat" => match rest {
+                "off" => m.def.hb_ms = 0,
+                _ => match rest.parse::<u64>() {
+                    Ok(s) if (HB_MIN_S..=HB_MAX_S).contains(&s) => m.def.hb_ms = s * 1000,
+                    _ => return err("heartbeat: 6-600 (seconds) or off"),
+                },
+            },
             "tests" => match rest {
                 "off" => m.def.tests = TESTS_OFF,
                 "gui" => m.def.tests = TESTS_GUI,
@@ -266,6 +309,10 @@ fn parse_manifest(text: &str) -> Result<Manifest, (usize, &'static str)> {
     }
     if m.def.grants & G_NETWORK != 0 && !matches!(m.device, Device::None) {
         return Err((0, "grant net and a device both use slot 3"));
+    }
+    match role_of(m.def.grants & G_NETWORK != 0, matches!(m.device, Device::Class(NET_CLASS)), m.def.grants & G_BLK != 0) {
+        Ok(r) => m.def.role = r,
+        Err(()) => return Err((0, "roles: grant net, network device class and grant blk exclude each other")),
     }
     Ok(m)
 }
@@ -378,64 +425,69 @@ fn service_table(defs: &mut [Def; MAX_SERVICES]) -> usize {
     n
 }
 
-const FAIL_WINDOW_MS: u64 = 30_000;
-const FAIL_LIMIT: usize = 5;
-const STABLE_MS: u64 = 10_000;
-
-#[derive(Clone, Copy, PartialEq)]
-enum State {
-    Running,
-    Waiting,
-    NoDevice,
-    NoDriver,
-    Broken,
-    Stopped,
-}
-
+/// One service instance at run time.
 struct Svc {
     pid: u64,
     /// Init's end of the connection channel (0 = none).
     listen: u64,
-    state: State,
-    restarts: u64,
-    started_at: u64,
-    next_start: u64,
-    delay: u64,
-    fails: [u64; FAIL_LIMIT],
-    nfails: usize,
+    /// State, failures, stopping (supervise.rs).
+    life: Life,
+    /// The heartbeat (supervise.rs) and the reply channel of the question in flight.
+    beat: Beat,
+    hb_reply: Option<u64>,
+    /// The `stop` client waiting for the end of the stopping.
+    stop_reply: Option<u64>,
+    /// The end of `init test` began stopping this one.
+    end_begun: bool,
 }
 
 impl Svc {
     const fn new() -> Svc {
-        Svc { pid: 0, listen: 0, state: State::Waiting, restarts: 0, started_at: 0, next_start: 0, delay: 100, fails: [0; FAIL_LIMIT], nfails: 0 }
+        Svc { pid: 0, listen: 0, life: Life::new(), beat: Beat::new(0), hb_reply: None, stop_reply: None, end_begun: false }
     }
 }
 
-fn start_service(d: &Def, s: &mut Svc, narrowed: &mut Narrowed) {
+/// What init keeps for the supervision: the clock and the number of the last question.
+struct Sup {
+    clock: Clock,
+    /// Numbers of heartbeat questions – they only grow while init lives, so an answer of an
+    /// old instance can never match a question of a new one.
+    qid: u64,
+}
+
+fn start_service(d: &Def, s: &mut Svc, narrowed: &mut Narrowed, sup: &Sup) {
+    // Never two instances: only with no PID alive (the old one given back by `wait`).
+    if !s.life.may_spawn() || s.pid != 0 {
+        return;
+    }
     let mut dev = 0u64;
     if let Some((b, dv, f)) = d.dev {
         let h = dev_claim(HW_ROOT, bdf(b, dv, f));
         if h == ERROR_NO_DEVICE {
-            s.state = State::NoDevice;
+            s.life.st = St::NoDevice;
+            s.life.next_start = None;
             println!("init: service {}: no device {:02x}:{:02x}.{} - not started", d.name(), b, dv, f);
             return;
         }
         if h == ERROR_BUSY {
-            // The previous instance is still exiting – try again shortly.
-            s.state = State::Waiting;
-            s.next_start = uptime_ms() + 100;
+            // The device is still held (the kernel's second fence) – try again shortly.
+            s.life.next_start = Some(uptime_ms() + 100);
             return;
         }
         if h < 0 {
             // Anything else (refused, invalid address...) will not go away by retrying.
-            s.state = State::Broken;
+            s.life.st = St::Broken;
+            s.life.next_start = None;
             println!("init: service {}: cannot claim device {:02x}:{:02x}.{}: {} - not started", d.name(), b, dv, f, error_name(h));
             return;
         }
         dev = h as u64;
     }
     let Ok((listen, listen_srv)) = channel_create() else {
-        s.next_start = uptime_ms() + 1000;
+        if dev != 0 {
+            close(dev);
+        }
+        s.life.next_start = Some(uptime_ms() + 1000);
         return;
     };
     let mut map = [(1u64, 1u64), (listen_srv, 4), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0)];
@@ -509,17 +561,19 @@ fn start_service(d: &Def, s: &mut Svc, narrowed: &mut Narrowed) {
     if pid <= 0 {
         close(listen);
         println!("init: service {}: cannot start {}: {}", d.name(), d.path(), strerror(pid));
-        s.state = State::Broken;
+        s.life.st = St::Broken;
+        s.life.next_start = None;
         return;
     }
     s.pid = pid as u64;
     s.listen = listen;
-    s.state = State::Running;
-    s.started_at = uptime_ms();
-    if s.restarts == 0 {
+    s.life.spawned();
+    s.beat.limit = d.hb_ms;
+    s.beat.start(sup.clock.now);
+    if s.life.restarts == 0 {
         println!("init: service {} started (pid {})", d.name(), pid);
     } else {
-        println!("init: service {} restarted (pid {}, restart {})", d.name(), pid, s.restarts);
+        println!("init: service {} restarted (pid {}, restart {})", d.name(), pid, s.life.restarts);
         if d.grants & G_INPUT != 0 {
             // What the user sees – the USB keyboard will come back after enumeration.
             println!("init: {}: USB keyboard and disks back in a moment", d.name());
@@ -527,63 +581,244 @@ fn start_service(d: &Def, s: &mut Svc, narrowed: &mut Narrowed) {
     }
 }
 
-/// A service has exited – restart with a delay or mark it "broken".
+/// No heartbeat question in flight any more, its channel closed.  The question is cleared
+/// first and only then the channel closed – closing by init is never a miss.
+fn hb_off(s: &mut Svc) {
+    s.beat.off();
+    if let Some(h) = s.hb_reply.take() {
+        close(h);
+    }
+}
+
+/// Sends a short answer and closes the client's handle (sending may fail – the client gave up
+/// and closed its end; the handle is closed all the same).
+fn answer(h: u64, args: core::fmt::Arguments) {
+    let mut out = [0u8; 128];
+    let mut line = Out2::new(&mut out);
+    let _ = core::fmt::write(&mut line, args);
+    let n = line.len;
+    chan_send(h, &out[..n], CHAN_NONBLOCK);
+    close(h);
+}
+
+/// Why an instance ended, for the log.
+fn why_text(why: Why, status: u64) -> &'static str {
+    match why {
+        Why::Exited => describe_status(status),
+        Why::Killed => "killed",
+        Why::NotAnswering => "not answering",
+    }
+}
+
+/// `wait` gave a service's PID back – the one place a failure is written (supervise.rs).
 fn service_ended(d: &Def, s: &mut Svc, status: u64) {
     if s.listen != 0 {
         close(s.listen);
         s.listen = 0;
     }
+    hb_off(s);
+    let pid = s.pid;
     s.pid = 0;
-    if s.state == State::Stopped {
-        return;
-    }
-    if status == EXIT_NO_DRIVER {
-        s.state = State::NoDriver;
-        println!("init: service {}: no driver for this device - not restarting", d.name());
-        return;
-    }
+    let was = s.life.st;
+    let why = s.life.why;
     let now = uptime_ms();
-    if now.saturating_sub(s.started_at) >= STABLE_MS {
-        s.delay = 100;
-    }
-    // List of recent failures (30 s window).
-    let mut k = 0;
-    for i in 0..s.nfails {
-        if now.saturating_sub(s.fails[i]) < FAIL_WINDOW_MS {
-            s.fails[k] = s.fails[i];
-            k += 1;
+    match s.life.ended(now, status == EXIT_NO_DRIVER) {
+        LifeDo::Stopped { killed } => {
+            let ms = now.saturating_sub(s.life.stop_since);
+            if killed {
+                println!("init: service {} stopped (killed after {} s), heartbeat open 0", d.name(), STOP_GRACE_MS / 1000);
+            } else {
+                println!("init: service {} stopped (exited in {} ms), heartbeat open 0", d.name(), ms);
+            }
+            if let Some(h) = s.stop_reply.take() {
+                if killed {
+                    answer(h, format_args!("stopped {} (killed after {} s)", d.name(), STOP_GRACE_MS / 1000));
+                } else {
+                    answer(h, format_args!("stopped {} (exited in {} ms)", d.name(), ms));
+                }
+            }
+        }
+        LifeDo::NoDriver => println!("init: service {}: no driver for this device - not restarting", d.name()),
+        LifeDo::Broken => {
+            println!(
+                "init: service {} {} - {} failures in 10 min, not restarting (services start {} brings it back)",
+                d.name(),
+                why_text(why, status),
+                FAIL_LIMIT,
+                d.name()
+            );
+            if d.grants & G_INPUT != 0 {
+                // A clear message – without it a laptop without PS/2 "just" loses its keyboard.
+                println!("init: USB controller {} disabled after {} failures - its USB keyboard and disks are unavailable until `services start {}` or a reboot (PS/2 still works)", d.name(), FAIL_LIMIT, d.name());
+            }
+        }
+        LifeDo::Restart(delay) => println!("init: service {} {} - restart in {} ms", d.name(), why_text(why, status), delay),
+        _ => {
+            if was == St::Stopping {
+                println!("init: service {} ended at last (pid {}) - stopped", d.name(), pid);
+            }
         }
     }
-    s.nfails = k;
-    if s.nfails < FAIL_LIMIT {
-        s.fails[s.nfails] = now;
-        s.nfails += 1;
-    }
-    if s.nfails >= FAIL_LIMIT {
-        s.state = State::Broken;
-        println!("init: service {} {} - {} failures in 30 s, not restarting", d.name(), describe_status(status), FAIL_LIMIT);
-        if d.grants & G_INPUT != 0 {
-            // A clear message – without it a laptop without PS/2 "just" loses its keyboard.
-            println!("init: USB controller {} disabled after {} failures - its USB keyboard and disks are unavailable until reboot (PS/2 still works)", d.name(), FAIL_LIMIT);
-        }
-        return;
-    }
-    println!("init: service {} {} - restart in {} ms", d.name(), describe_status(status), s.delay);
-    s.state = State::Waiting;
-    s.next_start = now + s.delay;
-    s.delay = (s.delay * 2).min(5000);
-    s.restarts += 1;
 }
 
-fn state_name(s: State) -> &'static str {
-    match s {
-        State::Running => "running",
-        State::Waiting => "restarting",
-        State::NoDevice => "no device",
-        State::NoDriver => "no driver",
-        State::Broken => "broken",
-        State::Stopped => "stopped",
+/// The heartbeat of one service, steps 3–5 of a turn: replies first, then the times.
+fn heartbeat(d: &Def, s: &mut Svc, sup: &mut Sup) {
+    // Mutant (tests/reliability-mutants.sh): no heartbeat at all.
+    if cfg!(reliab_mutant = "noheartbeat") {
+        return;
     }
+    if s.beat.limit == 0 || s.life.st != St::Running || s.listen == 0 {
+        return;
+    }
+    let clock = sup.clock.now;
+    // Step 3: what came on the reply channel of the question in flight.
+    if let Some(h) = s.hb_reply {
+        let mut msg = [0u8; 64];
+        let mut hs = [0u64; MSG_HANDLES];
+        let mut info = RecvInfo::default();
+        let r = chan_recv_h(h, &mut msg, &mut hs, CHAN_NONBLOCK, &mut info);
+        let act = if r >= 0 {
+            // Every handle that came with it is closed – an answer with one is no answer.
+            for &x in &hs[..info.handles as usize] {
+                close(x);
+            }
+            Some(s.beat.reply(&msg[..r as usize], info.handles, clock))
+        } else if r == ERROR_MESSAGE_TOO_LARGE {
+            let mut big = [0u8; MSG_MAX];
+            let mut many = [0u64; MSG_HANDLES];
+            if chan_recv_h(h, &mut big, &mut many, CHAN_NONBLOCK, &mut info) >= 0 {
+                for &x in &many[..info.handles as usize] {
+                    close(x);
+                }
+            }
+            Some(s.beat.reply(b"", 1, clock))
+        } else if r == ERROR_CLOSED {
+            Some(s.beat.closed())
+        } else {
+            None
+        };
+        if let Some(a) = act {
+            s.hb_reply = None;
+            close(h);
+            if a == BeatDo::Dead {
+                not_answering(d, s);
+                return;
+            }
+        }
+    }
+    // Steps 4–5: a question past its time is a miss; then a new question when it is time.
+    loop {
+        match s.beat.due(clock) {
+            BeatDo::Nothing => break,
+            BeatDo::Missed => {
+                if let Some(h) = s.hb_reply.take() {
+                    close(h);
+                }
+            }
+            BeatDo::Dead => {
+                if let Some(h) = s.hb_reply.take() {
+                    close(h);
+                }
+                not_answering(d, s);
+                return;
+            }
+            BeatDo::Ask => {
+                let Ok((mine, theirs)) = channel_create() else { break };
+                sup.qid += 1;
+                let mut text = [0u8; 32];
+                let mut o = Out2::new(&mut text);
+                let _ = core::fmt::write(&mut o, format_args!("ping {}", sup.qid));
+                let n = o.len;
+                if chan_send_h(s.listen, &text[..n], &[theirs], CHAN_NONBLOCK) == 0 {
+                    s.hb_reply = Some(mine);
+                    s.beat.sent(sup.qid, clock);
+                } else {
+                    // A full connection channel: both ends are still ours – closed, a miss.
+                    close(mine);
+                    close(theirs);
+                    if s.beat.send_failed(clock) == BeatDo::Dead {
+                        not_answering(d, s);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 3 misses in a row: the service is killed (state Restarting until `wait` gives the PID back;
+/// the failure is written then, once).
+fn not_answering(d: &Def, s: &mut Svc) {
+    println!("init: service {} not answering for {} s (supervision time) - killed", d.name(), s.beat.limit / 1000);
+    hb_off(s);
+    if s.life.kill(Why::NotAnswering) {
+        kill(s.pid);
+    }
+}
+
+/// `services stop` and the end of `init test`: stopping begins (or there is nothing to stop).
+fn begin_stop(d: &Def, s: &mut Svc) -> StopAns {
+    let a = s.life.stop(uptime_ms());
+    if a != StopAns::Begin {
+        return a;
+    }
+    hb_off(s);
+    // A disk service: its disks synced while it still runs (the kernel call cannot be cut
+    // short – the USB request limits bound it; the time is in the log).
+    if d.role == Role::Disk && handle_info(SYSCTL).map(|(k, _)| k) == Ok(KIND_SYSCTL) {
+        let t0 = uptime_ms();
+        let r = sysctl(SYSCTL, SYSCTL_SYNC, 0, 1);
+        let ms = uptime_ms().saturating_sub(t0);
+        println!("init: sync before stopping {}: {} in {} ms", d.name(), if r == 0 { "OK" } else { strerror(r) }, ms);
+        if ms > 30_000 {
+            println!("init: sync took {} s - longer than the 30 s expected", ms / 1000);
+        }
+    }
+    // "stop" – the service ends by itself; then the channel closes.  (Only a closed channel,
+    // as when init itself ends, does not stop a service – a disk service then waits for the
+    // kernel to unmount its disks first.)
+    if s.listen != 0 {
+        chan_send(s.listen, b"stop", CHAN_NONBLOCK);
+        close(s.listen);
+        s.listen = 0;
+    }
+    // The 3 s grace counts from here (after the sync).
+    s.life.stop_since = uptime_ms();
+    StopAns::Begin
+}
+
+/// Every turn: the stop grace and the kill grace of a stopping service.
+fn stop_tick(d: &Def, s: &mut Svc) {
+    match s.life.tick(uptime_ms()) {
+        LifeDo::Kill => {
+            println!("init: service {} did not stop in {} s - killed", d.name(), STOP_GRACE_MS / 1000);
+            kill(s.pid);
+        }
+        LifeDo::StopFailed => {
+            println!("init: service {} did not end {} s after kill (pid {})", d.name(), KILL_GRACE_MS / 1000, s.pid);
+            if let Some(h) = s.stop_reply.take() {
+                answer(h, format_args!("stop {} failed: pid {} did not end after kill", d.name(), s.pid));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn state_name(s: St) -> &'static str {
+    match s {
+        St::Running => "running",
+        St::Restarting => "restarting",
+        St::Stopping => "stopping",
+        St::NoDevice => "no device",
+        St::NoDriver => "no driver",
+        St::Broken => "broken",
+        St::Stopped => "stopped",
+    }
+}
+
+/// Handles init holds now (a leak check at the end of `init test`).
+fn count_handles() -> usize {
+    (0..64u64).filter(|&h| handle_info(h).is_ok()).count()
 }
 
 /// What a service channel may do.  The shell's own channel: everything.  The
@@ -640,7 +875,7 @@ fn net_kind(name: &str, grants: u8, out: &mut [u8; 64]) -> usize {
 }
 
 /// Serves the queued requests; true when nobody holds the sending end any more.
-fn serve_svc(svc: u64, grants: u8, defs: &[Def], svcs: &[Svc], narrowed: &mut Narrowed) -> bool {
+fn serve_svc(svc: u64, grants: u8, defs: &[Def], svcs: &mut [Svc], narrowed: &mut Narrowed, sup: &Sup) -> bool {
     let mut msg = [0u8; 128];
     let mut hs = [0u64; 1];
     let mut info = RecvInfo::default();
@@ -670,7 +905,7 @@ fn serve_svc(svc: u64, grants: u8, defs: &[Def], svcs: &[Svc], narrowed: &mut Na
             let net = name.starts_with("net");
             let allowed = grants & if net { G_NET } else { G_OTHER } != 0;
             match found {
-                Some(i) if allowed && svcs[i].state == State::Running && svcs[i].listen != 0 => {
+                Some(i) if allowed && svcs[i].life.st == St::Running && svcs[i].listen != 0 => {
                     let mut kind = [0u8; 64];
                     let msg: &[u8] = if net {
                         let n = net_kind(name, grants, &mut kind);
@@ -720,13 +955,57 @@ fn serve_svc(svc: u64, grants: u8, defs: &[Def], svcs: &[Svc], narrowed: &mut Na
                 _ => {}
             }
             close(h);
+        } else if let Some(name) = text.strip_prefix("start ") {
+            let name = name.trim();
+            match defs.iter().position(|d| d.name() == name) {
+                _ if grants & G_SVCADMIN == 0 => answer(h, format_args!("not allowed")),
+                None => answer(h, format_args!("no such service")),
+                Some(i) => match svcs[i].life.start() {
+                    StartAns::Start => {
+                        println!("init: service {} started by request", name);
+                        start_service(&defs[i], &mut svcs[i], narrowed, sup);
+                        match svcs[i].life.st {
+                            St::Running => answer(h, format_args!("started {} (pid {})", name, svcs[i].pid)),
+                            St::Restarting => answer(h, format_args!("started {} (waiting for its device)", name)),
+                            st => answer(h, format_args!("cannot start {}: {}", name, state_name(st))),
+                        }
+                    }
+                    StartAns::AlreadyRunning => answer(h, format_args!("already running")),
+                    StartAns::Stopping => answer(h, format_args!("stopping")),
+                    StartAns::NoDevice => answer(h, format_args!("no device")),
+                    StartAns::NoDriver => answer(h, format_args!("no driver")),
+                },
+            }
+        } else if let Some(name) = text.strip_prefix("stop ") {
+            let name = name.trim();
+            match defs.iter().position(|d| d.name() == name) {
+                _ if grants & G_SVCADMIN == 0 => answer(h, format_args!("not allowed")),
+                None => answer(h, format_args!("no such service")),
+                Some(i) => match begin_stop(&defs[i], &mut svcs[i]) {
+                    StopAns::Begin => {
+                        println!("init: stopping service {} by request", name);
+                        // The answer comes when it has ended (service_ended) or failed (stop_tick).
+                        svcs[i].stop_reply = Some(h);
+                    }
+                    StopAns::StoppedNow => {
+                        println!("init: service {} stopped (exited in 0 ms), heartbeat open 0", name);
+                        answer(h, format_args!("stopped {} (exited in 0 ms)", name));
+                    }
+                    StopAns::Stopping => answer(h, format_args!("stopping")),
+                    StopAns::NotRunning => answer(h, format_args!("not running")),
+                },
+            }
         } else if let Some(name) = text.strip_prefix("kill ") {
             let reply = match defs.iter().position(|d| d.name() == name.trim()) {
                 _ if grants & G_SVCADMIN == 0 => Reply::Denied,
                 None => Reply::Unknown,
-                Some(i) if svcs[i].pid == 0 || svcs[i].state != State::Running => Reply::NotRunning,
+                Some(i) if svcs[i].pid == 0 || svcs[i].life.st != St::Running => Reply::NotRunning,
                 Some(i) => {
-                    if kill(svcs[i].pid) == 0 { Reply::Killed(svcs[i].pid) } else { Reply::NotRunning }
+                    // Like a kill by the heartbeat: Restarting until `wait` gives the PID back,
+                    // the failure written then.
+                    let pid = svcs[i].pid;
+                    hb_off(&mut svcs[i]);
+                    if svcs[i].life.kill(Why::Killed) && kill(pid) == 0 { Reply::Killed(pid) } else { Reply::NotRunning }
                 }
             };
             let mut out = [0u8; 64];
@@ -745,9 +1024,18 @@ fn serve_svc(svc: u64, grants: u8, defs: &[Def], svcs: &[Svc], narrowed: &mut Na
             let mut n = 0;
             for (d, s) in defs.iter().zip(svcs.iter()) {
                 let mut line = Out2::new(&mut out[n..]);
+                // A service without a heartbeat is marked: there "running" only means the process lives.
                 let _ = core::fmt::write(
                     &mut line,
-                    format_args!("{} {} pid {} restarts {} ({})\n", d.name(), state_name(s.state), s.pid, s.restarts, d.path()),
+                    format_args!(
+                        "{} {} pid {} restarts {} ({}){}\n",
+                        d.name(),
+                        state_name(s.life.st),
+                        s.pid,
+                        s.life.restarts,
+                        d.path(),
+                        if d.hb_ms == 0 { " heartbeat off" } else { "" }
+                    ),
                 );
                 n += line.len;
             }
@@ -768,7 +1056,7 @@ fn serve_svc(svc: u64, grants: u8, defs: &[Def], svcs: &[Svc], narrowed: &mut Na
 }
 
 /// `version` (docs/abi/SERVICES.md): the protocol and its major.minor.
-const SVC_PROTOCOL: &str = "svc 1.0";
+const SVC_PROTOCOL: &str = "svc 1.1";
 
 /// Answer to "kill <name>".
 enum Reply {
@@ -865,28 +1153,55 @@ fn main(args: Args) -> i32 {
     let mut svcs_all = [const { Svc::new() }; MAX_SERVICES];
     let svcs = &mut svcs_all[..nsvc];
     let mut narrowed = Narrowed::new();
-    for (d, s) in defs.iter().zip(svcs.iter_mut()) {
+    let mut sup = Sup { clock: Clock::new(uptime_ms()), qid: 0 };
+    let mut roles = [Role::Other; MAX_SERVICES];
+    for (r, d) in roles.iter_mut().zip(defs.iter()) {
+        *r = d.role;
+    }
+    let roles = &roles[..nsvc];
+    // Start in the start order (disk services first, network cards before their clients).
+    let mut order = [0usize; MAX_SERVICES];
+    let n = start_order(roles, &mut order);
+    let mut names = [0u8; 256];
+    let mut list = Out2::new(&mut names);
+    for &i in &order[..n] {
+        let (d, s) = (&defs[i], &mut svcs[i]);
         // `tests off`: not in test mode (the kernel self-tests); `tests gui`: only in testgui.
         if test.is_some() && (d.tests == TESTS_OFF || (d.tests == TESTS_GUI && !gui_test)) {
-            s.state = State::Stopped;
+            s.life.st = St::Stopped;
+            s.life.next_start = None;
             continue;
         }
-        start_service(d, s, &mut narrowed);
+        let sep = if list.len > 0 { ", " } else { "" };
+        let _ = core::fmt::write(&mut list, format_args!("{}{}", sep, d.name()));
+    }
+    let ln = list.len;
+    println!("init: starting services: {}", core::str::from_utf8(&names[..ln]).unwrap_or(""));
+    for &i in &order[..n] {
+        if svcs[i].life.st != St::Stopped {
+            start_service(&defs[i], &mut svcs[i], &mut narrowed, &sup);
+        }
     }
 
     let mut shell = start_shell(shell_path, test.is_some(), gui_test, test_arg, svc_client, prog_client);
     let mut started_at = uptime_ms();
     let mut orphans = 0u64;
+    let handles_start = count_handles();
+    // The end of `init test`: the program's exit code, the stop order and how far it got.
+    let mut ending: Option<i32> = None;
+    let mut stop_list = [0usize; MAX_SERVICES];
+    let mut nstop = 0;
+    let mut stop_at = 0;
     loop {
-        // Services waiting for a restart.
+        // Services waiting for a restart (not while `init test` is ending).
         let now = uptime_ms();
         let mut timeout = 100;
         for (d, s) in defs.iter().zip(svcs.iter_mut()) {
-            if s.state == State::Waiting {
-                if now >= s.next_start {
-                    start_service(d, s, &mut narrowed);
+            if let (true, Some(at)) = (s.life.may_spawn() && ending.is_none(), s.life.next_start) {
+                if now >= at {
+                    start_service(d, s, &mut narrowed, &sup);
                 } else {
-                    timeout = timeout.min(s.next_start - now);
+                    timeout = timeout.min(at - now);
                 }
             }
         }
@@ -911,17 +1226,17 @@ fn main(args: Args) -> i32 {
             panic!("init: a panic on purpose (self-test)");
         }
         if ready & 1 != 0 {
-            serve_svc(svc, G_ALL, defs, svcs, &mut narrowed);
+            serve_svc(svc, G_ALL, defs, svcs, &mut narrowed, &sup);
         }
         if ready & 2 != 0 {
-            serve_svc(psvc, G_PROGRAMS, defs, svcs, &mut narrowed);
+            serve_svc(psvc, G_PROGRAMS, defs, svcs, &mut narrowed, &sup);
         }
         for e in 2..k {
             if ready & (1 << e) != 0 {
                 let i = which[e];
                 let (ch, grants) = narrowed.ch[i];
                 // Nobody holds the other end any more: forget the channel.
-                if serve_svc(ch, grants, defs, svcs, &mut narrowed) {
+                if serve_svc(ch, grants, defs, svcs, &mut narrowed, &sup) {
                     close(ch);
                     narrowed.ch[i] = (0, 0);
                 }
@@ -933,33 +1248,41 @@ fn main(args: Args) -> i32 {
             if pid == 0 {
                 break;
             }
-            if pid == shell {
-                if let Some(_) = test {
-                    // Orphans still waiting – counted in the report.
-                    while let Ok((p, _)) = wait(WAIT_ANY, WNOHANG) {
+            if pid == shell && ending.is_none() {
+                if test.is_some() {
+                    // Orphans still waiting – counted in the report (a service's PID goes to
+                    // its own end, never lost here).
+                    while let Ok((p, st)) = wait(WAIT_ANY, WNOHANG) {
                         if p == 0 {
                             break;
                         }
-                        if !svcs.iter().any(|s| s.pid == p) {
+                        if let Some(i) = svcs.iter().position(|s| s.pid == p) {
+                            service_ended(&defs[i], &mut svcs[i], st);
+                        } else {
                             orphans += 1;
                         }
                     }
                     println!("init: test program ended, {} orphans reaped", orphans);
-                    // Test mode: end of the program = end of init (after services).
-                    for (d, s) in defs.iter().zip(svcs.iter_mut()) {
-                        s.state = State::Stopped;
-                        if s.listen != 0 {
-                            close(s.listen);
-                            s.listen = 0;
+                    // Test mode: end of the program = end of init, after the services are
+                    // stopped in the stop order (as `services stop` does, the loop goes on).
+                    ending = Some(if status & STATUS_SIGNALED != 0 { 100 } else { status as i32 });
+                    nstop = stop_order(roles, &mut stop_list);
+                    #[cfg(reliab_mutant = "stoporder")]
+                    {
+                        // Mutant (tests/reliability-mutants.sh): the table order instead.
+                        for (j, v) in stop_list[..nstop].iter_mut().enumerate() {
+                            *v = j;
                         }
-                        if s.pid != 0 {
-                            kill(s.pid);
-                            let _ = wait(s.pid, 0);
-                            s.pid = 0;
-                        }
-                        let _ = d;
                     }
-                    return if status & STATUS_SIGNALED != 0 { 100 } else { status as i32 };
+                    let mut names = [0u8; 256];
+                    let mut l = Out2::new(&mut names);
+                    for &i in &stop_list[..nstop] {
+                        let sep = if l.len > 0 { ", " } else { "" };
+        let _ = core::fmt::write(&mut l, format_args!("{}{}", sep, defs[i].name()));
+                    }
+                    let ln = l.len;
+                    println!("init: stopping services: {}", core::str::from_utf8(&names[..ln]).unwrap_or(""));
+                    continue;
                 }
                 // A shell that dies immediately after start (e.g. a corrupted file)
                 // must not hog the CPU in a loop.
@@ -976,6 +1299,62 @@ fn main(args: Args) -> i32 {
             } else {
                 // Orphan handed over by the kernel – already reaped.
                 orphans += 1;
+            }
+        }
+        // The supervision clock, then every service: heartbeat (replies before times), the
+        // streak's healthy time (uptime), the stop and kill graces.
+        sup.clock.advance(uptime_ms());
+        let now = uptime_ms();
+        for (d, s) in defs.iter().zip(svcs.iter_mut()) {
+            heartbeat(d, s, &mut sup);
+            s.life.fails.health(now, s.life.st == St::Running && s.beat.misses == 0);
+            stop_tick(d, s);
+        }
+        // The end of `init test`: one service after another (the next begins when the previous
+        // is stopped, or stuck 5 s after its kill); init ends when all are done.
+        if let Some(code) = ending {
+            while stop_at < nstop {
+                let i = stop_list[stop_at];
+                if !svcs[i].end_begun {
+                    svcs[i].end_begun = true;
+                    if begin_stop(&defs[i], &mut svcs[i]) == StopAns::StoppedNow {
+                        println!("init: service {} stopped (exited in 0 ms), heartbeat open 0", defs[i].name());
+                    }
+                }
+                if !svcs[i].life.done_for_end() {
+                    break;
+                }
+                stop_at += 1;
+            }
+            if stop_at == nstop {
+                let mut left = [0u8; 256];
+                let mut l = Out2::new(&mut left);
+                for (d, s) in defs.iter().zip(svcs.iter()) {
+                    if s.life.st == St::Stopping {
+                        let sep = if l.len > 0 { ", " } else { "" };
+                        let _ = core::fmt::write(&mut l, format_args!("{}{} (pid {})", sep, d.name(), s.pid));
+                    }
+                }
+                let ln = l.len;
+                if ln > 0 {
+                    println!("init: services still ending: {}", core::str::from_utf8(&left[..ln]).unwrap_or(""));
+                }
+                for (d, s) in defs.iter().zip(svcs.iter()) {
+                    if d.hb_ms == 0 {
+                        println!("init: heartbeat {}: off", d.name());
+                    } else {
+                        println!(
+                            "init: heartbeat {}: {} pings, slowest {} ms, misses {}, open {}",
+                            d.name(),
+                            s.beat.pings,
+                            s.beat.slowest,
+                            s.beat.missed_total,
+                            s.hb_reply.is_some() as u8
+                        );
+                    }
+                }
+                println!("init: handles {} at the start, {} at the end", handles_start, count_handles());
+                return code;
             }
         }
     }

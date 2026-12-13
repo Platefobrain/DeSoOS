@@ -92,7 +92,7 @@ Disks attached by `run-qemu.sh`:
 tests/test.sh                # build --selftest + run tests in headless QEMU
 tests/test.sh --no-build     # run only (after your own ./build.sh --selftest)
 tests/test.sh --verbose      # show the whole log live
-TIMEOUT=900 tests/test.sh    # change the timeout (default 840 s)
+TIMEOUT=1200 tests/test.sh   # change the timeout (default 1020 s)
 ACCEL=kvm tests/test.sh      # with KVM; SMP=N also works (default 4)
 LOOP=nobkl:400 tests/test.sh # loop mode: one suite 400 times, stops at the first failure
 ```
@@ -277,11 +277,17 @@ The user-space shell (`user/bin/sh.rs`, ring 3):
   `halt`, `stress`.
 - `kill <pid>` ends a program started from this shell (the kernel lets a process end only its own
   descendants); `kill <service>` (e.g. `kill net0`) asks init to end a service, which init then restarts.
+  A service that hangs (alive, but no longer answering) is restarted by init by itself after its heartbeat limit
+  (30 s by default) – `kill` is no longer needed for that.
 - Kernel information (read-only): `mem`, `cpus`, `irq`, `lspci`, `acpi`, `iommu`, `disk`, `mount`, `df`,
   `date`, `ver`, `uptime`.
 - The desktop: `clock &`, then Ctrl+Alt+F2 (drag a window by its title bar, close it with the cross); Ctrl+Alt+F1
   back to the console; `screen` - the screen's size, what is shown and the input queue's counters; `kill gui`
   restarts the window service.
+- `services stop <name>` - stop a service (not restarted until started; a USB controller's disks are synced first);
+  `services start <name>` - start a stopped one, or one that init marked `broken` after 5 failures in less than 10
+  minutes. States: `running`, `restarting`, `stopping`, `stopped`, `broken`, `no device`, `no driver`; a service
+  marked `(heartbeat off)` is checked only for ending – `running` then means only that its process lives.
 - `services` - state of services started by `init`, including USB controllers (`usb0`,
   `usb1`, ...) and sound controllers (`audio0`, `audio1`: `running` – audiod drives it; `no driver` – a controller
   with only digital outputs, e.g. a graphics card's HDMI audio). What audiod found (codec, outputs, MSI or polling,

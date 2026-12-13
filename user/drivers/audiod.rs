@@ -1787,7 +1787,8 @@ fn end_client(hda: &mut Hda, play: &mut Play) {
     *play = Play::new();
 }
 
-/// Serves programs until the connection channel closes and no program is left.
+/// Serves programs until the connection channel closes and no program is left, or until "stop"
+/// from init (then at once).  The heartbeat from init is answered by libdeso's listen_recv.
 fn serve(hda: &mut Hda, name: &str) {
     let mut play = Play::new();
     // The program's channel.  Handle 0 is a handle like any other (without MSI nothing else
@@ -1795,11 +1796,13 @@ fn serve(hda: &mut Hda, name: &str) {
     let mut client: Option<u64> = None;
     let mut bad = 0u32;
     let mut listening = true;
+    // "stop" from init: the ordinary end now, a playing program or not.
+    let mut stop = false;
     let mut msg = [0u8; MSG_MAX];
     let mut info = RecvInfo::default();
     let mut jack_sleep = hda.jack_tick();
     loop {
-        if !listening && client.is_none() {
+        if stop || (!listening && client.is_none()) {
             return;
         }
         let mut list = [(0u64, 0u64); 3];
@@ -1882,20 +1885,25 @@ fn serve(hda: &mut Hda, name: &str) {
             }
         }
         if li.is_some_and(|i| ready & (1 << i) != 0) {
-            let mut hs = [0u64; 1];
-            let r = chan_recv_h(LISTEN, &mut msg, &mut hs, CHAN_NONBLOCK, &mut info);
-            if r == ERROR_CLOSED {
-                listening = false;
-            } else if r >= 0 && info.handles == 1 {
-                if client.is_some() {
-                    // One program at a time: the second one is told and closed.
-                    send(hs[0], &ap::error_msg(ap::E_BUSY, 0));
-                    close(hs[0]);
-                } else {
-                    client = Some(hs[0]);
-                    bad = 0;
-                    play = Play::new();
+            // listen_recv answers init's heartbeat itself.
+            match listen_recv(LISTEN, &mut msg) {
+                Listen::Closed => listening = false,
+                Listen::Stop => {
+                    listening = false;
+                    stop = true;
                 }
+                Listen::Client(_, h) => {
+                    if client.is_some() {
+                        // One program at a time: the second one is told and closed.
+                        send(h, &ap::error_msg(ap::E_BUSY, 0));
+                        close(h);
+                    } else {
+                        client = Some(h);
+                        bad = 0;
+                        play = Play::new();
+                    }
+                }
+                Listen::Nothing => {}
             }
         }
         jack_sleep = hda.jack_tick();

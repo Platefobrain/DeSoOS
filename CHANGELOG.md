@@ -2,6 +2,82 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.92.3 — 2026-12-13 (the soak waits for a service's streak to reset)
+
+- v0.92.2 tests: KVM 51/51 suites, 424 tests PASS (SVC TEST and USB DISK TEST too), but the short soak failed its
+  trend audit – "net0 recovery average 4823 ms this period, 892 ms in its first one - it keeps growing". Not a
+  regression of the service: the soak killed the same service every 10–20 s, so init's delay grew with the streak
+  of failures (100 ms, 1, 2, 4 s; reset only after 60 s of healthy running), and the soak counted the deliberate
+  delay as recovery time. TCG: 49/51 – LOCK TEST 7/7 and SCREEN TEST, the intermittent TCG failures of v0.91.9
+  (their diagnostics printed again; not touched by v0.92); SVC TEST passed.
+- soak: a service is killed again only 65 s after it came back (init's 60 s that reset the streak, plus 5 s), still
+  at most 4 times in 10 min – every recovery it measures is a restart after 100 ms.
+
+## v0.92.2 — 2026-12-13 (SVC TEST: two checks of the kernel side)
+
+- v0.92.1 tests (TCG 598 s, KVM 508 s): 50/51 suites; svctest passed every one of its 111 checks – **a hung netd came
+  back by itself in 30.4 s (TCG) / 30.8 s (KVM)**, the criterion of v0.92 – and USB DISK TEST 4/4 passed. SVC TEST
+  6/7 failed in the kernel's own reading of the output: it took the first line starting `svctest:` (now the hung
+  netd's time, not the result), and it expected `bad manifest (roles: …` where init writes `bad manifest (line 0:
+  roles: …`. Both checks fixed; every check of 6/7 run against the two logs of v0.92.1 passes.
+
+## v0.92.1 — 2026-12-13 (two test fixes)
+
+- v0.92.0 tests (TCG and KVM): 49/51 suites, two failures, both in the tests – the supervision itself worked in the
+  log (a hung echo found and restarted, a late and a wrong answer counted as misses, stop and stop of a hung echo,
+  init's handles at the end below the start).
+- SVC TEST (svctest step 16): echod processes were counted from the wrong field of the task list (the last one is
+  the CPU, the name is the 7th) – always 0, so "at most one at once" passed empty and "exactly one after the start"
+  failed. Now the name field, user tasks only, and "exactly one" during the stop as well.
+- USB DISK TEST 3/4, round "hung": the kernel read init's captured output while init was running – it is there only
+  after init has ended. usbtest hold now writes usbd's answer to /tmp/usb-hung and the kernel waits for that file.
+
+## v0.92.0 — 2026-12-13 (service supervision: heartbeat, start / stop, order by role)
+
+Plan: `claude/V092-PLAN-ver8.md` (reviews 9.3 → 9.9/10).
+
+- **Rules in one file without system calls:** `user/lib/supervise.rs` – restart delays, "broken", the supervision
+  clock and the heartbeat, the states of a service, stop and start order. init includes it; **SVC HOST TEST**
+  (`tests/svchost.rs/.sh`, in `test.sh`, 11 lines) compiles the same file for the host and checks it case by case,
+  then 15 broken copies that must each fail.
+- **Restart:** delays 100 ms, 1, 2, 4, 8, 16, 30 s by the streak (60 s of real healthy running sets it back to 0);
+  "broken" by a separate window: 5 failures with less than 600 000 ms between the first and the fifth (was: 100 ms
+  doubled to 5 s, 5 failures in 30 s – a service hanging every 40 s would never be broken). A failure is written in
+  one place only, when `wait` gives the PID back.
+- **Heartbeat:** init sends `ping N` (a reply channel of its own per question, `N` never reset while init lives) on
+  the service's connection channel every limit/3 of supervision time; libdeso's new `listen_recv` answers `pong N`.
+  Only `pong N` with the current `N`, no handle, on that channel is an answer (init closes every handle that came
+  with anything else). 3 misses in a row → killed ("not answering"), restarted by the rules. The supervision clock
+  adds at most 500 ms per turn of init's loop; misses count after the first answer or a start period of 2× limit.
+  Manifest key `heartbeat 6-600 | off` (default 30 s; echo 6 s, time off). `init: heartbeat NAME: …` at the end of
+  `init test`.
+- **svc 1.1:** `start NAME` (a stopped or broken service, counters cleared) and `stop NAME` (a disk service synced
+  first, `stop` on its connection channel, killed after 3 s, a PID that does not end 5 s after the kill → stop
+  failed and the state stays `stopping`); new state `stopping`; a kill puts the service in `restarting` until the
+  PID is back – never two instances. libdeso `svc_start`, `svc_stop` (45 s), `listen_recv`, `Listen`;
+  `services start|stop NAME` (the shell gives `/bin/services` its own channel, like `netconfig`); `list` marks a
+  service without a heartbeat (`… (PROGRAM) heartbeat off`).
+- **Stop by message, not by a closed channel** (a change against the plan): init sends `stop` and then closes the
+  connection channel; a service ends on `stop` (`Listen::Stop`) at once. A closed channel alone (init ended) still
+  does not end usbd while it has clients – the kernel unmounts its disks first – and in `init test` every service
+  waiting 3 s would have added minutes to the self-tests.
+- **Order by role** (roles from the manifest, disjoint: `grant net` / `device class 020000` / `grant blk`; more than
+  one = bad manifest): stop – network clients, network cards and the others, sync, disk services; start – the
+  reverse, network cards before their clients. The end of `init test` stops the services in that order without
+  blocking init's loop.
+- Services: echod, edud, netd, usbd, audiod, windowd read their connection channel with `listen_recv` and end on
+  `stop`; self-test images: netd and usbd `hang` (alive, deaf); echod `hang`, `pause N`, `latepong`, `badpong`,
+  `pongs`, `handles`.
+- Tests: **SVC TEST 6/7** – `services start` of a broken echo, a hung echo restarted by itself, a slow one not, a late
+  answer and an answer with a handle, stop / stop of a hung echo, stop and start at once without a second instance,
+  `listen_recv` against an echod of its own (100 bad pulses, no handle left), 5 hang cycles (the 5th broken), a
+  client gone before its stop answer, start / stop refused on the program channel, **a hung netd back by itself**;
+  the kernel checks the start / stop order lines, the heartbeat summary, init's handles at the end and a 5th bad
+  manifest (two roles). **USB DISK TEST** 3/4 gets a round with usbd hung before init is killed (the reset within
+  30 s) and **4/4** stops a hung usbd with `/disk` mounted (`services stop usb0`: sync in the log, killed after 3 s,
+  requests meanwhile never succeed, no other service missed a heartbeat). SERVICES TEST: `svc 1.1`.
+  `reliability-mutants.sh`: `noheartbeat`, `stoporder` (3 → 5). test.sh: TIMEOUT 840 → 1020 s.
+
 ## v0.91.12 — 2026-12-13 (a write of 0 bytes to a directory is refused)
 
 - Review of v0.91.11 (9.7/10): `fs::write` with 0 bytes returned 0 for any existing path, a directory too, while a

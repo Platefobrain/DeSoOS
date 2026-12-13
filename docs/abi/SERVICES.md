@@ -37,7 +37,8 @@ A client never waits for a service without an end. `libdeso` (not the kernel –
 
 | Call | Waits for | Limit | Past the limit |
 |---|---|---|---|
-| `svc_list`, `svc_kill`, `svc_narrow` (and `_via`) | init's answer | 5 s | `ERROR_TIMED_OUT` |
+| `svc_list`, `svc_kill`, `svc_narrow`, `svc_start` (and `_via`) | init's answer | 5 s | `ERROR_TIMED_OUT` |
+| `svc_stop` (and `_via`) | init's answer, which comes when the service has ended (a disk service is synced first) | 45 s – for the expected run, not a guarantee | `ERROR_TIMED_OUT` (init finishes the stop anyway; `svc_list` shows how it ended) |
 | every request to init, `svc_connect` too | room in init's queue (64 messages) | 5 s | `ERROR_TIMED_OUT` |
 | `udp_open_via` | netd's answer (it resolves the name and asks ARP first) | 10 s | the text `no answer from the network service within 10 s` |
 | `svc_version_via`, `net_version` | the answer | the caller's `timeout_ms` | `ERROR_TIMED_OUT` |
@@ -47,7 +48,10 @@ neither told nor killed; a UDP socket netd made for a client that is gone is fre
 connection closed. A service that closed its channel is still `ERROR_CLOSED` at once (no waiting), Ctrl+C still
 `ERROR_INTERRUPTED`. Programs built with the frozen `sdk/compat/abi-1.0` keep that library's behaviour.
 
-## svc 1.0 – the service manager (init)
+## svc 1.1 – the service manager (init)
+
+svc 1.1 (DeSo OS v0.92) adds `start` and `stop` and the `stopping` state; everything of 1.0 is unchanged. A 1.0
+manager answers `start` / `stop` with `unknown request`.
 
 Every request is one message on the `svc` channel carrying **exactly one handle** – the channel end the answer goes
 to; a message without a handle (or with more) is dropped. The `svc` end a program holds can only send (`R_SEND`,
@@ -55,24 +59,54 @@ to; a message without a handle (or with more) is dropped. The `svc` end a progra
 
 | Request (text, no `\n`) | Answer | Then |
 |---|---|---|
-| `version` | `svc 1.0` on the reply handle | the reply handle is closed |
+| `version` | `svc 1.1` on the reply handle | the reply handle is closed |
 | `connect NAME` | none: the handle is passed to the service `NAME` as the client's channel end (netd gets with it the text `net0 client [listen] [udp]` – the rights) | an unknown or stopped service, or a right the channel lacks: the handle is closed, the first operation on the client's end gives `ERROR_CLOSED` |
 | `narrow TOKENS` | `narrowed` + one handle: a new `svc` channel that only connects to the network – `TOKENS` from `net`, `listen`, `udp`; never more than the channel asking has | the reply handle is closed; nothing to give: closed without an answer |
-| `list` | lines `NAME STATE pid N restarts N (PROGRAM)\n` | the reply handle is closed |
+| `list` | lines `NAME STATE pid N restarts N (PROGRAM)\n`; a service without a heartbeat: `… (PROGRAM) heartbeat off\n` (its `running` means only that the process lives). STATE: `running`, `restarting`, `stopping`, `stopped`, `broken`, `no device`, `no driver` | the reply handle is closed |
+| `kill NAME` | `killed NAME (pid N)`, `not allowed`, `no such service`, `not running` – the service is restarted by init's rules (`restarting` until its old process is gone) | the reply handle is closed |
+| `start NAME` (1.1) | `started NAME (pid N)` – a `stopped` or `broken` service, its failure counters from zero; `already running` (also while init waits to restart it or for its old process to end); `stopping`; `no device`; `no driver`; `no such service`; `not allowed` | the reply handle is closed |
+| `stop NAME` (1.1) | when the service has ended: `stopped NAME (exited in N ms)` or `stopped NAME (killed after 3 s)`; `stop NAME failed: pid N did not end after kill` (it stays `stopping`); at once: `stopping`, `not running`, `no such service`, `not allowed`. A stopped service is not restarted until `start` | the reply handle is closed (also when the client has gone meanwhile) |
 | anything else – an unknown request, or a known one with extra words (`version 2`) | `unknown request` | the reply handle is closed; the `svc` channel stays as it was |
+
+`kill`, `start` and `stop` only on the shell's own channel (the program channel and narrowed ones: `not allowed`);
+the shell gives it to `/bin/netconfig` and `/bin/services`. Never two instances: a new process of a service starts
+only after the old one has ended (init has its PID back), whatever asked for it.
 
 A manager from before `version` (DeSo OS before v0.81) closed the reply handle without an answer for any unknown
 request: `svc_version_via` takes "closed without an answer, while the `svc` channel itself is still open" as 1.0 (it
 checks the channel with an empty message without a handle, which every manager drops).
 
-Limits: a request at most 128 bytes (longer: dropped, its handles closed); init answers at once, so a client's own
-limit of a few seconds (`svc_version`: 2 s) is plenty. When init's end of the channel is gone, `chan_send` gives
+Limits: a request at most 128 bytes (longer: dropped, its handles closed); init answers at once (but `stop`), so a
+client's own limit of a few seconds (`svc_version`: 2 s) is plenty – except while init syncs the disks before
+stopping a disk service: requests then wait in the queue (64 messages) and may time out; when init serves them, the
+service is `stopping` and its connection channel closed. When init's end of the channel is gone, `chan_send` gives
 `ERROR_CLOSED`.
+
+### The connection channel – the service's side (1.1)
+
+What init sends on a service's connection channel (slot 4) – only init can send there, so none of it can be forged
+by a program:
+
+| Message | Handles | Meaning | The service |
+|---|---|---|---|
+| any text (`edu`, `net0 client listen`, …) | 1 – the client's channel end | a new client | serves it |
+| `ping N` (N: 1–20 decimal digits) | 1 – a reply channel for this question | the heartbeat | answers `pong N` (the same N, no handle) on it and closes it |
+| `stop` | 0 | init stops the service | ends now (after its own cleanup) |
+
+The channel closed (init ended) does not mean "stop": a service may end once it has no clients (usbd waits – the
+kernel unmounts its disks first). libdeso's `listen_recv(LISTEN, &mut msg)` does all of it: it answers `ping` itself
+(a heartbeat text with 0 or 2+ handles, or not exactly `ping N`: every handle closed, no answer), returns
+`Listen::Client(len, end)`, `Listen::Stop`, `Listen::Closed` or `Listen::Nothing`, and drops anything else (closing
+its handles). Init counts as an answer only exactly `pong N` with the current N and no handle on that question's
+channel before it closed it; 3 misses in a row → the service is killed and restarted ("not answering"). The limit is
+the manifest's `heartbeat` (6–600 s of init's supervision time, default 30; `off`: no questions); questions every
+limit/3; misses count after the first answer or 2× limit after the start. A service that does not use `listen_recv`
+must answer the same way or set `heartbeat off`.
 
 ### DMA of the services' devices
 
 `services` (the shell's program, over `list`) prints after the table how the services' devices may use DMA – the
-kernel's text `sysinfo("dma")`, not part of svc 1.0: `isolated by the IOMMU` (each claimed device reaches only its own
+kernel's text `sysinfo("dma")`, not part of svc 1.x: `isolated by the IOMMU` (each claimed device reaches only its own
 buffers), `NOT isolated` (no IOMMU, or `DESO_IOMMU=off` – as before v0.85) or `denied` (`DESO_IOMMU=require` without a
 working IOMMU: `dma_alloc` gives `ERROR_ACCESS_DENIED`), then one line per claimed device (`DMA isolated`,
 `DMA unprotected`, `DMA denied`, `failed`). The ABI does not change: `dma_alloc` could always refuse, and the address
@@ -125,7 +159,7 @@ SERVICES TEST runs `/bin/prototest` through the real init (`init test /bin/proto
 | Case | Expected |
 |---|---|
 | an old client → the new services | `list`, `connect net0`, `status` as before |
-| a new client → the new services | `svc 1.0`, `net 1.0`; the connection still works after `version` |
+| a new client → the new services | `svc 1.1`, `net 1.0`; the connection still works after `version` |
 | an unknown request | `svc`: `unknown request`, the reply handle closed, the `svc` channel alive; `net`: `netd: unknown request "bogus"`, the connection alive |
 | an unknown field | `version 2` → `unknown request`; `connect net0 extra` → closed without an answer; `status extra` → `netd: unknown request`; the channels alive |
 | a new client → an old service (a fake) | `svc`: the reply closed without an answer → 1.0; `net`: `netd: unknown request` → 1.0 |

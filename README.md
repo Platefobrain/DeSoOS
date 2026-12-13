@@ -1,4 +1,4 @@
-# DeSo OS <img src="https://img.shields.io/badge/version-0.91.12-1f6feb?style=for-the-badge" alt="Version 0.91.12">
+# DeSo OS <img src="https://img.shields.io/badge/version-0.92.3-1f6feb?style=for-the-badge" alt="Version 0.92.3">
 <p>
   Written from scratch in Rust: its own boot loader, kernel, file system, TCP/IP, TLS 1.3, authenticated time and a
   graphical desktop
@@ -44,7 +44,7 @@ It has been tested in QEMU and on a real 16-thread AMD laptop with xHCI USB, an 
 | Area | What | More |
 |---|---|---|
 | Kernel | higher-half kernel, 4-level paging, NX / SMEP, preemptive SMP scheduler (up to 16 CPUs), ring 3 processes | [ARCHITECTURE](docs/ARCHITECTURE.md) |
-| IPC and services | handles, channels, shared memory; drivers run in user space, supervised by `init` | [ARCHITECTURE](docs/ARCHITECTURE.md#user-space-services) |
+| IPC and services | handles, channels, shared memory; drivers run in user space, supervised by `init` (restart with backoff, a heartbeat for hung services, `services start` / `stop`) | [ARCHITECTURE](docs/ARCHITECTURE.md#user-space-services) |
 | Permissions (DCP) | a process may do exactly what its handles allow; file and network sandboxes | [ARCHITECTURE](docs/ARCHITECTURE.md#syscalls-and-handles) |
 | ABI | ABI 1.1 – every system call and constant written down and frozen; an SDK for programs outside the repository | [abi/](docs/abi/README.md) |
 | GUI | a desktop with windows: the window service `windowd` in user space, Ctrl+Alt+F2 / F1 | [gui/](docs/gui/README.md) |
@@ -58,7 +58,7 @@ It has been tested in QEMU and on a real 16-thread AMD laptop with xHCI USB, an 
 | Time | authenticated time with NTS from three operators, the last known good time | [time/](docs/time/README.md) |
 | Packages | `desopkg` – signed programs from DecodeSoft's repository | [pkg/](docs/pkg/README.md) |
 | Kernel heap | every system call has a heap class; gated calls reserve their quota first, waiting calls hold none, every run is checked against the quotas – no program can use up the kernel heap | [SECURITY](docs/SECURITY.md) |
-| Tests | 51 self-test suites, 413 tests, stress and soak tests, in QEMU or on real hardware | [tests/](tests/README.md) |
+| Tests | 51 self-test suites, 425 tests, stress and soak tests, in QEMU or on real hardware | [tests/](tests/README.md) |
 
 ## Quick start
 

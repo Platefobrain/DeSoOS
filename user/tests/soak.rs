@@ -905,6 +905,12 @@ const BIG: usize = 1024 * 1024;
 const USB_FILE: &str = "DATA.BIN";
 const USB_SIZE: u64 = 4 * 1024 * 1024;
 const RECOVER_MS: u64 = 30_000;
+/// init's window for "broken" (5 failures in less than 10 min) and how many kills of one service
+/// the soak allows in it.
+const KILL_WINDOW_MS: u64 = 600_000;
+const KILLS_PER_WINDOW: usize = 4;
+/// init's 60 s of healthy running that set a service's streak of failures back to 0, plus 5 s.
+const HEALTHY_AGAIN_MS: u64 = 65_000;
 
 /// The file the USB checks read: the test stick's pattern file (QEMU), or a file of the
 /// boot stick (real hardware) compared with its first reading (SHA-256 of the first 256 KiB
@@ -934,6 +940,15 @@ struct SvcNet {
     /// with itself – a network card waiting for a real DHCP server (16–32 s) must not make
     /// the USB controllers (0.2 s) look slower.
     per: Vec<(String, Vec<u64>, Vec<u64>, Option<u64>)>,
+    /// When each service was killed (the last 10 min): init counts a kill as a failure, and 5
+    /// failures in less than 10 min make a service "broken" – the soak kills a service at most
+    /// 4 times in 10 min, so it tests restarting, not giving up.
+    killed_at: Vec<(String, u64)>,
+    /// When each service last came back: init's restart delay grows with the streak of failures
+    /// (100 ms, 1, 2, 4 s …) until 60 s of healthy running – the soak kills a service again only
+    /// 65 s after it came back, so every recovery it measures is a restart after 100 ms, and the
+    /// trend audit compares like with like.
+    back_at: Vec<(String, u64)>,
     net_bytes: u64,
     pings: u64,
     echoes: u64,
@@ -972,6 +987,8 @@ impl SvcNet {
             kills: 0,
             rec: Vec::new(),
             per: Vec::new(),
+            killed_at: Vec::new(),
+            back_at: Vec::new(),
             net_bytes: 0,
             pings: 0,
             echoes: 0,
@@ -1317,7 +1334,22 @@ impl SvcNet {
             self.next_kill = u64::MAX;
             return;
         }
-        let name = self.targets[self.rng.below(self.targets.len() as u64) as usize].clone();
+        // Only services killed fewer than 4 times in the last 10 min (init's window for "broken").
+        let now = uptime_ms();
+        self.killed_at.retain(|(_, t)| now.saturating_sub(*t) < KILL_WINDOW_MS);
+        let eligible: Vec<String> = self
+            .targets
+            .iter()
+            .filter(|n| self.killed_at.iter().filter(|(k, _)| k == *n).count() < KILLS_PER_WINDOW)
+            .filter(|n| self.back_at.iter().find(|(k, _)| k == *n).is_none_or(|(_, t)| now.saturating_sub(*t) >= HEALTHY_AGAIN_MS))
+            .cloned()
+            .collect();
+        if eligible.is_empty() {
+            self.next_kill = now + self.rng.range(self.gap.0, self.gap.1);
+            return;
+        }
+        let name = eligible[self.rng.below(eligible.len() as u64) as usize].clone();
+        self.killed_at.push((name.clone(), now));
         let name = name.as_str();
         let Some((state, pid0, r0)) = svc_status(name) else { fail!(log, "op=kill service={} not in the service list", name) };
         if state != "running" {
@@ -1353,6 +1385,11 @@ impl SvcNet {
         }
         let ms = uptime_ms() - t0;
         log.op(format_args!("op=recovered service={} ms={}", name, ms));
+        let back = uptime_ms();
+        match self.back_at.iter_mut().find(|(k, _)| k == name) {
+            Some(b) => b.1 = back,
+            None => self.back_at.push((String::from(name), back)),
+        }
         let c = counters();
         println!("[SOAK] svcnet: {} killed and working again in {} ms (kernel heap {} KiB + console {} KiB, free frames {})", name, ms, counter(&c, "heap_used").saturating_sub(counter(&c, "heap_console")) / 1024, counter(&c, "heap_console") / 1024, counter(&c, "frames_free"));
         self.kills += 1;

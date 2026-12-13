@@ -1,4 +1,5 @@
-// libdeso::svc – The service manager (init): connecting to services, narrowed channels, the service list.
+// libdeso::svc – The service manager (init): connecting to services, narrowed channels, the service list,
+// starting / stopping services, and the service side of a connection channel (`listen_recv`).
 
 #[allow(unused_imports)]
 use crate::*;
@@ -7,6 +8,13 @@ use crate::*;
 /// once; past this the call gives ERROR_TIMED_OUT and the program goes on – init itself is
 /// neither told nor killed (docs/abi/SERVICES.md).
 pub(crate) const SVC_TIMEOUT_MS: u64 = 5000;
+
+/// How long `svc_stop` waits for its answer (ms): init answers when the service has ended – up to
+/// 3 s for the service to end by itself, 5 s after a kill, and for a disk service its sync first
+/// (bounded by the USB request limits, up to about 30 s).  A limit chosen for the expected run,
+/// not a guarantee: past it the call gives ERROR_TIMED_OUT and init finishes the stopping anyway
+/// (`svc_list` then shows how it ended).
+pub(crate) const SVC_STOP_TIMEOUT_MS: u64 = 45_000;
 
 /// Sends one request with its handles, waiting for room in the queue until `deadline`
 /// (uptime ms): a full queue of a manager that stopped answering must not hold the
@@ -28,9 +36,14 @@ pub(crate) fn send_until(c: u64, msg: &[u8], hs: &[u64], deadline: u64) -> i64 {
 /// `SVC_TIMEOUT_MS` has passed.  Ok(reply end) when an answer is waiting on it (or the other
 /// side closed it – the caller's receive then reports ERROR_CLOSED); Err otherwise (the reply
 /// end is closed: a late answer lands in a closed channel and is dropped).
-#[allow(unexpected_cfgs)]
 fn ask(svc: u64, msg: &[u8]) -> Result<u64, i64> {
-    let deadline = uptime_ms().saturating_add(SVC_TIMEOUT_MS);
+    ask_for(svc, msg, SVC_TIMEOUT_MS)
+}
+
+/// `ask` with its own limit (ms).
+#[allow(unexpected_cfgs)]
+fn ask_for(svc: u64, msg: &[u8], limit_ms: u64) -> Result<u64, i64> {
+    let deadline = uptime_ms().saturating_add(limit_ms);
     let (mine, theirs) = channel_create()?;
     let r = send_until(svc, msg, &[theirs], deadline);
     if r != 0 {
@@ -157,6 +170,137 @@ pub fn svc_kill_via<'a>(svc: u64, name: &str, buf: &'a mut [u8]) -> Result<&'a s
         return Err(r);
     }
     Ok(core::str::from_utf8(&buf[..r as usize]).unwrap_or(""))
+}
+
+/// One request "<verb> <name>" through `svc` and its text answer into `buf`, waiting up to
+/// `limit_ms` for it.
+fn admin<'a>(svc: u64, verb: &[u8], name: &str, buf: &'a mut [u8], limit_ms: u64) -> Result<&'a str, i64> {
+    let mut msg = [0u8; 64];
+    if verb.len() + 1 + name.len() > msg.len() {
+        return Err(ERROR_INVALID_ARGUMENT);
+    }
+    msg[..verb.len()].copy_from_slice(verb);
+    msg[verb.len()] = b' ';
+    let n = verb.len() + 1 + name.len();
+    msg[verb.len() + 1..n].copy_from_slice(name.as_bytes());
+    let mine = ask_for(svc, &msg[..n], limit_ms)?;
+    let mut info = RecvInfo::default();
+    let r = chan_recv(mine, buf, CHAN_NONBLOCK, &mut info);
+    close(mine);
+    if r < 0 {
+        return Err(r);
+    }
+    Ok(core::str::from_utf8(&buf[..r as usize]).unwrap_or(""))
+}
+
+/// Starts a stopped or broken service ("start <name>", svc 1.1; the counters of failures start
+/// from zero) – the answer: "started <name> (pid N)", "already running" (also while init waits to
+/// restart it, or for the old process to end), "stopping", "no device", "no driver", "no such
+/// service" or "not allowed" (into `buf`).  Only with the shell's own service channel.  No answer
+/// within `SVC_TIMEOUT_MS`: ERROR_TIMED_OUT.  A manager of svc 1.0 answers "unknown request".
+pub fn svc_start<'a>(name: &str, buf: &'a mut [u8]) -> Result<&'a str, i64> {
+    svc_start_via(SVC, name, buf)
+}
+
+/// `svc_start` through another service channel (the program channel: refused).
+pub fn svc_start_via<'a>(svc: u64, name: &str, buf: &'a mut [u8]) -> Result<&'a str, i64> {
+    admin(svc, b"start", name, buf, SVC_TIMEOUT_MS)
+}
+
+/// Stops a service ("stop <name>", svc 1.1): init tells it to end ("stop" on its connection
+/// channel; a disk service is synced first), kills it after 3 s, and answers when it has ended:
+/// "stopped <name> (exited in N ms)", "stopped <name> (killed after 3 s)", "stop <name> failed:
+/// pid N did not end after kill" (it stays "stopping"), "stopping", "not running", "no such
+/// service" or "not allowed".  A stopped service is not restarted until `svc_start`.  Waits up to
+/// `SVC_STOP_TIMEOUT_MS` (45 s – a limit for the expected run, not a guarantee): ERROR_TIMED_OUT.
+pub fn svc_stop<'a>(name: &str, buf: &'a mut [u8]) -> Result<&'a str, i64> {
+    svc_stop_via(SVC, name, buf)
+}
+
+/// `svc_stop` through another service channel (the program channel: refused).
+pub fn svc_stop_via<'a>(svc: u64, name: &str, buf: &'a mut [u8]) -> Result<&'a str, i64> {
+    admin(svc, b"stop", name, buf, SVC_STOP_TIMEOUT_MS)
+}
+
+/// What came on a service's connection channel (`listen_recv`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Listen {
+    /// A new client: the message's length in `msg` and the client's channel end.
+    Client(usize, u64),
+    /// Init stops the service ("stop", svc 1.1): end now (after your own cleanup).
+    Stop,
+    /// The connection channel is closed (init ended): no new clients – keep serving the ones
+    /// you have (a disk service waits for the kernel to unmount its disks).
+    Closed,
+    /// Nothing for the service (the queue is empty, or only heartbeat questions and messages that
+    /// were dropped came).
+    Nothing,
+}
+
+/// The service side of the connection channel (slot 4): one receive like `chan_recv_h` with
+/// CHAN_NONBLOCK, but init's heartbeat is answered here, so a service never sees it:
+///   * "ping N" (N: 1-20 digits) with exactly one handle – "pong N" is sent on that handle and the
+///     handle closed (whatever the send gives), then the next message is read;
+///   * a heartbeat text ("ping" or "ping <anything>") that is not exactly that, or comes with 0
+///     or 2+ handles – every handle closed, no answer, the next message is read;
+///   * "stop" without a handle – `Listen::Stop`;
+///   * a message with exactly one handle – `Listen::Client`;
+///   * anything else (no handle, several handles, too long) – dropped, its handles closed.
+/// Only init can send on this channel (clients get channel ends of their own), so nothing here can
+/// be forged by a program.  Call it whenever the channel is readable (wait_many).
+pub fn listen_recv(listen: u64, msg: &mut [u8]) -> Listen {
+    // At most one queue's worth per call (MSG_QUEUE is 64) – never an endless loop.
+    for _ in 0..80 {
+        let mut hs = [0u64; MSG_HANDLES];
+        let mut info = RecvInfo::default();
+        let r = chan_recv_h(listen, msg, &mut hs, CHAN_NONBLOCK, &mut info);
+        if r == ERROR_CLOSED {
+            return Listen::Closed;
+        }
+        if r == ERROR_MESSAGE_TOO_LARGE {
+            // Longer than the caller's buffer or with more handles than a message may carry:
+            // taken out and dropped.
+            let mut big = [0u8; MSG_MAX];
+            let r2 = chan_recv_h(listen, &mut big, &mut hs, CHAN_NONBLOCK, &mut info);
+            if r2 < 0 {
+                return Listen::Nothing;
+            }
+            for &h in &hs[..info.handles as usize] {
+                close(h);
+            }
+            continue;
+        }
+        if r < 0 {
+            return Listen::Nothing;
+        }
+        let n = r as usize;
+        let nh = info.handles as usize;
+        let text = &msg[..n];
+        if text == b"ping" || text.starts_with(b"ping ") {
+            let num = &text[text.len().min(5)..];
+            let ok = nh == 1 && !num.is_empty() && num.len() <= 20 && num.iter().all(|c| c.is_ascii_digit());
+            if ok {
+                let mut pong = [0u8; 25];
+                pong[..5].copy_from_slice(b"pong ");
+                pong[5..5 + num.len()].copy_from_slice(num);
+                chan_send(hs[0], &pong[..5 + num.len()], CHAN_NONBLOCK);
+            }
+            for &h in &hs[..nh] {
+                close(h);
+            }
+            continue;
+        }
+        if text == b"stop" && nh == 0 {
+            return Listen::Stop;
+        }
+        if nh == 1 {
+            return Listen::Client(n, hs[0]);
+        }
+        for &h in &hs[..nh] {
+            close(h);
+        }
+    }
+    Listen::Nothing
 }
 
 /// The version of a service protocol from its answer to `version` (docs/abi/SERVICES.md):

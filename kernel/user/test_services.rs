@@ -1,6 +1,6 @@
 // SERVICES TEST – the service protocols' versions (docs/abi/SERVICES.md): /bin/prototest
 // through the real init (`init test /bin/prototest`, net0 = netd on the test card).
-//   1/2 the service manager (svc 1.0) and netd (net 1.0): old clients unchanged, `version`,
+//   1/2 the service manager (svc 1.1) and netd (net 1.0): old clients unchanged, `version`,
 //       unknown requests and fields answered with the channel alive; libdeso's version helpers
 //       against fake services – an old one (1.0), newer ones, garbage, a bad number, an answer
 //       with a handle, a channel closed half-way, no answer (timeout) – never a panic

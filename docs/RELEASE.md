@@ -52,13 +52,18 @@ timings move by ±15% from run to run on the same build).
 - `read(0)` reads a whole line; background processes compete with the shell for the keyboard (`readkey`/`read` – first come, first served)
 
 **Services**
-- no watchdog for a service that is alive but no longer answers: init restarts a service only when it ends; clients
-  get `ERROR_TIMED_OUT` from libdeso's limits (5 s for init, 10 s for netd's UDP open, 30 s / 60 s in netget and
-  desopkg), and `kill <name>` restarts it by hand
-- a service marked broken (5 failures in 30 s) stays so until the system restarts – no `services start`
-- no explicit stop for services: a service ends when init closes its channels; when init dies, usbd goes before the
+- the heartbeat (v0.92) finds a hung service only if it reads its connection channel with libdeso's `listen_recv` in
+  its main loop; a service with `heartbeat off` (the time service) is supervised only for ending – there "running"
+  means the process lives, nothing more
+- the heartbeat limit is supervision time (init's own time, at most 500 ms per turn of its loop): a hung service is
+  found after at least the limit (30 s by default, 90 s when it never answered), later when init itself stands
+- `services stop` of a disk service waits for its sync in the kernel; init cannot cut the call short (bounded by the
+  USB request limits, 3 × 5 s per volume) and serves no other request meanwhile; the client waits 45 s – a limit for
+  the expected run, not a guarantee
+- when init dies (not `services stop`), usbd goes when init's channels close and it has no clients, before the
   kernel's reset can unmount the stick, so /disk goes as if the stick were pulled – harmless with DeSoFS (every
-  operation committed before it returns), needed once a file system buffers writes
+  operation committed before it returns), needed once a file system buffers writes; `reboot` / `halt` do not stop
+  the services in order (the kernel syncs)
 - the reset before a new init checks only what the kernel ties to a process (devices claimed by services, MSI vectors,
   USB disks, channels); DMA a device was told to do before its service ended is blocked only with a working IOMMU –
   without one (no unit, `DESO_IOMMU=off`) the kernel switches bus mastering off and hands the memory back, as Linux
@@ -319,6 +324,88 @@ timings move by ±15% from run to run on the same build).
 - soak leak checks compare kernel counters and handle counts at checkpoints (with tolerances: free frames 1 MiB,
   kernel heap 512 KiB, the console scrollback counted apart) – no per-allocation tracking like kmemleak; a slow leak
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
+
+---
+
+## v0.92.3 — 2026-12-13
+
+**Status: the soak kills a service again only after its streak of failures has reset.**
+
+### Tests
+
+- TCG (2026-12-13): 597 s, **FAIL** – 50/51 suites, 398 tests PASS; only SCREEN TEST (round 1: "owner 0, GUI shown
+  false", the switch task running, `screentest draw` alive and blocked) – the intermittent TCG failure known since
+  v0.91.9. SVC TEST and USB DISK TEST PASS.
+- KVM (2026-12-13): 671 s – **51/51 suites, 425 tests PASS** (audio without MSI, restart, USB restart, one stick
+  PASS); short soak **PASS**: 6 kills in 2 min, recovery 202 / 614 / 921 ms min / avg / max (v0.92.2: 202 / 2097 /
+  4823), leaks 0, errors 0, `quota_ok=yes`.
+- Reliability mutants (2026-12-13, KVM): **5/5 caught** – nolimit (SERVICES TEST: prototest check 16), noservices
+  (USB DISK TEST 3/4: 2 channels alive after reset_userspace), nocheck (USB DISK TEST 3/4: a USB disk left after the
+  reset), noheartbeat (SVC TEST: svctest check 54, the hung echo not restarted by the heartbeat), stoporder (SVC
+  TEST: the stop order in table order); the build without a mutant afterwards.
+
+---
+
+## v0.92.2 — 2026-12-13
+
+**Status: SVC TEST 6/7 reads svctest's result line and the roles message right.**
+
+### Tests
+
+- TCG (2026-12-13): 608 s, **FAIL** – 49/51 suites, 397 tests PASS; LOCK TEST 7/7 ("writer that stopped after
+  working: last verdict ran"; the waiter on CPU 0 waited 1200 ms, the holder's ticks stood still while its
+  interrupts were off) and SCREEN TEST (round 14: "owner 0, GUI shown false", the switch task running,
+  `screentest draw` alive and blocked) – the intermittent TCG failures known since v0.91.9, not touched by v0.92.
+  SVC TEST 6/7 and USB DISK TEST 1–4/4 PASS.
+- KVM (2026-12-13): 669 s – **51/51 suites, 424 tests PASS** (audio without MSI, restart, USB restart, one stick
+  PASS); the short soak **FAIL**: the trend audit of net0 (recovery 202 / 2097 / 4823 ms min / avg / max, 5 kills
+  in 2 min) – the soak's kills came faster than init's streak resets, so the growing restart delay looked like a
+  slower recovery (fixed in v0.92.3). Leaks 0, `quota_ok=yes`.
+
+---
+
+## v0.92.1 — 2026-12-13
+
+**Status: two fixes in the v0.92.0 tests (svctest's count of echod processes, USB DISK TEST 3/4's signal that usbd
+hangs).**
+
+### Tests
+
+- TCG (2026-12-13): 598 s, **FAIL** – 50/51 suites, 400 tests PASS; only SVC TEST 6/7, in the kernel's reading of
+  the output (the first `svctest:` line is now the hung netd's time; `line 0:` in the roles message). svctest itself:
+  111 checks OK, **a hung netd back by itself in 30 440 ms** (net0 not answering for 30 s, killed, restarted in 100
+  ms, status answered); echo: 50 heartbeat questions, 20 misses (all made by the test), 5 hang cycles – the 5th
+  broken; the other services answered every question (slowest 101–103 ms). USB DISK TEST 1–4/4 PASS.
+- KVM (2026-12-13): 508 s, **FAIL** – the same single check; netd back in 30 802 ms; slowest answers 101–109 ms.
+
+---
+
+## v0.92.0 — 2026-12-13
+
+**Status: init finds a service that is alive but deaf (heartbeat) and restarts it; `services start` / `stop`;
+services stop in an order by role.**
+
+### Tests
+
+- TCG (2026-12-13): 507 s, **FAIL** – 49/51 suites (398 tests PASS before the stop); SVC TEST 6/7 (svctest check
+  75: the echod count read the wrong field of the task list) and USB DISK TEST 3/4 (round "hung": init's output read
+  before init ended – empty). SVC host 11/11, `quota_ok=yes`. The supervision lines in the SVC TEST log: echo not
+  answering after 6 s and restarted, a late and a wrong answer counted (misses 5 in all), stop 101 ms, stop of a hung
+  echo killed after 3 s, start order `usb0, audio0, echo, edu, kern, net0`, stop order `time, kern, net0, gui, edu,
+  echo, audio0, usb0`, sync before usb0 1 ms, slowest answer of the other services 101–106 ms, init's handles 14 at
+  the start and 9 at the end.
+- KVM (2026-12-13): 420 s, **FAIL** – the same two checks, the same lines.
+- On the build host: SVC HOST TEST 11/11 (15 broken copies each caught); init, the services, libdeso, svctest,
+  usbtest and the kernel (with and without `--cfg selftest`) compile.
+
+### Changes against the plan (`claude/V092-PLAN-ver8.md`)
+
+- init stops a service with a `stop` message on its connection channel and then closes it, instead of only closing
+  it: a closed channel alone must keep usbd running when init dies (the kernel unmounts the disks first), and the end
+  of every `init test` would otherwise wait 3 s per service.
+- `supervise.rs` lives in `user/lib/` (every `.rs` in `user/services/` is a program).
+- `init: handles N at the start, M at the end` instead of a system-wide channel count (the kernel has no such
+  counter); svctest checks echod's own handle count after 100 bad pulses.
 
 ---
 

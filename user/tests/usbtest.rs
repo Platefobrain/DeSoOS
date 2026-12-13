@@ -356,16 +356,37 @@ fn hotplug() -> i32 {
 /// `init test /bin/usbtest hold` – keeps usb0 running (init stops its services when the
 /// test program exits) while the kernel's USB WRITE TEST writes to the writable test stick,
 /// unplugs it and kills usbd; ends when the kernel creates /tmp/usbw-done (at most 300 s).
+/// When the kernel creates /tmp/usb-hang (USB DISK TEST 3/4, round "hung"), usbd is told to hang
+/// (self-test usbd: "hang" – alive, never reads again) and its answer is written to /tmp/usb-hung –
+/// then init itself is ended by the kernel.
 fn hold() -> i32 {
     let mut n = 0;
     let t0 = uptime_ms();
+    let mut hung = false;
     while stat("/tmp/usbw-done").is_err() {
         if uptime_ms() - t0 > 300_000 {
             check!(n, false, "hold: no /tmp/usbw-done from the kernel in 300 s");
         }
+        if !hung && stat("/tmp/usb-hang").is_ok() {
+            let _ = unlink("/tmp/usb-hang");
+            hung = true;
+            let c = svc_connect("usb0").unwrap_or(0);
+            let mut b = [0u8; 64];
+            let mut info = RecvInfo::default();
+            let r = if chan_send(c, b"hang", 0) == 0 { chan_recv(c, &mut b, 0, &mut info) } else { -1 };
+            let what = if r > 0 { core::str::from_utf8(&b[..r as usize]).unwrap_or("?") } else { error_name(r) };
+            println!("usbtest: usbd told to hang: {}", what);
+            // The kernel waits for this file (it sees init's output only when init has ended).
+            let fd = open("/tmp/usb-hung", O_WRITE | O_CREATE);
+            if fd >= 0 {
+                let _ = write(fd as u64, what.as_bytes());
+                close(fd as u64);
+            }
+            // The channel stays open: usbd keeps it (it is deaf now).
+        }
         sleep_ms(50);
     }
-    check!(n, service("usb0").is_some_and(|s| s.0 != 0), "usb0 not running at the end of the write test");
+    check!(n, hung || service("usb0").is_some_and(|s| s.0 != 0), "usb0 not running at the end of the write test");
     println!("usbtest: {} checks OK, hold: usb0 kept for {} ms", n, uptime_ms() - t0);
     0
 }
@@ -431,7 +452,7 @@ fn new_instance(name: &str, old: u64, ms: u64) -> Option<u64> {
 
 /// `init test /bin/usbtest robust` – kill usbd while reading a
 /// file from the flash drive (the reader gets an error, does not hang), restart by init
-/// (disk and keyboard come back, files still correct), 5 failures in 30 s → broken.
+/// (disk and keyboard come back, files still correct), 5 failures in less than 10 min → broken.
 fn robust() -> i32 {
     let mut n = 0;
     let disk = find_disk(15_000);
@@ -486,11 +507,12 @@ fn robust() -> i32 {
         sleep_ms(50);
     }
     check!(n, kbd, "keyboard not back after the restart");
-    // 3. 4 more failures (kill right after start) – 5 in total within 30 s → broken.
+    // 3. 4 more failures (kill right after start) – 5 in less than 10 min → broken (the delays
+    //    before them: 1, 2, 4 s by the streak).
     let mut last = pid1.unwrap();
     for i in 0..4 {
         if i > 0 {
-            match new_instance("usb0", last, 8000) {
+            match new_instance("usb0", last, 12_000) {
                 Some(p) => last = p,
                 None => {
                     check!(n, false, "usb0 not restarted after failure {}", i + 1);
@@ -510,12 +532,107 @@ fn robust() -> i32 {
         }
         sleep_ms(20);
     }
-    check!(n, broken, "usb0 not broken after 5 failures in 30 s: {:?}", service("usb0"));
+    check!(n, broken, "usb0 not broken after 5 failures in less than 10 min: {:?}", service("usb0"));
     println!("usbtest: {} checks OK, robust: reader got an error {} ms after kill ({}), disk + keyboard back in {} ms, broken after 5 failures", n, t_err, rtext, back_ms);
     0
 }
 
+/// `init test /bin/usbtest stophung` (USB DISK TEST 4/4): usbd hangs while the stick is /disk,
+/// then `services stop usb0` – init syncs, sends "stop", kills usbd after 3 s and answers.  While
+/// init is busy, a second copy of this program (`usbtest probe`) asks for usb0: no answer of it may
+/// be a success.  Waits for /tmp/usb-go from the kernel first (/disk read-write on the stick).
+fn stophung() -> i32 {
+    let mut n = 0;
+    let t0 = uptime_ms();
+    while stat("/tmp/usb-go").is_err() {
+        if uptime_ms() - t0 > 120_000 {
+            check!(n, false, "stophung: no /tmp/usb-go from the kernel in 120 s");
+        }
+        sleep_ms(50);
+    }
+    let pid0 = service("usb0").map(|s| s.0).unwrap_or(0);
+    check!(n, pid0 != 0, "stophung: usb0 not running");
+    let c = svc_connect("usb0").unwrap_or(0);
+    let mut b = [0u8; 256];
+    let mut info = RecvInfo::default();
+    let r = if chan_send(c, b"hang", 0) == 0 { chan_recv(c, &mut b, 0, &mut info) } else { -1 };
+    check!(n, r > 0 && &b[..r as usize] == b"hanging", "stophung: usbd did not take \"hang\": {}", r);
+    // The probe: started now, it asks after 500 ms, while init is stopping usb0.
+    let probe = spawn_ex("/bin/usbtest", &["usbtest", "probe"], &[(1, 1), (2, 2), (SVC, SVC)], 0);
+    check!(n, probe > 0, "stophung: cannot start the probe: {}", probe);
+    let t1 = uptime_ms();
+    let mut ans = [0u8; 128];
+    let r = svc_stop("usb0", &mut ans);
+    let stop_ms = uptime_ms() - t1;
+    let text = match r {
+        Ok(t) => t,
+        Err(e) => error_name(e),
+    };
+    let st = wait(probe as u64, 0).map(|(_, s)| s).unwrap_or(99);
+    check!(n, text == "stopped usb0 (killed after 3 s)", "stophung: stop answered {:?} in {} ms", text, stop_ms);
+    check!(n, st == 0, "stophung: the probe saw a success (status {:#x})", st);
+    let after = service("usb0");
+    check!(n, after.is_some_and(|s| s.0 == 0), "stophung: usb0 after the stop: {:?}", after);
+    check!(n, svc_list(&mut [0u8; 1024]).is_ok_and(|l| l > 0), "stophung: init answers after the stop");
+    close(c);
+    println!("usbtest: {} checks OK, stophung: {:?} in {} ms, the probe saw no success", n, text, stop_ms);
+    0
+}
+
+/// `usbtest probe` (started by `stophung`): after 500 ms, while init stops usb0, start, list and
+/// connect.  Each may time out (init in its sync) – but none may succeed: connect gives no message,
+/// start never "started", the list never shows usb0 running.  Exit 0 = nothing succeeded.
+fn probe() -> i32 {
+    sleep_ms(500);
+    let mut b = [0u8; 1024];
+    let mut info = RecvInfo::default();
+    // Start first: asked while usb0 is stopping (the stop grace is 3 s), so it must not start.
+    let start = match svc_start("usb0", &mut b) {
+        Ok(t) => {
+            println!("usbtest-probe: start: {:?}", t);
+            t.starts_with("started") as i32
+        }
+        Err(e) => {
+            println!("usbtest-probe: start: {}", error_name(e));
+            0
+        }
+    };
+    let listed = match svc_list(&mut b) {
+        Ok(l) => {
+            let t = core::str::from_utf8(&b[..l]).unwrap_or("");
+            let line = t.lines().find(|x| x.starts_with("usb0 ")).unwrap_or("");
+            println!("usbtest-probe: list: {:?}", line);
+            line.starts_with("usb0 running") as i32
+        }
+        Err(e) => {
+            println!("usbtest-probe: list: {}", error_name(e));
+            0
+        }
+    };
+    let conn = match svc_connect("usb0") {
+        Ok(c) => {
+            let r = match wait_many(&[(c, W_READABLE)], 5000) {
+                Ok(0) => ERROR_TIMED_OUT,
+                Ok(_) => chan_recv(c, &mut b, CHAN_NONBLOCK, &mut info),
+                Err(e) => e,
+            };
+            close(c);
+            r
+        }
+        Err(e) => e,
+    };
+    println!("usbtest-probe: connect: {}", if conn >= 0 { "a message" } else { error_name(conn) });
+    let bad = (conn >= 0) as i32 + start + listed;
+    if bad == 0 { 0 } else { 1 }
+}
+
 fn main(args: Args) -> i32 {
+    if args.get(1) == Some("stophung") {
+        return stophung();
+    }
+    if args.get(1) == Some("probe") {
+        return probe();
+    }
     if args.get(1) == Some("reader") {
         return reader(args.get(2).unwrap_or("/usb0/DATA.BIN"));
     }

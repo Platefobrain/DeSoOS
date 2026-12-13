@@ -948,30 +948,88 @@ When the last `DEVICE` handle disappears (process exit, close), the kernel, in t
   tests      gui                  # started by `init test` only as `init testgui` (the window service)
   tests      off                  # not started by `init test` (talks to servers outside on its own)
   files      none                 # SPAWN_NO_FILES – no path calls at all; or `all`
+  heartbeat  30                   # the heartbeat limit, 6-600 s (default 30), or `off`
   ```
 
   Shipped: `edu` (pci 00:06.0), `echo` (no device), `usb` (class 0C0330, input + blk), `net` (class 020000),
-  `time` (`/bin/timekeeper`: net + settime + roots, tests off) – all with `files none` (no path calls, and no file or directory handle can be handed to them later). An unknown key or
+  `time` (`/bin/timekeeper`: net + settime + roots, tests off, heartbeat off) – all with `files none` (no path calls, and no file or directory handle can be handed to them later). An unknown key or
   grant, a key or grant given twice, a missing name / program / files line, or a service name already used (also by
   an instance like `usb0`) → "bad manifest (…)", the service is not started, the others are. A class manifest whose
   devices would exceed the 16 services is not started at all (no device silently left without its driver); more
   devices than `instances` are reported. `dev_claim` refused for any reason other than `ERROR_BUSY` (e.g. a device a
   kernel driver owns – `ERROR_ACCESS_DENIED`) → "cannot claim device … - not started", state broken, no retrying. For each instance: `dev_claim` from `HW_ROOT` → `spawn_ex`
   (slot 1 console, 3 device, 4 connection channel, plus its grants). No device (`ERROR_NO_DEVICE`) → state "no
-  device", no attempts.
-- **Restart:** after the process ends, a 100 ms delay, doubled up to 5 s (back to 100 ms after 10 s of stable
-  running); 5 failures within 30 s → "broken", no more restarts. `ERROR_BUSY` at start (the old instance is still
-  being cleaned up) → retry in 100 ms.
+  device", no attempts. **Roles are disjoint** (v0.92): at most one of `grant net` (a network client), `device class
+  020000` (a network card) and `grant blk` (a disk service) – more is a bad manifest ("roles: … exclude each other").
+- **Supervision (v0.92)** – the rules are one file without system calls, `user/lib/supervise.rs`, included by init and
+  by the host test `tests/svchost.rs` (SVC HOST TEST: the same code, plus 15 broken copies that must each fail):
+  - **Restart:** after a failure, a delay of 100 ms, 1, 2, 4, 8, 16, 30 s (then 30 s) by the *streak*; 60 s of real
+    (`uptime_ms`), unbroken healthy running (`running` and no missed heartbeat question) sets the streak back to 0.
+    **"Broken"** by a separate *window*: the times of the last 5 failures; broken when the 5th comes less than
+    600 000 ms after the oldest of the five (exactly 10 min is not); healthy running does not clear the window – a
+    service that hangs every 2 min comes back quickly each time, but is broken after ~8 min. A failure is an end
+    init did not ask for: an exit (any code but 78 "no driver"), a kill from outside, or a kill by init after the
+    heartbeat; it is written in one place only, when `wait` gives the PID back (a kill only records why). Before
+    v0.92: 100 ms doubled up to 5 s, 5 failures within 30 s – a service that hangs every 40 s would never have been
+    broken. `ERROR_BUSY` at start (the kernel still cleaning the old instance up) → retry in 100 ms.
+  - **Heartbeat:** every limit/3 of *supervision time* init sends `ping N` on the service's connection channel, with
+    one handle – a reply channel of its own for every question; `N` grows for as long as init lives (never reset at
+    a restart). libdeso's `listen_recv` – what every service reads its connection channel with – answers `pong N`
+    and closes the handle. An answer is only exactly `pong N`, with the current `N`, no handle, on that question's
+    channel before init closed it; anything else is a miss (init closes every handle that came with it). In each
+    turn of its loop init first takes the answers, then looks at the times (an answer waiting when the time runs
+    out counts). 3 misses in a row → `init: service X not answering for N s (supervision time) - killed`: init
+    closes the question's channel, kills the process, the state is `restarting` (the PID still alive, no delay yet);
+    when `wait` gives the PID back, the failure is written and the delay counted. The **supervision clock** adds at
+    most 500 ms per turn of init's loop, so time when init itself got no CPU (a busy host, TCG) is not counted
+    against the services – the limit is supervision time, so in real time the detection takes at least the limit,
+    longer when init itself stands; never "exactly 30 s". Misses count only after the first answer or after a start
+    period of 2× limit – a service that never answers is "not answering" after exactly 3× limit (90 s at 30 s).
+    Closing a question's channel by init (a stop, an end) is never a miss. `heartbeat off` (the time service: no
+    clients, rounds with limits of their own) – the process is supervised only for ending; `services` marks it, and
+    there "running" only means the process lives. The limit 30 s is generous on purpose: usbd's longest work in its
+    loop is about 1 s per xHCI command, netd's DNS + ARP about 5 s; `init: heartbeat NAME: N pings, slowest M ms,
+    misses K, open 0|1` at the end of `init test` shows the slowest answers of every run.
+  - **States:** `running`, `restarting` (killed and waiting for the old PID, or waiting for the delay), `stopping`,
+    `stopped` (stopped on purpose – by `services stop` or `init test`), `broken` (by the supervision), `no device`,
+    `no driver`. **Never two instances:** a new process of a service starts only when it has no PID alive, i.e. `wait`
+    gave the old one back – for every service, with a device or without (`ERROR_BUSY` is only the kernel's second
+    fence).
+  - **`services stop NAME`** (svc 1.1, the shell's own channel only): state `stopping`, the heartbeat off; a disk
+    service (`grant blk`) is synced first (`init: sync before stopping usb0: OK in N ms`; the kernel call cannot be
+    cut short – the USB request limits bound it, 3 × 5 s per volume of a hung usbd; above 30 s a line the tests take
+    as a failure); init sends `stop` (no handle) on the connection channel, closes it, and gives the service 3 s to
+    end by itself, then kills it, without ever waiting in place (the PID and the times are kept, `wait` with
+    `WNOHANG` finds the end). The answer comes when the PID is back: `stopped NAME (exited in N ms)` / `stopped NAME
+    (killed after 3 s)`; a PID that does not end 5 s after the kill → `stop NAME failed: pid N did not end after
+    kill`, the state stays `stopping` (start answers `stopping` – no second instance). Requests that waited in the
+    queue while init did the sync are served after it has closed the connection channel: `connect` → `ERROR_CLOSED`,
+    `start` / `stop` → `stopping`, `kill` → `not running`; every answer handle is closed even when the client is gone.
+    Why `stop` and not just closing the channel: a closed channel (init ended) must not end usbd – the kernel's reset
+    unmounts its disks first ("init ends"); and in `init test` every service waiting 3 s would add minutes to the
+    self-tests.
+  - **`services start NAME`:** a `stopped` or `broken` service starts at once with both counters cleared; `already
+    running` also while init waits for a restart or for the old PID; `stopping`; `no device` / `no driver` stay.
+  - **Order by role:** stop – network clients, then network cards and the other services (table order from the
+    end), then the sync and the disk services; start – the reverse, except that network cards start before their
+    clients. Logged: `init: starting services: …` / `init: stopping services: …`. When init itself ends (a panic,
+    killed), the order is still the kernel's (`reset_userspace`, the same order of roles).
+  - Compared with others: systemd's watchdog has the service send `WATCHDOG=1` (here init asks, so a loop that
+    still sends but no longer serves cannot pass), `RestartSteps` / `StartLimitBurst` are the delays and the window;
+    Windows' service manager restarts only on a crash (first / second / later failure, a reset of the count after a
+    quiet time) and has no heartbeat for a live service; Redox's init has restarting failed services only as a goal.
 - **Connecting by name:** the shell and its programs have, in slot 3 (`SVC`), a channel end to init with only
   `SEND | DUP` rights (only init can receive). A client creates its own channel and sends `"connect edu"` + one
   end; init forwards that end to the service's connection channel (without waiting); afterwards the client and
   the service talk directly. Unknown / not running service → init closes the end and the client gets `ERROR_CLOSED`.
   `"list"` + an end → init replies with lines "name state pid N restarts N (program)" and closes.
-  `"kill <name>"` + an end → init ends the service (it is restarted by the rules below) and replies `killed <name>
+  `"kill <name>"` + an end → init ends the service (it is restarted by the rules above) and replies `killed <name>
   (pid N)`, `not allowed` (the program channel or a narrowed one), `no such service` or `not running`.
-  `"version"` + an end → `svc 1.0` (the protocol's version, `abi/SERVICES.md`); any other request → `unknown
-  request` and the end closed. Library: `svc_connect("edu")`, `svc_list(buf)`, `svc_kill("net0", buf)`,
-  `svc_version()`; commands `services`, `kill <name>`.
+  `"start <name>"` / `"stop <name>"` (svc 1.1) – above. `"version"` + an end → `svc 1.1` (the protocol's version,
+  `abi/SERVICES.md`); any other request → `unknown request` and the end closed. Library: `svc_connect("edu")`,
+  `svc_list(buf)`, `svc_kill("net0", buf)`, `svc_start` / `svc_stop` (45 s for the answer – a limit for the expected
+  run, not a guarantee), `svc_version()`, and for services `listen_recv`; commands `services [start|stop NAME]`,
+  `kill <name>` (the shell gives `/bin/services` its own channel, like `netconfig`).
 - Client limits (libdeso): a request to init that waits for an answer (`svc_list`, `svc_kill`, `svc_narrow`) gives
   `ERROR_TIMED_OUT` after 5 s, and every request waits for room in init's queue at most that long
   (`svc_connect` too); `udp_open_via` waits for netd's answer at most 10 s (above netd's own
@@ -984,9 +1042,12 @@ When the last `DEVICE` handle disappears (process exit, close), the kernel, in t
   `[(in,0), (out,1), (2,2), (5,3)]` – the program channel from slot 5 as the child's slot 3 (only `netconfig` gets
   the shell's own channel, see "Network access is a capability"), otherwise with `spawn`.
 - Init loop: restarts whose time has come → `wait_many` on the svc channel (at most 100 ms) → reaping children
-  (`wait` with `WNOHANG`): shell, services, orphans.
-- `init test <program>` – self-test mode: instead of the shell, `<program>` runs; when it ends, init closes the
-  connection channels, kills the services, waits for them and exits with the program's code.
+  (`wait` with `WNOHANG`): shell, services, orphans → the supervision clock → for every service: the heartbeat
+  (answers first, then times, then new questions), the streak's healthy time, the stop and kill graces.
+- `init test <program>` – self-test mode: instead of the shell, `<program>` runs; when it ends, init stops the
+  services in the stop order, one after another, as `services stop` does and without blocking its loop (the next
+  begins when the previous is `stopped`, or stuck 5 s after its kill); then `init: heartbeat …` per service and
+  `init: handles N at the start, M at the end`, and it exits with the program's code.
 - **Future: a separate `/bin/svcmgr`.** Init would stay minimal (shell, `svcmgr`, orphans). Benefit: a bug in the
   manager would not restart init and the shell. Cost: after a manager crash the services run unsupervised and a
   new manager must find them (their devices are still claimed – `ERROR_BUSY`). Currently everything is in init because
@@ -1451,10 +1512,10 @@ panics; every case ends in an error or a valid result within limits.
 - On restart init prints to the screen and COM1: "USB keyboard and disks back in a moment"; usbd at startup prints
   `usb0: xHCI <vendor:device>, N ports` and each connected device.
 - The source's keys are released immediately; the keyboard returns after re-enumeration (~0.1–1 s + the restart
-  delay 100 ms → 5 s).
-- 5 failures within 30 s → `broken`: "USB controller usbN disabled after 5 failures – its USB keyboard and disks are
-  unavailable until reboot (PS/2 still works)". A system restart is required; a manual `services restart` – Not
-  implemented yet.
+  delay: 100 ms after a first failure, then 1, 2, 4 … 30 s by the streak).
+- A usbd that hangs (alive, deaf) is found by the heartbeat (30 s of supervision time) and restarted the same way.
+- 5 failures in less than 10 min → `broken`: "USB controller usbN disabled after 5 failures – its USB keyboard and
+  disks are unavailable until `services start usbN` or a reboot (PS/2 still works)".
 - usbd clients (via init, name `usbN`): `status`, `list` (`usblist`), `noop N`, `idle MS` (interrupt pipeline test).
 
 ### USB testing
