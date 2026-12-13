@@ -238,8 +238,9 @@ pub const LOOPABLE: &[&str] = &["smp", "lock", "tlb", "alloc", "nobkl", "files",
 /// `rounds` times, stopping at the first failed round.
 pub fn suite(name: &str, run: fn()) {
     let Some(spec) = loop_spec() else {
+        crate::memory::heap::suite_begin(name);
         run();
-        crate::memory::heap::sample_pieces(name);
+        crate::memory::heap::suite_end(name);
         return;
     };
     let wanted = core::str::from_utf8(&spec.name[..spec.len]).unwrap_or("");

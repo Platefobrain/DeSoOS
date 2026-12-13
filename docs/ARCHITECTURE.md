@@ -120,6 +120,16 @@ part. Protection: NX, SMEP, SMAP, CR0.WP, W^X for programs.
   `desofs::disk_sha256`). A refused allocation prints
   `[HEAP] allocation of N bytes failed: used …, mapped …, free blocks (…, the largest …, at the end …)` (sizes that
   could never fit are not reported, of the rest the first 16) – an infallible one panics right after.
+- **The heap watch (self-test builds).** Measures how broken into pieces the free heap gets: a look at the free list
+  every 100 ms from CPU 0's PIT tick (`HEAP_LOCK` is an interrupt lock, so nobody on that CPU holds it while
+  interrupts are on) and at the end of each self-test suite, and a look by every allocation of 64 KiB or more at the
+  moment it asks. Large allocations are counted by size and by who asked (heapacct's row of the current syscall,
+  `irq`, `kernel-task`) and suite. Atomics only – the allocator calls it. Numbers in `[RESULT-MEM]` and
+  `[MEM] large:` – the base for choosing the size from which large blocks get their own path (planned next).
+- **Memory a device reads or writes never comes from the heap** – only from frames: `dma_alloc` for services, and in
+  the kernel's own drivers `alloc_frames` (virtio-blk's 64 KiB data buffer, NVMe's PRP lists). A heap block is
+  contiguous only in virtual addresses as far as a device is concerned, and the heap may later move to pages mapped
+  one by one.
 - **Rule: a hot allocator has no global lock per operation.** Why: a single heap lock once consumed 83% of
   CPU time on 16 cores.
 - **Kernel heap reserve (8 MiB).** An empty heap is a kernel panic (a stable Rust toolchain has no fallible `Box`

@@ -2,6 +2,24 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.92.9 — 2026-12-13 (the heap watch: looks every 100 ms, what large allocations find, who asks)
+
+- v0.92.8 tests: TCG 766 s and KVM 653 s – **51/51 suites, 425 tests PASS** both; the heap's largest block fell to
+  7641 / 8940 KiB after FILE TEST (looks between suites only). GitHub: v0.92.8.
+- The first step of the large-block plan: measuring only, the allocator works as before (self-test builds).
+  - Looks at the free list every 100 ms from CPU 0's PIT tick, besides the end of each suite; `[RESULT-MEM]`
+    `heap_largest_sampled_min_kib` / `heap_largest_sampled_min_at` (suite + ms from its start, `after:<suite>`
+    between suites; was `heap_largest_min_kib` / `_at`), `heap_samples`, `heap_sample_gap_max_ms` – a sampler misses
+    moments between its looks, so the name says "sampled".
+  - Every allocation of 64 KiB or more looks at the heap the moment it asks: `heap_largest_at_large_min_kib` / `_at`.
+  - Large allocations counted by size (64K … 16M+, allocations and frees) and by who asked – heapacct's row of the
+    current syscall, `irq` or `kernel-task` – and suite, with the largest request, block and alignment; the most
+    alive at once (`large_allocs`, `large_live_max`, `large_live_max_kib`, `[MEM] large:` lines). The allocator
+    cannot see its caller (no frame pointers), hence "who" by the measurement's context.
+  - MEM TEST checks the watch: looks were taken, the large blocks counted by size are those counted by who asked.
+- DMA checked: services get device memory from `dma_alloc` (frames), the kernel's virtio-blk and NVMe from
+  `alloc_frames` – never from the heap; written down in ARCHITECTURE as a rule.
+
 ## v0.92.8 — 2026-12-13 (the report's print time, ALLOC TEST case 7 keeps its CPU, the heap's pieces measured)
 
 - v0.92.7 tests: TCG 764 s and KVM 659 s – **51/51 suites, 425 tests PASS** both (LOCK TEST 7/7 included).

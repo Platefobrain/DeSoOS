@@ -168,6 +168,29 @@ pub fn self_test() {
             serial_println!("[MEM TEST] FAIL: the heap did not come back: {} KiB before, {} KiB after (allowed: ±2048 KiB + {} KiB capacity left by the first round of waiters)", heap_before / 1024, now / 1024, high_water / 1024);
             return;
         }
+        // The heap watch works: looks were taken (every 100 ms and between suites), and the
+        // large blocks counted by size are the ones counted by who asked.
+        let w = heap::watch_report();
+        let by_who: u64 = w.sites.iter().map(|s| s.2).sum::<u64>() + w.sites_full;
+        if w.samples == 0 || w.sampled_min_kib == 0 || w.large_allocs != by_who || w.large_frees > w.large_allocs {
+            serial_println!(
+                "[MEM TEST] FAIL: the heap watch: {} looks, smallest largest block {} KiB, {} large allocations by size but {} by who asked, {} frees",
+                w.samples,
+                w.sampled_min_kib,
+                w.large_allocs,
+                by_who,
+                w.large_frees
+            );
+            return;
+        }
+        serial_println!(
+            "[MEM TEST] heap watch: {} looks (the longest gap {} ms), the largest block at least {} KiB (at {}), {} large allocations",
+            w.samples,
+            w.gap_max_ms,
+            w.sampled_min_kib,
+            w.sampled_min_at,
+            w.large_allocs
+        );
         crate::selftest::pass();
     }
 }

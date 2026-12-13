@@ -327,6 +327,27 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.92.9 — 2026-12-13
+
+**Status: the heap watch – looks every 100 ms, what large allocations find, who asks for large blocks (measuring only).**
+
+### Tests
+
+- TCG (2026-12-13): 768 s – **51/51 suites, 425 tests PASS**; short soak PASS (5 kills, recovery 107 / 585 / 954 ms).
+- KVM (2026-12-13): 661 s – **51/51 suites, 425 tests PASS**; short soak PASS (5 kills, recovery 106 / 538 / 887 ms).
+- The heap watch (self-test run, TCG / KVM): the largest block one allocation could get, by the looks, at least
+  **6896 / 7023 KiB** (after GUI TEST), **1243 / 938 free blocks** at most, 5761 / 4937 looks; the longest gap
+  between looks 9996 / 10072 ms – LOCK TEST 6/7 masks the PIT for 10 s on purpose (the looks ride on the PIT tick).
+  What large allocations found at their moment: at least **7685 / 7389 KiB** (FILE TEST). Soak: ~53 MiB all the time.
+- Large allocations (KVM, `[MEM] large:`): 6126 in the self-test run – by size 64K 5547, 128K 147, 256K 210,
+  512K 196, 1M 33, 2M 3, 4M 2 (allocations; frees the same but for 73 of 64K still alive at the end); at most 337
+  alive at once, 21568 KiB. The largest requests: 4 MiB (`kernel-task` at boot), 1 MiB (TLB TEST, RNG TEST),
+  606808 B (ABI TEST, PKG TEST – a program image), 655360 B (ALLOC TEST); the frequent 64 KiB ones come from `write`
+  (DeSoFS chunks) and `mmap`. The table of who asked (16 places) filled during PKG TEST – 5091 more not placed.
+- No `[HEAP] allocation … failed` line in the KVM run's log (the TCG run's `logs/test.log` was overwritten by it).
+
+---
+
 ## v0.92.8 — 2026-12-13
 
 **Status: LOCK TEST 7 also measures the report's print time; ALLOC TEST case 7 keeps its CPU; the heap's pieces in
@@ -961,10 +982,17 @@ changes in the normal image. Stable on QEMU (TCG and KVM).**
 - `over_admit` – syscalls behind the gate with `alloc` above its 128 KiB request; `ungated_alloc` – syscalls outside
   the gate that allocated at all.
 - `overflow` – saturated counters (task, interrupt, `LIVE`, table); `reliable=no` – do not use the numbers.
-- `heap_largest_min_kib` / `heap_largest_min_at` / `heap_pieces_max` (since v0.92.8) – how broken into pieces the
-  free heap got: the smallest "largest block one allocation could get" (a free block, or the free end plus the part
-  of the heap not mapped yet) seen after a self-test suite or at the end, the suite after which it was seen, and the
-  most free blocks. Measured only; no limit.
+- The heap watch (v0.92.8, renamed and extended in v0.92.9) – measured only, no limit:
+  - `heap_largest_sampled_min_kib` / `heap_largest_sampled_min_at` – the smallest "largest block one allocation could
+    get" (a free block, or the free end plus the part of the heap not mapped yet) seen by the looks (every 100 ms from
+    CPU 0's PIT tick, and at the end of each self-test suite), and where: `suite+Nms` (`after:suite` between suites).
+    A sampler misses moments between looks – `heap_sample_gap_max_ms` says how far apart they were, `heap_samples`
+    how many there were. (v0.92.8: `heap_largest_min_kib` / `_at`, looks between suites only.)
+  - `heap_largest_at_large_min_kib` / `_at` – what every allocation of 64 KiB or more found at that very moment.
+  - `heap_pieces_max` – the most free blocks seen.
+  - `large_allocs`, `large_live_max`, `large_live_max_kib` – allocations of 64 KiB or more, the most alive at once.
+  - `[MEM] large:` lines – sizes (64K … 16M+, allocations / frees) and who asked (a syscall's row, `irq`,
+    `kernel-task`) in which suite, with the largest request, block and alignment (the first 16 pairs).
 - All in `block_size` bytes: a 30 KiB block counts as 32 KiB (its class).
 
 ### Tests

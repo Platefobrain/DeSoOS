@@ -274,6 +274,10 @@ impl Heap {
 
         let size = block_size(layout);
         let align = block_align(layout);
+        #[cfg(selftest)]
+        if size >= watch::LARGE {
+            note_large_look(self);
+        }
 
         unsafe {
             let p = self.alloc_from_list(size, align);
@@ -699,6 +703,9 @@ unsafe impl GlobalAlloc for KernelHeap {
         #[cfg(selftest)]
         if !p.is_null() {
             super::heapacct::on_alloc(block_size(layout));
+            if layout.size() >= watch::LARGE {
+                note_large_alloc(layout);
+            }
         }
         p
     }
@@ -706,7 +713,12 @@ unsafe impl GlobalAlloc for KernelHeap {
     unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
         // Uncounted before the block goes back – once back, another CPU may take it.
         #[cfg(selftest)]
-        super::heapacct::on_free(block_size(layout));
+        {
+            super::heapacct::on_free(block_size(layout));
+            if layout.size() >= watch::LARGE {
+                note_large_free(layout);
+            }
+        }
         if CACHE_ON.load(core::sync::atomic::Ordering::Relaxed) {
             if let Some((c, size)) = class_of(layout) {
                 return unsafe { cached_dealloc(p, c, size) };
@@ -830,63 +842,287 @@ pub fn free_tail_bytes() -> usize {
     HEAP_LOCK.lock().free_tail()
 }
 
-/// How broken into pieces the free heap is: (free blocks, free bytes in them, the largest
-/// block one allocation can get – a free block, or the free end plus the part of the heap
-/// not mapped yet).  The per-CPU caches of small blocks are not counted.
+// ------------------------------------------------------------
+// The heap watch (self-test builds): how broken into pieces the free heap gets, and who asks
+// for large blocks – the numbers for the large-block path (claude plan V092-ALOKATOR).
+// Everything here is atomics: nothing allocates, so the allocator may call it.
+// ------------------------------------------------------------
+
 #[cfg(selftest)]
-pub fn pieces() -> (usize, usize, usize) {
-    let h = HEAP_LOCK.lock();
-    let (mut count, mut free, mut largest) = (0usize, 0usize, 0usize);
+mod watch {
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    /// A block from this size on is "large" (counted, and looked at the heap for).
+    pub const LARGE: usize = 64 * 1024;
+    /// Size buckets of large blocks: 64 K, 128 K, … 8 M, more.
+    pub const BUCKETS: usize = 9;
+    pub const SITES: usize = 16;
+
+    pub fn pack(s: &str) -> [u64; 2] {
+        let mut b = [0u8; 16];
+        let k = s.len().min(16);
+        b[..k].copy_from_slice(&s.as_bytes()[..k]);
+        [u64::from_le_bytes(b[..8].try_into().unwrap_or([0; 8])), u64::from_le_bytes(b[8..].try_into().unwrap_or([0; 8]))]
+    }
+
+    pub fn unpack(v: [u64; 2]) -> alloc::string::String {
+        let mut b = [0u8; 16];
+        b[..8].copy_from_slice(&v[0].to_le_bytes());
+        b[8..].copy_from_slice(&v[1].to_le_bytes());
+        let len = b.iter().position(|&c| c == 0).unwrap_or(16);
+        let s = core::str::from_utf8(&b[..len]).unwrap_or("?");
+        alloc::string::String::from(if s.is_empty() { "boot" } else { s })
+    }
+
+    pub struct Name(pub [AtomicU64; 2]);
+    impl Name {
+        pub const fn new() -> Self {
+            Name([AtomicU64::new(0), AtomicU64::new(0)])
+        }
+        pub fn set(&self, v: [u64; 2]) {
+            self.0[0].store(v[0], Relaxed);
+            self.0[1].store(v[1], Relaxed);
+        }
+        pub fn get(&self) -> [u64; 2] {
+            [self.0[0].load(Relaxed), self.0[1].load(Relaxed)]
+        }
+    }
+
+    /// The self-test suite running now ("after:<name>" between suites) and its start (ms).
+    pub static SUITE: Name = Name::new();
+    pub static SUITE_START_MS: AtomicU64 = AtomicU64::new(0);
+
+    /// Looks (between suites and every 100 ms from the PIT tick).
+    pub static SAMPLES: AtomicU64 = AtomicU64::new(0);
+    pub static LAST_MS: AtomicU64 = AtomicU64::new(0);
+    pub static GAP_MAX_MS: AtomicU64 = AtomicU64::new(0);
+    pub static MIN_KIB: AtomicU64 = AtomicU64::new(u64::MAX);
+    pub static MIN_AT: Name = Name::new();
+    pub static MIN_AT_MS: AtomicU64 = AtomicU64::new(0);
+    pub static PIECES_MAX: AtomicU64 = AtomicU64::new(0);
+
+    /// What a large allocation found: the smallest largest-block (KiB) and where.
+    pub static AT_LARGE_MIN_KIB: AtomicU64 = AtomicU64::new(u64::MAX);
+    pub static AT_LARGE_AT: Name = Name::new();
+
+    /// Large blocks: per bucket allocations and frees; live now and at most.
+    pub static B_ALLOC: [AtomicU64; BUCKETS] = [const { AtomicU64::new(0) }; BUCKETS];
+    pub static B_FREE: [AtomicU64; BUCKETS] = [const { AtomicU64::new(0) }; BUCKETS];
+    pub static LIVE_N: AtomicU64 = AtomicU64::new(0);
+    pub static LIVE_B: AtomicU64 = AtomicU64::new(0);
+    pub static PEAK_N: AtomicU64 = AtomicU64::new(0);
+    pub static PEAK_B: AtomicU64 = AtomicU64::new(0);
+
+    /// Who asked (heapacct's row: a syscall, `irq`, `kernel`) in which suite: the first SITES.
+    pub static SITE_WHO: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
+    pub static SITE_SUITE: [Name; SITES] = [const { Name::new() }; SITES];
+    pub static SITE_N: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
+    pub static SITE_REQ_MAX: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
+    pub static SITE_BLOCK_MAX: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
+    pub static SITE_ALIGN_MAX: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
+    pub static SITES_FULL: AtomicU64 = AtomicU64::new(0);
+
+    pub fn bucket(size: usize) -> usize {
+        let mut b = 0;
+        let mut lim = 2 * LARGE;
+        while b < BUCKETS - 1 && size >= lim {
+            b += 1;
+            lim *= 2;
+        }
+        b
+    }
+
+    pub fn now_ms() -> u64 {
+        crate::time::uptime_ms()
+    }
+
+    /// One look's result: the largest block one allocation could get, the free blocks.
+    pub fn note(largest: usize, n: usize) {
+        SAMPLES.fetch_add(1, Relaxed);
+        let now = now_ms();
+        let last = LAST_MS.swap(now, Relaxed);
+        if last != 0 {
+            GAP_MAX_MS.fetch_max(now.saturating_sub(last), Relaxed);
+        }
+        PIECES_MAX.fetch_max(n as u64, Relaxed);
+        let kib = (largest / 1024) as u64;
+        if kib < MIN_KIB.fetch_min(kib, Relaxed) {
+            MIN_AT.set(SUITE.get());
+            MIN_AT_MS.store(now.saturating_sub(SUITE_START_MS.load(Relaxed)), Relaxed);
+        }
+    }
+}
+
+/// The largest block one allocation could get now, and the free blocks (under the lock).
+#[cfg(selftest)]
+fn largest_now(h: &Heap) -> (usize, usize) {
+    let (mut count, mut largest) = (0usize, 0usize);
     let mut n = h.head;
     // SAFETY: as in free_tail – the list is ours under HEAP_LOCK.
     unsafe {
         while !n.is_null() {
             count += 1;
-            free += (*n).size;
             largest = largest.max((*n).size);
             n = (*n).next;
         }
     }
     let grow = h.free_tail() + (HEAP_START + HEAP_MAX_SIZE).saturating_sub(h.mapped_end);
-    (count, free, largest.max(grow))
+    (largest.max(grow), count)
 }
 
-/// The worst look so far (`sample_pieces`): the smallest "largest block" (KiB), the most free
-/// blocks, and the name of the self-test suite after which the smallest was seen (16 bytes).
+/// selftest::suite: a suite starts (its name goes with every look until it ends).
 #[cfg(selftest)]
-static PIECES_MIN_KIB: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(u64::MAX);
-#[cfg(selftest)]
-static PIECES_MAX_N: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-#[cfg(selftest)]
-static PIECES_AT: [core::sync::atomic::AtomicU64; 2] = [const { core::sync::atomic::AtomicU64::new(0) }; 2];
+pub fn suite_begin(name: &str) {
+    watch::SUITE_START_MS.store(watch::now_ms(), core::sync::atomic::Ordering::Relaxed);
+    watch::SUITE.set(watch::pack(name));
+}
 
-/// Takes one look (after each self-test suite, and when the run's [RESULT-MEM] is printed).
+/// selftest::suite: a suite ended – one look, then "after:<name>" until the next one.
 #[cfg(selftest)]
-pub fn sample_pieces(at: &str) {
-    use core::sync::atomic::Ordering::Relaxed;
-    let (n, _, largest) = pieces();
-    PIECES_MAX_N.fetch_max(n as u64, Relaxed);
-    let kib = (largest / 1024) as u64;
-    if kib < PIECES_MIN_KIB.fetch_min(kib, Relaxed) {
-        let mut b = [0u8; 16];
-        let k = at.len().min(16);
-        b[..k].copy_from_slice(&at.as_bytes()[..k]);
-        PIECES_AT[0].store(u64::from_le_bytes(b[..8].try_into().unwrap_or([0; 8])), Relaxed);
-        PIECES_AT[1].store(u64::from_le_bytes(b[8..].try_into().unwrap_or([0; 8])), Relaxed);
+pub fn suite_end(name: &str) {
+    sample_now();
+    let mut b = [0u8; 16];
+    let tag = b"after:";
+    b[..tag.len()].copy_from_slice(tag);
+    let k = name.len().min(16 - tag.len());
+    b[tag.len()..tag.len() + k].copy_from_slice(&name.as_bytes()[..k]);
+    watch::SUITE_START_MS.store(watch::now_ms(), core::sync::atomic::Ordering::Relaxed);
+    watch::SUITE.set([u64::from_le_bytes(b[..8].try_into().unwrap_or([0; 8])), u64::from_le_bytes(b[8..].try_into().unwrap_or([0; 8]))]);
+}
+
+/// One look at the free list now (a task, or the PIT tick on CPU 0: HEAP_LOCK is an
+/// interrupt lock, nobody on this CPU holds it while interrupts are on).
+#[cfg(selftest)]
+pub fn sample_now() {
+    let (largest, n) = {
+        let h = HEAP_LOCK.lock();
+        if !h.ready {
+            return;
+        }
+        largest_now(&h)
+    };
+    watch::note(largest, n);
+}
+
+/// time::pit_tick_early: a look every 100 ms (CPU 0's PIT interrupt).
+#[cfg(selftest)]
+pub fn tick_sample(old_ticks: u64, new_ticks: u64) {
+    if old_ticks / 100 != new_ticks / 100 {
+        sample_now();
     }
 }
 
-/// [RESULT-MEM]: (the smallest "largest block" seen in KiB, where, the most free blocks).
+/// Heap::allocate (under the lock): a large block – how big a block the heap had for it.
 #[cfg(selftest)]
-pub fn pieces_worst() -> (u64, alloc::string::String, u64) {
+fn note_large_look(h: &Heap) {
+    let (largest, _) = largest_now(h);
+    let kib = (largest / 1024) as u64;
+    if kib < watch::AT_LARGE_MIN_KIB.fetch_min(kib, core::sync::atomic::Ordering::Relaxed) {
+        watch::AT_LARGE_AT.set(watch::SUITE.get());
+    }
+}
+
+/// GlobalAlloc::alloc: a large block given out – counted by size and by who asked.
+#[cfg(selftest)]
+fn note_large_alloc(layout: Layout) {
     use core::sync::atomic::Ordering::Relaxed;
-    let mut b = [0u8; 16];
-    b[..8].copy_from_slice(&PIECES_AT[0].load(Relaxed).to_le_bytes());
-    b[8..].copy_from_slice(&PIECES_AT[1].load(Relaxed).to_le_bytes());
-    let len = b.iter().position(|&c| c == 0).unwrap_or(16);
-    let at = alloc::string::String::from(core::str::from_utf8(&b[..len]).unwrap_or("?"));
-    let min = PIECES_MIN_KIB.load(Relaxed);
-    (if min == u64::MAX { 0 } else { min }, if at.is_empty() { alloc::string::String::from("none") } else { at }, PIECES_MAX_N.load(Relaxed))
+    use watch::*;
+    let block = block_size(layout) as u64;
+    B_ALLOC[bucket(layout.size())].fetch_add(1, Relaxed);
+    let n = LIVE_N.fetch_add(1, Relaxed) + 1;
+    let b = LIVE_B.fetch_add(block, Relaxed) + block;
+    PEAK_N.fetch_max(n, Relaxed);
+    PEAK_B.fetch_max(b, Relaxed);
+    let who = super::heapacct::who_now() as u64 + 1;
+    let suite = SUITE.get();
+    for i in 0..SITES {
+        let w = SITE_WHO[i].load(Relaxed);
+        let mine = (w == who && SITE_SUITE[i].get() == suite)
+            || (w == 0 && SITE_WHO[i].compare_exchange(0, who, Relaxed, Relaxed).is_ok() && {
+                SITE_SUITE[i].set(suite);
+                true
+            });
+        if mine {
+            SITE_N[i].fetch_add(1, Relaxed);
+            SITE_REQ_MAX[i].fetch_max(layout.size() as u64, Relaxed);
+            SITE_BLOCK_MAX[i].fetch_max(block, Relaxed);
+            SITE_ALIGN_MAX[i].fetch_max(layout.align() as u64, Relaxed);
+            return;
+        }
+    }
+    SITES_FULL.fetch_add(1, Relaxed);
+}
+
+/// GlobalAlloc::dealloc: a large block back.
+#[cfg(selftest)]
+fn note_large_free(layout: Layout) {
+    use core::sync::atomic::Ordering::Relaxed;
+    use watch::*;
+    B_FREE[bucket(layout.size())].fetch_add(1, Relaxed);
+    let _ = LIVE_N.fetch_update(Relaxed, Relaxed, |v| Some(v.saturating_sub(1)));
+    let block = block_size(layout) as u64;
+    let _ = LIVE_B.fetch_update(Relaxed, Relaxed, |v| Some(v.saturating_sub(block)));
+}
+
+/// The watch for [RESULT-MEM] and MEM TEST.
+#[cfg(selftest)]
+pub struct WatchReport {
+    pub samples: u64,
+    pub gap_max_ms: u64,
+    pub sampled_min_kib: u64,
+    pub sampled_min_at: alloc::string::String,
+    pub pieces_max: u64,
+    pub at_large_min_kib: u64,
+    pub at_large_at: alloc::string::String,
+    pub large_allocs: u64,
+    pub large_frees: u64,
+    pub live_max: u64,
+    pub live_max_kib: u64,
+    /// (bucket label, allocations, frees)
+    pub buckets: alloc::vec::Vec<(&'static str, u64, u64)>,
+    /// (who as heapacct's row + 1 – 0 unused, suite, count, request max, block max, align max)
+    pub sites: alloc::vec::Vec<(u64, alloc::string::String, u64, u64, u64, u64)>,
+    pub sites_full: u64,
+}
+
+#[cfg(selftest)]
+pub fn watch_report() -> WatchReport {
+    use core::sync::atomic::Ordering::Relaxed;
+    use watch::*;
+    const LABELS: [&str; BUCKETS] = ["64K", "128K", "256K", "512K", "1M", "2M", "4M", "8M", "16M+"];
+    let min = MIN_KIB.load(Relaxed);
+    let at_large = AT_LARGE_MIN_KIB.load(Relaxed);
+    let mut buckets = alloc::vec::Vec::new();
+    let (mut a, mut f) = (0, 0);
+    for i in 0..BUCKETS {
+        let (x, y) = (B_ALLOC[i].load(Relaxed), B_FREE[i].load(Relaxed));
+        a += x;
+        f += y;
+        buckets.push((LABELS[i], x, y));
+    }
+    let mut sites = alloc::vec::Vec::new();
+    for i in 0..SITES {
+        let w = SITE_WHO[i].load(Relaxed);
+        if w != 0 {
+            sites.push((w, unpack(SITE_SUITE[i].get()), SITE_N[i].load(Relaxed), SITE_REQ_MAX[i].load(Relaxed), SITE_BLOCK_MAX[i].load(Relaxed), SITE_ALIGN_MAX[i].load(Relaxed)));
+        }
+    }
+    WatchReport {
+        samples: SAMPLES.load(Relaxed),
+        gap_max_ms: GAP_MAX_MS.load(Relaxed),
+        sampled_min_kib: if min == u64::MAX { 0 } else { min },
+        sampled_min_at: alloc::format!("{}+{}ms", unpack(MIN_AT.get()), MIN_AT_MS.load(Relaxed)),
+        pieces_max: PIECES_MAX.load(Relaxed),
+        at_large_min_kib: if at_large == u64::MAX { 0 } else { at_large },
+        at_large_at: unpack(AT_LARGE_AT.get()),
+        large_allocs: a,
+        large_frees: f,
+        live_max: PEAK_N.load(Relaxed),
+        live_max_kib: PEAK_B.load(Relaxed) / 1024,
+        buckets,
+        sites,
+        sites_full: SITES_FULL.load(Relaxed),
+    }
 }
 
 #[allow(dead_code)]

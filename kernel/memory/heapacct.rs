@@ -665,6 +665,37 @@ fn table_record(i: usize, s: &Scope, cal: Option<CalSample>, sw: SwSample) -> u6
 
 /// The current task's allocations in its current call so far (bytes; 0 outside a task) –
 /// MEM TEST (W1: nothing allocated after a wait_many woke up).
+/// Who allocates now (heap watch): an interrupt, a syscall's row (its sub-row when it has
+/// one), or a kernel task outside a syscall.  Atomics only – the allocator calls it.
+pub const WHO_IRQ: u32 = u32::MAX;
+pub const WHO_KERNEL: u32 = u32::MAX - 1;
+
+pub fn who_now() -> u32 {
+    if crate::arch::x86_64::cpu::in_interrupt() {
+        return WHO_IRQ;
+    }
+    crate::arch::x86_64::interrupts::without_interrupts(|| match crate::sched::heapacct_current() {
+        Some(t) if t.in_call.load(Relaxed) => {
+            let sub = t.sub.load(Relaxed);
+            if sub != 0 { sub } else { t.nr.load(Relaxed) }
+        }
+        _ => WHO_KERNEL,
+    })
+}
+
+/// The name of `who_now`'s value.
+pub fn who_name(w: u32) -> alloc::borrow::Cow<'static, str> {
+    match w {
+        WHO_IRQ => alloc::borrow::Cow::Borrowed("irq"),
+        WHO_KERNEL => alloc::borrow::Cow::Borrowed("kernel-task"),
+        i if (i as usize) < ALL_ROWS => match name(i as usize) {
+            alloc::borrow::Cow::Borrowed(n) if (i as usize) < SUB_SYSCTL => alloc::borrow::Cow::Owned(alloc::format!("SYS_{}", n)),
+            other => other,
+        },
+        _ => alloc::borrow::Cow::Borrowed("?"),
+    }
+}
+
 pub fn call_alloc_now() -> u64 {
     crate::arch::x86_64::interrupts::without_interrupts(|| crate::sched::heapacct_current().map(|t| t.call.get().alloc).unwrap_or(0))
 }
@@ -1183,12 +1214,36 @@ pub fn report() {
     }
     let reliable = if why.is_empty() { String::from("yes") } else { alloc::format!("no reason={}", why.join(",")) };
     serial_println!("[MEM] overflow task={} irq={} live={} table={}", o_task, o_irq, o_live, o_table);
-    // How broken into pieces the free heap got: the smallest "largest block one allocation
-    // could get" seen (after which suite), the most free blocks.
-    crate::memory::heap::sample_pieces("end");
-    let (piece_kib, piece_at, piece_n) = crate::memory::heap::pieces_worst();
+    // The heap watch: how broken into pieces the free heap got (looks every 100 ms and between
+    // suites – the smallest "largest block one allocation could get" seen, where), what large
+    // allocations found, and who asked for large blocks.
+    crate::memory::heap::sample_now();
+    let w = crate::memory::heap::watch_report();
+    {
+        let mut line = String::from("[MEM] large: sizes");
+        for (label, a, f) in &w.buckets {
+            if *a > 0 || *f > 0 {
+                line.push_str(&alloc::format!(" {}={}/{}", label, a, f));
+            }
+        }
+        serial_println!("{} (allocations/frees); live at most {} blocks, {} KiB", line, w.live_max, w.live_max_kib);
+        for (who, suite, n, req, block, align) in &w.sites {
+            serial_println!(
+                "[MEM] large: {} in {}: {} blocks, request max {} B, block max {} B, align max {}",
+                who_name((who - 1) as u32),
+                suite,
+                n,
+                req,
+                block,
+                align
+            );
+        }
+        if w.sites_full > 0 {
+            serial_println!("[MEM] large: {} more not in the table (16 places)", w.sites_full);
+        }
+    }
     serial_println!(
-        "[RESULT-MEM] ver={} heap_peak_kib={}/{} heap_free_min_kib={} reserve_margin_min_kib={} refused={} call_alloc_max=SYS_{}:{}_kib quota_over={} rise_note={} ungated_alloc={} switch_over={} bounded_sum_kib={} task_over={} irq_over={} reserve_over={} reserved_max_kib={} quota_ok={} irq_rise_kib={} live_drift_b={} overflow={} heap_largest_min_kib={} heap_largest_min_at={} heap_pieces_max={} reliable={}",
+        "[RESULT-MEM] ver={} heap_peak_kib={}/{} heap_free_min_kib={} reserve_margin_min_kib={} refused={} call_alloc_max=SYS_{}:{}_kib quota_over={} rise_note={} ungated_alloc={} switch_over={} bounded_sum_kib={} task_over={} irq_over={} reserve_over={} reserved_max_kib={} quota_ok={} irq_rise_kib={} live_drift_b={} overflow={} heap_largest_sampled_min_kib={} heap_largest_sampled_min_at={} heap_pieces_max={} heap_samples={} heap_sample_gap_max_ms={} heap_largest_at_large_min_kib={} heap_largest_at_large_at={} large_allocs={} large_live_max={} large_live_max_kib={} reliable={}",
         crate::shell::VERSION,
         kib(peak),
         kib(PEAK_USED.load(Relaxed)),
@@ -1210,9 +1265,16 @@ pub fn report() {
         kib(irq_max),
         d,
         overflow,
-        piece_kib,
-        piece_at,
-        piece_n,
+        w.sampled_min_kib,
+        w.sampled_min_at,
+        w.pieces_max,
+        w.samples,
+        w.gap_max_ms,
+        w.at_large_min_kib,
+        w.at_large_at,
+        w.large_allocs,
+        w.live_max,
+        w.live_max_kib,
         reliable
     );
 }

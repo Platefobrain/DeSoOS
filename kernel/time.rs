@@ -63,7 +63,12 @@ pub fn pit_tick_early() {
             }
         }
     }
-    TICKS.fetch_add(n, Ordering::Relaxed);
+    let old = TICKS.fetch_add(n, Ordering::Relaxed);
+    // The heap watch: one look every 100 ms (self-test builds).
+    #[cfg(selftest)]
+    crate::memory::heap::tick_sample(old, old + n);
+    #[cfg(not(selftest))]
+    let _ = old;
 }
 
 /// HPET at the previous PIT interrupt and the microseconds not yet accounted for.
