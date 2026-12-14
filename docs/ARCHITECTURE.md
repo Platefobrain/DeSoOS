@@ -148,11 +148,19 @@ part. Protection: NX, SMEP, SMAP, CR0.WP, W^X for programs.
     cleared, every CPU's TLB invalidated and acknowledged (`paging::unmap_kernel_range`); only then the frames back to
     the frame allocator; last the range back to the bitmap. The shootdown never runs with the area lock held, so a CPU
     answering it never waits for that lock. Nothing is taken while it is held, and a large block may be freed with any
-    other lock held, so its level `LARGE` is 254, just below the console.
-  - **Not from the area:** allocations in an interrupt or with a spinlock held (no page mapping there – the heap as
-    before), alignment above 2 MiB (refused; nobody asks), and anything a device reads or writes (below). If the area
-    cannot give a block (no frames, no room), the heap is asked as before.
-  - LARGE TEST checks it (9 cases), `tests/mem-mutants.sh` 9 mutants of it; `[MEM] large path:` in the measurement.
+    other lock held, so its level `LARGE` is 254, just below the console. Self-test builds check it right before the
+    shootdown: `spin::holds_level(LARGE)` – this CPU must not hold the area lock (other locks are allowed: the heap
+    shrinks under `HEAP_LOCK`, a driver may free under its own); a panic with the block's address otherwise.
+  - **Not from the area:** allocations in an interrupt, with interrupts off or with a spinlock held (no page mapping
+    there – the heap as before; `large::wants` decides from atomics and the CPU's flags, no lock), and anything a
+    device reads or writes (below).
+  - **The heap as a fallback:** if the area cannot give a block (the table full, no range, alignment above 2 MiB, no
+    frames, the budget), everything it took is rolled back first and then the heap is asked, as before the area – never
+    worse than v0.92.9. `large::try_alloc` returns the block or its reason, and heap.rs counts it once – the total and
+    one counter per reason (budget, alignment, frames, table, range; no shared "last reason"): `[MEM] large path: … N
+    fallbacks to the heap (budget …, alignment …, frames …, table …, range …)` and `large_fallbacks=` (the total) in
+    `[RESULT-MEM]`; 0 in the soak, LARGE TEST 6, 8 and 11 cause them on purpose.
+  - LARGE TEST checks it (11 cases), `tests/mem-mutants.sh` 9 mutants of it; `[MEM] large path:` in the measurement.
 - **Memory a device reads or writes never comes from the heap** – only from frames: `dma_alloc` for services, and in
   the kernel's own drivers `alloc_frames` (virtio-blk's 64 KiB data buffer, NVMe's PRP lists). A heap block is
   contiguous only in virtual addresses as far as a device is concerned, and large blocks are pages mapped one by

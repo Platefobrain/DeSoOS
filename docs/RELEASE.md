@@ -327,6 +327,31 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.92.11 — 2026-12-14
+
+**Status: the large-block area closed – the heap fallback counted by reason, the interrupt and full-table cases tested.**
+
+### Tests
+
+- First runs (2026-12-14): LARGE TEST 10/11 failed on TCG and KVM – the test's hook ran in `pit_tick_early`, before
+  the interrupt handler marks the CPU "in an interrupt"; moved to `exceptions.rs` right after that mark. The KVM run
+  also failed LOCK TEST 7/7 ("writer that stopped after working: last verdict ran Some(true)"; the waiter on CPU 1,
+  its longest pause between looks 7 ms; the holder CPU 0, 0 ticks while its interrupts were off) – the rare failure
+  known since v0.91.9, seen on TCG before, the first time on KVM; not touched by v0.92.10–11, not repeated in the next
+  two runs. Its cause is still open.
+- `large_fallbacks=4` in the self-test run where LARGE TEST causes 3 – the counters by reason (added for this) show
+  budget 1, alignment 1, frames 1, table 1: the fourth is a large allocation while a test holds the whole 64 MiB
+  budget (the heap refuses it too). The soak: 0.
+- TCG (2026-12-14): 767 s – **52/52 suites, 436 tests PASS**; short soak PASS (5 kills, recovery 204 / 567 / 957 ms,
+  leaks 0).
+- KVM (2026-12-14): 662 s – **52/52 suites, 436 tests PASS**; short soak PASS (5 kills, recovery 202 / 545 / 876 ms,
+  leaks 0).
+- The large path (KVM): 5326 blocks from the area, at most 8192 KiB at once, 0 frames held at the end, 0 frames handed
+  back before their shootdown, 0 shootdowns with the area lock held.
+- Memory mutants (KVM): **18/18 caught**; control LARGE TEST 11/11 + MEM TEST 5/5.
+
+---
+
 ## v0.92.10 — 2026-12-14
 
 **Status: blocks of 256 KiB or more from their own area, page by page – a heap in pieces no longer matters to them.**

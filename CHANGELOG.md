@@ -2,6 +2,31 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.92.11 — 2026-12-14 (the large-block area closed: fallback counted, interrupt and full-table tests)
+
+After the review of the v0.92.10 commit. Nothing new in the allocator after this.
+
+- `large::wants`: interrupts off is a context that stays on the heap too (the plan said so; v0.92.10 checked only an
+  interrupt and a held spinlock – code in `without_interrupts` without a lock would have mapped pages there). The
+  function is lock-free (atomics, `rdtscp`, `pushfq`) – LARGE TEST calls it from the PIT tick.
+- The heap as a fallback, counted: when the area gives nothing (table, range, alignment, frames, budget) everything is
+  rolled back first and then the heap is asked, as before. `large::try_alloc` returns the block or its own reason
+  (`Why`), and heap.rs counts it once: the total and that reason's counter – no shared "last reason" two CPUs could
+  overwrite. `[MEM] large path: … N fallbacks to the heap (budget, alignment, frames, table, range)`,
+  `large_fallbacks=` (the total) in `[RESULT-MEM]`. The first runs showed 4 in the self-test run where LARGE TEST
+  causes 3; the counters per reason are there to say where the fourth comes from.
+- Before the shootdown at free, self-test builds check `spin::holds_level(LARGE)` – this CPU must not hold the area
+  lock (a named panic). Not `held_count() == 0`: freeing a large block with another lock held is allowed (the heap
+  shrinks under `HEAP_LOCK`). `spin::holds_level` is new – the per-CPU list the lock-order check keeps.
+- LARGE TEST, 11 cases: 6 – the failed mapping only in the test's task (`FAIL_TASK`), then the heap (one fallback),
+  with a task on another CPU working on the area and a block K of the test's task whose frames, bits and table entry
+  must not change; 7 – also with interrupts off without a lock; 8 – alignment 4 MiB via the global allocator: the heap,
+  one fallback; 10 (new) – the PIT tick asks `wants` for 512 KiB once: no in the interrupt, yes in a task (nothing is
+  allocated in the interrupt – its heap rise limit is 64 KiB); 11 (new) – a table limited so that only 4 entries are free (`SLOT_LIMIT`):
+  the fifth block from the heap, everything back, then from the area again.
+- `tests/mem-mutants.sh`: the control needs LARGE TEST 11/11; the mutants' lines say /11.
+- 52 suites, 436 tests.
+
 ## v0.92.10 — 2026-12-13 (large blocks from their own area: a heap in pieces no longer matters to them)
 
 - v0.92.9 tests: TCG 768 s and KVM 661 s – **51/51 suites, 425 tests PASS** both. The heap watch: the largest block

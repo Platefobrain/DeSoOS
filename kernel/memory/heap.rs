@@ -714,7 +714,12 @@ unsafe impl GlobalAlloc for KernelHeap {
         // of the heap needed; if the area cannot give one, the heap is asked as before.
         let mut p = core::ptr::null_mut();
         if super::large::wants(layout) {
-            p = super::large::alloc(layout);
+            match super::large::try_alloc(layout) {
+                Ok(b) => p = b,
+                // The area gave nothing (already rolled back): the heap, as before the area –
+                // counted once, under this allocation's own reason.
+                Err(why) => super::large::note_fallback(why),
+            }
         }
         let large = !p.is_null();
         if !large {

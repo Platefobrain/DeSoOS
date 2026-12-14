@@ -556,6 +556,16 @@ pub fn first_held() -> Option<(&'static str, &'static str, u32)> {
     None
 }
 
+/// Whether this CPU holds a lock of `level` now (the same per-CPU list the lock-order check
+/// uses).  The large-block area: no shootdown with its lock held.
+#[cfg_attr(not(selftest), allow(dead_code))]
+pub fn holds_level(lvl: u8) -> bool {
+    HELD[cpu::id()].iter().any(|slot| {
+        let a = slot.load(Ordering::Relaxed) & !HELD_IN_IRQ;
+        a != 0 && unsafe { &*(a as *const RawSpin) }.level == lvl
+    })
+}
+
 /// (acquisitions, acquisitions with waiting, deadlock reports) – diagnostics.
 pub fn stats() -> (u64, u64, u64) {
     (ACQUIRES.get(), CONTENDED.get(), DEADLOCK_REPORTS.load(Ordering::Relaxed))

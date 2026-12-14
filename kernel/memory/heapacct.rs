@@ -1242,17 +1242,24 @@ pub fn report() {
             serial_println!("[MEM] large: {} more not in the table (64 places)", w.sites_full);
         }
         let (given, peak, frames, early, locked) = crate::memory::large::stats();
+        let (fb, by) = crate::memory::large::fallbacks();
         serial_println!(
-            "[MEM] large path: {} blocks of 256 KiB or more from the large-block area, at most {} KiB at once, {} frames held at the end, {} frames handed back before their shootdown, {} shootdowns with the area lock held",
+            "[MEM] large path: {} blocks of 256 KiB or more from the large-block area, at most {} KiB at once, {} frames held at the end, {} frames handed back before their shootdown, {} shootdowns with the area lock held, {} fallbacks to the heap (budget {}, alignment {}, frames {}, table {}, range {})",
             given,
             peak / 1024,
             frames,
             early,
-            locked
+            locked,
+            fb,
+            by[0],
+            by[1],
+            by[2],
+            by[3],
+            by[4]
         );
     }
     serial_println!(
-        "[RESULT-MEM] ver={} heap_peak_kib={}/{} heap_free_min_kib={} reserve_margin_min_kib={} refused={} call_alloc_max=SYS_{}:{}_kib quota_over={} rise_note={} ungated_alloc={} switch_over={} bounded_sum_kib={} task_over={} irq_over={} reserve_over={} reserved_max_kib={} quota_ok={} irq_rise_kib={} live_drift_b={} overflow={} heap_largest_sampled_min_kib={} heap_largest_sampled_min_at={} heap_pieces_max={} heap_samples={} heap_sample_gap_max_ms={} heap_largest_at_large_min_kib={} heap_largest_at_large_at={} large_allocs={} large_live_max={} large_live_max_kib={} reliable={}",
+        "[RESULT-MEM] ver={} heap_peak_kib={}/{} heap_free_min_kib={} reserve_margin_min_kib={} refused={} call_alloc_max=SYS_{}:{}_kib quota_over={} rise_note={} ungated_alloc={} switch_over={} bounded_sum_kib={} task_over={} irq_over={} reserve_over={} reserved_max_kib={} quota_ok={} irq_rise_kib={} live_drift_b={} overflow={} heap_largest_sampled_min_kib={} heap_largest_sampled_min_at={} heap_pieces_max={} heap_samples={} heap_sample_gap_max_ms={} heap_largest_at_large_min_kib={} heap_largest_at_large_at={} large_allocs={} large_live_max={} large_live_max_kib={} large_fallbacks={} reliable={}",
         crate::shell::VERSION,
         kib(peak),
         kib(PEAK_USED.load(Relaxed)),
@@ -1284,6 +1291,7 @@ pub fn report() {
         w.large_allocs,
         w.live_max,
         w.live_max_kib,
+        crate::memory::large::fallbacks().0,
         reliable
     );
 }

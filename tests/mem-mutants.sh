@@ -18,15 +18,15 @@
 #   bigbounded     the kernel's quota of close is 1 MiB        -> MEM TEST 3/5 (the table's bounded sum)
 #   holdwait       a waiting call keeps its ticket             -> MEM TEST 5/5 (promised while 1000 wait)
 # and the large-block area (memory/large.rs; LARGE TEST runs first in the same start):
-#   nolargepath      large blocks still from the heap            -> LARGE TEST 1/9 (8 MiB not from the area)
-#   leaklarge        frames not handed back                      -> LARGE TEST 2/9 (frames not back)
-#   noflush          no shootdown when a block is freed          -> LARGE TEST 4/9 (no shootdown answered)
-#   freebeforeflush  frames back before the shootdown            -> LARGE TEST 4/9 (frames before the shootdown)
-#   noguard          no guard pages                              -> LARGE TEST 3/9 (guard pages)
-#   doublecount      a free counts the budget off twice          -> LARGE TEST 2/9 (the budget not back)
-#   flushlocked      the shootdown with the area lock held       -> LARGE TEST 4/9 (with the area lock held)
-#   noalign          alignment above 4 KiB ignored               -> LARGE TEST 8/9 (align 2097152)
-#   norollback       a failed mapping not rolled back            -> LARGE TEST 6/9 (not rolled back)
+#   nolargepath      large blocks still from the heap            -> LARGE TEST 1/11 (8 MiB not from the area)
+#   leaklarge        frames not handed back                      -> LARGE TEST 2/11 (frames not back)
+#   noflush          no shootdown when a block is freed          -> LARGE TEST 4/11 (no shootdown answered)
+#   freebeforeflush  frames back before the shootdown            -> LARGE TEST 4/11 (frames before the shootdown)
+#   noguard          no guard pages                              -> LARGE TEST 3/11 (guard pages)
+#   doublecount      a free counts the budget off twice          -> LARGE TEST 2/11 (the budget not back)
+#   flushlocked      the shootdown with the area lock held       -> LARGE TEST 4/11 (with the area lock held)
+#   noalign          alignment above 4 KiB ignored               -> LARGE TEST 8/11 (align 2097152)
+#   norollback       a failed mapping not rolled back            -> LARGE TEST 6/11 (not rolled back)
 # Logs: logs/mem-mutant-NAME.log (QEMU) and logs/mem-mutants.out (the builds).  A mutant not caught
 # (a time-out included), or a failed control start, also keeps logs/mem-mutant-NAME-FAIL-DATE-TIME.log,
 # which the next run does not overwrite.
@@ -95,15 +95,15 @@ declare -A WANT=(
   [sleepheld]="[MEM] bounded held off the CPU: SYS_wait"
   [bigbounded]="[MEM TEST] FAIL: bounded calls at the full heap, the table, control C: the heap table"
   [holdwait]="promised while"
-  [nolargepath]="[LARGE TEST] FAIL: 1/9 8 MiB: at"
-  [leaklarge]="[LARGE TEST] FAIL: 2/9 frames not back"
+  [nolargepath]="[LARGE TEST] FAIL: 1/11 8 MiB: at"
+  [leaklarge]="[LARGE TEST] FAIL: 2/11 frames not back"
   [noflush]="answered no shootdown when it was freed"
-  [freebeforeflush]="[LARGE TEST] FAIL: 4/9 frames handed back before the shootdown: "
-  [noguard]="[LARGE TEST] FAIL: 3/9 guard pages"
-  [doublecount]="[LARGE TEST] FAIL: 2/9 the budget not back"
+  [freebeforeflush]="[LARGE TEST] FAIL: 4/11 frames handed back before the shootdown: "
+  [noguard]="[LARGE TEST] FAIL: 3/11 guard pages"
+  [doublecount]="[LARGE TEST] FAIL: 2/11 the budget not back"
   [flushlocked]="shootdowns with the area lock held: 1"
   [noalign]="align 2097152: at"
-  [norollback]="[LARGE TEST] FAIL: 6/9 not rolled back"
+  [norollback]="[LARGE TEST] FAIL: 6/11 not rolled back"
 )
 ALL="noadmit noreserve leakreserve doublerelease ungated smallquota sleepheld bigbounded holdwait nolargepath leaklarge noflush freebeforeflush noguard doublecount flushlocked noalign norollback"
 MUTANTS="${*:-$ALL}"
@@ -120,14 +120,14 @@ if ! env -u DESO_MEM_MUTANT ./build.sh --selftest >> "$OUT" 2>&1; then
 fi
 run_mem logs/mem-mutant-none.log
 CODE=$?
-if [ "$CODE" != 33 ] || [ "$(grep -ac "^\[MEM TEST\] [0-9]/5 .* PASS" logs/mem-mutant-none.log)" != 5 ] || [ "$(grep -ac "^\[LARGE TEST\] [0-9]/9 .* PASS" logs/mem-mutant-none.log)" != 9 ]; then
+if [ "$CODE" != 33 ] || [ "$(grep -ac "^\[MEM TEST\] [0-9]/5 .* PASS" logs/mem-mutant-none.log)" != 5 ] || [ "$(grep -ac "^\[LARGE TEST\] [0-9]*/11 .* PASS" logs/mem-mutant-none.log)" != 11 ]; then
   grep -a -E "\[(MEM|LARGE) TEST\]|\[MEM\] (over|none|bounded|kernel task|interrupts|a gated)|FAIL|panic|PANIC" logs/mem-mutant-none.log | head -n 20 | cut -c1-300
   echo "FAIL - the control start without a mutant did not pass (QEMU code $CODE, logs/mem-mutant-none.log)"
   keep="logs/mem-mutant-none-FAIL-$(date +%Y%m%d-%H%M%S).log"
   cp logs/mem-mutant-none.log "$keep" && echo "kept: $keep"
   exit 1
 fi
-echo "control: LARGE TEST 9/9 and MEM TEST 5/5 PASS"
+echo "control: LARGE TEST 11/11 and MEM TEST 5/5 PASS"
 
 FAILED=0
 CAUGHT=0

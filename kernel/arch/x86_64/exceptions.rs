@@ -225,6 +225,12 @@ pub extern "sysv64" fn exception_dispatch(frame: &mut ExceptionFrame) {
     if hw {
         super::cpu::set_in_interrupt(true);
         super::cpu::set_irq_had_bkl(had_bkl);
+        // LARGE TEST 10: the area's decision where interrupt handlers run (after the flag
+        // above – `pit_tick_early` runs before it); no allocation here.
+        #[cfg(selftest)]
+        if frame.vector == IRQ_BASE as u64 {
+            crate::memory::large::pit_hook();
+        }
     }
     dispatch_inner(frame);
     if hw {

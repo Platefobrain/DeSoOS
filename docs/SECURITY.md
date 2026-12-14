@@ -63,7 +63,7 @@ quota, waiting with the ticket) – each must make MEM TEST fail.
 - Quotas measured, not proven: a new code path with a bigger need shows up in the next run's quota check as a failure,
   not before – and only if that run's estimates of the call are not both low (above).
 
-### Large kernel blocks – v0.92.10
+### Large kernel blocks – v0.92.10, v0.92.11
 
 - Blocks of 256 KiB or more come from their own area, page by page (ARCHITECTURE, "Large blocks"): a heap broken into
   pieces no longer turns a large kernel allocation into a panic while there is room in the budget – the same 64 MiB
@@ -72,8 +72,10 @@ quota, waiting with the ticket) – each must make MEM TEST fail.
   use after free until the range is given out again) into a page fault instead of a quiet write into other data – a
   diagnostic, not a guarantee.
 - The order at free – entries cleared, every CPU's TLB invalidated and acknowledged, only then the frames back – keeps a
-  CPU from writing through a stale entry into a frame given to someone else; LARGE TEST 4–5/9 and the mutants
+  CPU from writing through a stale entry into a frame given to someone else; LARGE TEST 4–6/11 and the mutants
   `noflush` / `freebeforeflush` check it.
+- When the area cannot give a block the heap is tried after a full rollback – the same behaviour as before the area,
+  counted (`large_fallbacks`), so a filled area shows up in the measurement instead of quietly.
 - Device memory (DMA) never comes from the heap or the large-block area – only from frames.
 
 ## 2. A service that hangs, or a program that pretends to be init – v0.92

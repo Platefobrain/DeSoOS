@@ -22,9 +22,12 @@
 //   (`paging::unmap_kernel_range`, shootdown); only then the frames go back to the frame
 //   allocator; last the range goes back to the bitmap.  The shootdown never runs with the area
 //   lock held, so a CPU answering it never waits for that lock.
-// * Not here: allocations in an interrupt or with a spinlock held (they stay on the heap – no
-//   page mapping there), alignment above 2 MiB, and memory a device reads or writes (DMA comes
-//   only from frames: `dma_alloc`, `alloc_frames`).
+// * Not here: allocations in an interrupt, with interrupts off or with a spinlock held (they stay
+//   on the heap – no page mapping there), and memory a device reads or writes (DMA comes only
+//   from frames: `dma_alloc`, `alloc_frames`).
+// * When the area cannot give a block (the table full, no range, alignment above 2 MiB, no
+//   frames, the budget) – after a full rollback the heap is tried, as before the area existed;
+//   `FALLBACKS` counts those, and one counter per reason (`[MEM] large path`, `large_fallbacks`).
 
 use core::alloc::Layout;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -81,9 +84,30 @@ static EARLY: AtomicU64 = AtomicU64::new(0);
 static LOCKED: AtomicU64 = AtomicU64::new(0);
 /// The CPU holding the area lock + 1 (0 = nobody).
 static LOCK_CPU: AtomicU32 = AtomicU32::new(0);
-/// Tests: mapping fails after this many pages (0 = never) – the rollback.
+/// Large allocations the area did not give, so the heap was tried (heap.rs, once per allocation).
+static FALLBACKS: AtomicU64 = AtomicU64::new(0);
+/// Fallbacks by reason (`Why` as index): each allocation's own reason, returned by `try_alloc`
+/// – no shared "last reason" two CPUs could overwrite.
+static FALLBACKS_BY: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// Why the area gave no block.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Why {
+    Budget = 0,
+    Alignment = 1,
+    Frames = 2,
+    Table = 3,
+    Range = 4,
+}
+/// Tests: mapping fails after this many pages (0 = never) – the rollback; only in the task
+/// `FAIL_TASK` (another task working on the area meanwhile is not touched).
 #[cfg(selftest)]
 static FAIL_AFTER: AtomicU32 = AtomicU32::new(0);
+#[cfg(selftest)]
+static FAIL_TASK: AtomicU64 = AtomicU64::new(0);
+/// Tests: only the first this many table entries are used (0 = all) – a full table.
+#[cfg(selftest)]
+static SLOT_LIMIT: AtomicUsize = AtomicUsize::new(0);
 
 /// Bytes of live large blocks (the heap adds them to its `used` everywhere the budget counts).
 pub fn used() -> usize {
@@ -124,10 +148,26 @@ pub fn wants(layout: Layout) -> bool {
     if cfg!(mem_mutant = "nolargepath") {
         return false;
     }
+    // Lock-free (also called from the PIT in LARGE TEST): atomics and the CPU's flags only.
     layout.size() >= LARGE_MIN
         && READY.load(Relaxed)
         && !crate::arch::x86_64::cpu::in_interrupt()
+        && crate::arch::x86_64::interrupts::are_enabled()
         && crate::arch::x86_64::cpu::preempt_count() == 0
+}
+
+/// The heap was tried because the area gave nothing (heap.rs: `wants` yes, `try_alloc` Err) –
+/// once per allocation: the total and its reason's counter.
+pub fn note_fallback(why: Why) {
+    FALLBACKS.fetch_add(1, Relaxed);
+    FALLBACKS_BY[why as usize].fetch_add(1, Relaxed);
+}
+
+/// (fallbacks to the heap, by reason: budget, alignment, frames, table, range) –
+/// `[MEM] large path`, `[RESULT-MEM]`, LARGE TEST.
+#[cfg_attr(not(selftest), allow(dead_code))]
+pub fn fallbacks() -> (u64, [u64; 5]) {
+    (FALLBACKS.load(Relaxed), core::array::from_fn(|i| FALLBACKS_BY[i].load(Relaxed)))
 }
 
 fn bit(a: &Area, i: usize) -> bool {
@@ -176,11 +216,17 @@ fn find_run(a: &Area, len: usize, guard: usize, align_pages: usize) -> Option<us
 }
 
 /// A large block, or null (no room in the budget or the area, no frames, alignment > 2 MiB).
+#[cfg_attr(not(selftest), allow(dead_code))]
 pub fn alloc(layout: Layout) -> *mut u8 {
+    try_alloc(layout).unwrap_or(core::ptr::null_mut())
+}
+
+/// A large block, or why the area gave none (everything it took already rolled back).
+pub fn try_alloc(layout: Layout) -> Result<*mut u8, Why> {
     let size = layout.size();
     let align = layout.align();
     if size == 0 || align > MAX_ALIGN {
-        return core::ptr::null_mut();
+        return Err(Why::Alignment);
     }
     let pages = pages_of(size);
     let bytes = pages * PAGE as usize;
@@ -188,7 +234,7 @@ pub fn alloc(layout: Layout) -> *mut u8 {
     let before = USED.fetch_add(bytes, Relaxed);
     if super::heap::heap_used().saturating_add(before).saturating_add(bytes) > super::heap::HEAP_MAX_SIZE {
         USED.fetch_sub(bytes, Relaxed);
-        return core::ptr::null_mut();
+        return Err(Why::Budget);
     }
     let guard = if cfg!(mem_mutant = "noguard") { 0 } else { 1 };
     let align_pages = if cfg!(mem_mutant = "noalign") { 1 } else { (align / PAGE as usize).max(1) };
@@ -196,7 +242,17 @@ pub fn alloc(layout: Layout) -> *mut u8 {
     let placed = {
         let mut a = AREA.lock();
         LOCK_CPU.store(crate::arch::x86_64::cpu::id() as u32 + 1, Relaxed);
-        let found = find_run(&a, run_len, guard, align_pages).and_then(|start| a.slots.iter().position(|s| s.addr == 0).map(|i| (start, i)));
+        #[cfg(selftest)]
+        let limit = match SLOT_LIMIT.load(Relaxed) {
+            0 => SLOTS,
+            n => n.min(SLOTS),
+        };
+        #[cfg(not(selftest))]
+        let limit = SLOTS;
+        let run = find_run(&a, run_len, guard, align_pages);
+        let free_slot = a.slots[..limit].iter().position(|s| s.addr == 0);
+        let why = if run.is_none() { Why::Range } else { Why::Table };
+        let found = run.zip(free_slot);
         let r = found.map(|(start, i)| {
             set_run(&mut a, start, run_len, true);
             a.free_pages -= run_len;
@@ -206,18 +262,21 @@ pub fn alloc(layout: Layout) -> *mut u8 {
             (i, addr)
         });
         LOCK_CPU.store(0, Relaxed);
-        r
+        r.ok_or(why)
     };
-    let Some((slot, addr)) = placed else {
-        USED.fetch_sub(bytes, Relaxed);
-        return core::ptr::null_mut();
+    let (slot, addr) = match placed {
+        Ok(x) => x,
+        Err(why) => {
+            USED.fetch_sub(bytes, Relaxed);
+            return Err(why);
+        }
     };
     // Frames and page table entries without the area lock (map_page takes the frame allocator
     // for a new page table, interrupts off for a moment).
     let flags = super::paging::kernel_data_flags();
     for k in 0..pages {
         #[cfg(selftest)]
-        let fail = FAIL_AFTER.load(Relaxed) != 0 && k as u32 >= FAIL_AFTER.load(Relaxed);
+        let fail = FAIL_AFTER.load(Relaxed) != 0 && k as u32 >= FAIL_AFTER.load(Relaxed) && FAIL_TASK.load(Relaxed) == crate::sched::current_id();
         #[cfg(not(selftest))]
         let fail = false;
         let mapped = !fail
@@ -236,12 +295,12 @@ pub fn alloc(layout: Layout) -> *mut u8 {
             if !cfg!(mem_mutant = "norollback") {
                 release(slot, addr, k, bytes);
             }
-            return core::ptr::null_mut();
+            return Err(Why::Frames);
         }
     }
     GIVEN.fetch_add(1, Relaxed);
     PEAK.fetch_max(USED.load(Relaxed), Relaxed);
-    addr as *mut u8
+    Ok(addr as *mut u8)
 }
 
 /// A large block back.  Its size and alignment must be the ones it was given with.
@@ -281,6 +340,12 @@ fn release(slot: usize, addr: u64, mapped: usize, bytes: usize) {
     }
     if LOCK_CPU.load(Relaxed) == me {
         LOCKED.fetch_add(1, Relaxed);
+    }
+    // The real lock, by the lock-order list: never a shootdown with the area lock held (other
+    // locks are allowed – the heap shrinks under HEAP_LOCK, a driver may free under its own).
+    #[cfg(selftest)]
+    if crate::sched::spin::holds_level(level::LARGE) {
+        panic!("large: shootdown with the area lock held (block {:#x})", addr);
     }
     let flush = !cfg!(mem_mutant = "noflush");
     let frames_first = cfg!(mem_mutant = "freebeforeflush");
@@ -322,6 +387,23 @@ pub fn stats() -> (u64, usize, u64, u64, u64) {
 #[cfg(selftest)]
 pub fn free_pages() -> usize {
     AREA.lock().free_pages
+}
+
+/// LARGE TEST 10: armed by the test, run once from the PIT tick – only the decision, no
+/// allocation in an interrupt (the heap allows 64 KiB of rise there, `IRQ_RISE_MAX`).
+#[cfg(selftest)]
+static HOOK_ARMED: AtomicBool = AtomicBool::new(false);
+/// 0 = not run, 1 = no, 2 = yes; bit 4 = the hook saw itself in an interrupt.
+#[cfg(selftest)]
+static HOOK_RESULT: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(selftest)]
+pub fn pit_hook() {
+    if HOOK_ARMED.load(Relaxed) && HOOK_ARMED.swap(false, Relaxed) {
+        let l = Layout::from_size_align(512 * 1024, 16).unwrap_or(Layout::new::<u8>());
+        let r = if wants(l) { 2 } else { 1 } | if crate::arch::x86_64::cpu::in_interrupt() { 16 } else { 0 };
+        HOOK_RESULT.store(r, Relaxed);
+    }
 }
 
 // ------------------------------------------------------------
@@ -448,14 +530,14 @@ mod test {
         {
             let l = layout(8 << 20, 16);
             let p = unsafe { galloc(l) };
-            check!(!p.is_null(), "1/9 8 MiB: refused");
-            check!(contains(p as usize), "1/9 8 MiB: at {:#x}, not in the large-block area (taken from the heap)", p as usize);
+            check!(!p.is_null(), "1/11 8 MiB: refused");
+            check!(contains(p as usize), "1/11 8 MiB: at {:#x}, not in the large-block area (taken from the heap)", p as usize);
             let pages = (8 << 20) / PAGE as usize;
-            check!((0..pages).all(|k| mapped(p as u64 + k as u64 * PAGE)), "1/9 8 MiB: a page not mapped");
+            check!((0..pages).all(|k| mapped(p as u64 + k as u64 * PAGE)), "1/11 8 MiB: a page not mapped");
             fill(p, 8 << 20, 0x41);
-            check!(intact(p, 8 << 20, 0x41), "1/9 8 MiB: the pattern did not come back");
+            check!(intact(p, 8 << 20, 0x41), "1/11 8 MiB: the pattern did not come back");
             unsafe { gdealloc(p, l) };
-            serial_println!("[LARGE TEST] 1/9 8 MiB from the large-block area at {:#x}: {} pages mapped one by one, written and read in full PASS", p as usize, pages);
+            serial_println!("[LARGE TEST] 1/11 8 MiB from the large-block area at {:#x}: {} pages mapped one by one, written and read in full PASS", p as usize, pages);
         }
 
         // 2. Cleanup: frames, range and budget back exactly; the pages unmapped.  A block stays
@@ -463,21 +545,21 @@ mod test {
         {
             let keep_l = layout(LARGE_MIN, 16);
             let keep = unsafe { galloc(keep_l) };
-            check!(!keep.is_null() && contains(keep as usize), "2/9 the block kept alive: not from the area");
+            check!(!keep.is_null() && contains(keep as usize), "2/11 the block kept alive: not from the area");
             let before = state();
             let l = layout(1 << 20, 16);
             let p = unsafe { galloc(l) };
-            check!(!p.is_null() && contains(p as usize), "2/9 1 MiB: not from the area");
+            check!(!p.is_null() && contains(p as usize), "2/11 1 MiB: not from the area");
             let during = state();
-            check!(during.0 == before.0 + 256 && during.2 == before.2 + (1 << 20), "2/9 1 MiB taken: frames {} -> {}, budget {} -> {}", before.0, during.0, before.2, during.2);
+            check!(during.0 == before.0 + 256 && during.2 == before.2 + (1 << 20), "2/11 1 MiB taken: frames {} -> {}, budget {} -> {}", before.0, during.0, before.2, during.2);
             unsafe { gdealloc(p, l) };
             let after = state();
-            check!(after.0 == before.0, "2/9 frames not back: {} before, {} after (a frame kept)", before.0, after.0);
-            check!(after.1 == before.1, "2/9 pages of the area not back: {} before, {} after", before.1, after.1);
-            check!(after.2 == before.2, "2/9 the budget not back: {} B before, {} B after (counted off twice?)", before.2, after.2);
-            check!((0..256).all(|k| !mapped(p as u64 + k * PAGE)), "2/9 a page still mapped after free");
+            check!(after.0 == before.0, "2/11 frames not back: {} before, {} after (a frame kept)", before.0, after.0);
+            check!(after.1 == before.1, "2/11 pages of the area not back: {} before, {} after", before.1, after.1);
+            check!(after.2 == before.2, "2/11 the budget not back: {} B before, {} B after (counted off twice?)", before.2, after.2);
+            check!((0..256).all(|k| !mapped(p as u64 + k * PAGE)), "2/11 a page still mapped after free");
             unsafe { gdealloc(keep, keep_l) };
-            serial_println!("[LARGE TEST] 2/9 1 MiB freed: 256 frames, the range and the budget back exactly, every page unmapped PASS");
+            serial_println!("[LARGE TEST] 2/11 1 MiB freed: 256 frames, the range and the budget back exactly, every page unmapped PASS");
         }
 
         // 3. Guard pages before and after two blocks taken one after the other.
@@ -485,12 +567,12 @@ mod test {
             let l = layout(LARGE_MIN, 16);
             let a = unsafe { galloc(l) };
             let b = unsafe { galloc(l) };
-            check!(!a.is_null() && !b.is_null() && contains(a as usize) && contains(b as usize), "3/9 two blocks: not from the area");
+            check!(!a.is_null() && !b.is_null() && contains(a as usize) && contains(b as usize), "3/11 two blocks: not from the area");
             let (a, b) = (a as u64, b as u64);
             let pages = (LARGE_MIN as u64) / PAGE;
             check!(
                 !mapped(a - PAGE) && !mapped(a + pages * PAGE) && !mapped(b - PAGE) && !mapped(b + pages * PAGE),
-                "3/9 guard pages: before A {}, after A {}, before B {}, after B {} (true = mapped)",
+                "3/11 guard pages: before A {}, after A {}, before B {}, after B {} (true = mapped)",
                 mapped(a - PAGE),
                 mapped(a + pages * PAGE),
                 mapped(b - PAGE),
@@ -500,7 +582,7 @@ mod test {
                 gdealloc(a as *mut u8, l);
                 gdealloc(b as *mut u8, l);
             }
-            serial_println!("[LARGE TEST] 3/9 guard pages: the page before and after each of two neighbouring blocks unmapped PASS");
+            serial_println!("[LARGE TEST] 3/11 guard pages: the page before and after each of two neighbouring blocks unmapped PASS");
         }
 
         // 4. Written on another CPU, freed here: that CPU answers the shootdown, no frame back early.
@@ -511,15 +593,15 @@ mod test {
             while !ok && tries < 5 {
                 tries += 1;
                 let p = unsafe { galloc(l) };
-                check!(!p.is_null() && contains(p as usize), "4/9 block: not from the area");
+                check!(!p.is_null() && contains(p as usize), "4/11 block: not from the area");
                 W_ADDR.store(p as u64, SeqCst);
                 W_DONE.store(false, SeqCst);
                 W_STOP.store(false, SeqCst);
                 W_EXITED.store(false, SeqCst);
-                check!(crate::sched::spawn("t-largew", writer_task, 0).is_ok(), "4/9 spawn");
+                check!(crate::sched::spawn("t-largew", writer_task, 0).is_ok(), "4/11 spawn");
                 if !wait(5_000, || W_DONE.load(SeqCst)) {
                     W_STOP.store(true, SeqCst);
-                    check!(false, "4/9 the writer did not finish");
+                    check!(false, "4/11 the writer did not finish");
                 }
                 let w = W_CPU.load(SeqCst) as usize;
                 let (_, _, _, early0, locked0) = stats();
@@ -536,15 +618,15 @@ mod test {
                     }
                 });
                 W_STOP.store(true, SeqCst);
-                check!(wait(12_000, || W_EXITED.load(SeqCst)), "4/9 the writer did not end");
+                check!(wait(12_000, || W_EXITED.load(SeqCst)), "4/11 the writer did not end");
                 let (_, _, _, early1, locked1) = stats();
-                check!(P_BAD.load(SeqCst) != 9999, "4/9 CPU {} wrote the block, but answered no shootdown when it was freed", w);
-                check!(early1 == early0 && locked1 == locked0, "4/9 frames handed back before the shootdown: {}, shootdowns with the area lock held: {}", early1 - early0, locked1 - locked0);
+                check!(P_BAD.load(SeqCst) != 9999, "4/11 CPU {} wrote the block, but answered no shootdown when it was freed", w);
+                check!(early1 == early0 && locked1 == locked0, "4/11 frames handed back before the shootdown: {}, shootdowns with the area lock held: {}", early1 - early0, locked1 - locked0);
             }
-            check!(ok, "4/9 the writer ran on this CPU in {} tries", tries);
-            serial_println!("[LARGE TEST] 4/9 written on CPU {}, freed on another: that CPU answered the shootdown, every frame back after it PASS", W_CPU.load(SeqCst));
+            check!(ok, "4/11 the writer ran on this CPU in {} tries", tries);
+            serial_println!("[LARGE TEST] 4/11 written on CPU {}, freed on another: that CPU answered the shootdown, every frame back after it PASS", W_CPU.load(SeqCst));
         } else {
-            serial_println!("[LARGE TEST] 4/9 shootdown skipped (1 CPU) PASS");
+            serial_println!("[LARGE TEST] 4/11 shootdown skipped (1 CPU) PASS");
         }
 
         // 5. Four tasks take and give back blocks of 256 KiB – 2 MiB for 2 s, each its own pattern.
@@ -556,32 +638,76 @@ mod test {
             P_OPS.store(0, SeqCst);
             P_CPUS.store(0, SeqCst);
             for k in 0..4 {
-                check!(crate::sched::spawn("t-largep", parallel_task, k).is_ok(), "5/9 spawn");
+                check!(crate::sched::spawn("t-largep", parallel_task, k).is_ok(), "5/11 spawn");
             }
-            check!(wait(30_000, || P_DONE.load(SeqCst) == 4), "5/9 the tasks did not finish");
+            check!(wait(30_000, || P_DONE.load(SeqCst) == 4), "5/11 the tasks did not finish");
             let after = state();
-            check!(P_BAD.load(SeqCst) == 0, "5/9 {} blocks with another's pattern or outside the area", P_BAD.load(SeqCst));
-            check!(P_OPS.load(SeqCst) > 0, "5/9 no block taken");
-            check!(after.0 == before.0 && after.1 == before.1 && after.2 == before.2, "5/9 not back after the tasks: frames {} -> {}, pages {} -> {}, budget {} -> {}", before.0, after.0, before.1, after.1, before.2, after.2);
-            check!(after.3 == before.3, "5/9 {} frames handed back before their shootdown was over", after.3 - before.3);
-            check!(after.4 == before.4, "5/9 {} shootdowns with the area lock held", after.4 - before.4);
+            check!(P_BAD.load(SeqCst) == 0, "5/11 {} blocks with another's pattern or outside the area", P_BAD.load(SeqCst));
+            check!(P_OPS.load(SeqCst) > 0, "5/11 no block taken");
+            check!(after.0 == before.0 && after.1 == before.1 && after.2 == before.2, "5/11 not back after the tasks: frames {} -> {}, pages {} -> {}, budget {} -> {}", before.0, after.0, before.1, after.1, before.2, after.2);
+            check!(after.3 == before.3, "5/11 {} frames handed back before their shootdown was over", after.3 - before.3);
+            check!(after.4 == before.4, "5/11 {} shootdowns with the area lock held", after.4 - before.4);
             serial_println!(
-                "[LARGE TEST] 5/9 4 tasks, 2 s: {} blocks of 256 KiB - 2 MiB taken and given back on CPUs {:#b}, every pattern intact, frames, range and budget back, no frame before its shootdown PASS",
+                "[LARGE TEST] 5/11 4 tasks, 2 s: {} blocks of 256 KiB - 2 MiB taken and given back on CPUs {:#b}, every pattern intact, frames, range and budget back, no frame before its shootdown PASS",
                 P_OPS.load(SeqCst),
                 P_CPUS.load(SeqCst)
             );
         }
 
-        // 6. Mapping fails in the middle: everything taken so far goes back.
+        // 6. Mapping fails in the middle: everything taken so far goes back, and only then the
+        //    heap (`galloc`, one fallback).  Meanwhile a task on another CPU works on the area,
+        //    and a block K of this task stays alive: K's frames, bits and table entry unchanged.
         {
+            let kl = layout(LARGE_MIN, 16);
+            let k = unsafe { galloc(kl) };
+            check!(!k.is_null() && contains(k as usize), "6/11 block K: not from the area");
+            let k_frames: alloc::vec::Vec<Option<u64>> = (0..LARGE_MIN as u64 / PAGE).map(|i| crate::memory::translate(k as u64 + i * PAGE)).collect();
+            let k_entry = |a: &Area| a.slots.iter().find(|s| s.addr == k as u64).map(|s| (s.pages, s.size, s.align, s.run_start, s.run_len, s.freeing));
+            let k_bits = |a: &Area, e: Option<(u32, usize, usize, u32, u32, bool)>| e.is_some_and(|(_, _, _, rs, rl, _)| (rs..rs + rl).all(|i| bit(a, i as usize)));
+            let k_before = k_entry(&*AREA.lock());
             let before = state();
+            let fb0 = fallbacks();
+            P_DONE.store(0, SeqCst);
+            P_BAD.store(0, SeqCst);
+            P_NULL.store(0, SeqCst);
+            P_OPS.store(0, SeqCst);
+            if n > 1 {
+                check!(crate::sched::spawn("t-largep", parallel_task, 7).is_ok(), "6/11 spawn");
+            }
+            FAIL_TASK.store(crate::sched::current_id(), SeqCst);
             FAIL_AFTER.store(5, SeqCst);
-            let p = alloc(layout(1 << 20, 16));
+            let direct = alloc(layout(1 << 20, 16));
+            let l = layout(1 << 20, 16);
+            let via = unsafe { galloc(l) };
             FAIL_AFTER.store(0, SeqCst);
+            FAIL_TASK.store(0, SeqCst);
+            let via_heap = !via.is_null() && !contains(via as usize);
+            if !via.is_null() {
+                unsafe { gdealloc(via, l) };
+            }
+            let fb1 = fallbacks();
+            if n > 1 {
+                check!(wait(30_000, || P_DONE.load(SeqCst) == 1), "6/11 the other task did not finish");
+            }
             let after = state();
-            check!(p.is_null(), "6/9 a block given although its mapping failed");
-            check!(after.0 == before.0 && after.1 == before.1 && after.2 == before.2, "6/9 not rolled back after a failed mapping: frames {} -> {}, pages {} -> {}, budget {} -> {}", before.0, after.0, before.1, after.1, before.2, after.2);
-            serial_println!("[LARGE TEST] 6/9 mapping failed after 5 of 256 pages: refused, the 5 frames, the range and the budget back PASS");
+            let (k_after, k_bits_ok) = {
+                let a = AREA.lock();
+                let e = k_entry(&*a);
+                (e, k_bits(&*a, e))
+            };
+            let k_frames_after: alloc::vec::Vec<Option<u64>> = (0..LARGE_MIN as u64 / PAGE).map(|i| crate::memory::translate(k as u64 + i * PAGE)).collect();
+            unsafe { gdealloc(k, kl) };
+            check!(direct.is_null(), "6/11 a block given although its mapping failed");
+            check!(via_heap, "6/11 after the rollback the block did not come from the heap ({:#x})", via as usize);
+            check!(fb1.0 == fb0.0 + 1 && fb1.1[Why::Frames as usize] == fb0.1[Why::Frames as usize] + 1, "6/11 fallbacks {} -> {}, by reason {:?} -> {:?}: one expected (frames)", fb0.0, fb1.0, fb0.1, fb1.1);
+            check!(after.0 == before.0 && after.1 == before.1 && after.2 == before.2, "6/11 not rolled back after a failed mapping: frames {} -> {}, pages {} -> {}, budget {} -> {}", before.0, after.0, before.1, after.1, before.2, after.2);
+            check!(P_BAD.load(SeqCst) == 0, "6/11 the other task: {} blocks with a broken pattern", P_BAD.load(SeqCst));
+            check!(k_after == k_before && k_bits_ok, "6/11 block K: its table entry or bits changed");
+            check!(k_frames_after == k_frames && k_frames.iter().all(|f| f.is_some()), "6/11 block K: a page's frame changed");
+            serial_println!(
+                "[LARGE TEST] 6/11 mapping failed after 5 of 256 pages: rolled back (frames, range, budget), then the heap (1 fallback); another task meanwhile {} blocks on the area, its patterns intact; block K unchanged PASS",
+                P_OPS.load(SeqCst)
+            );
         }
 
         // 7. With a spinlock held the block comes from the heap (no page mapping there).
@@ -592,11 +718,16 @@ mod test {
                 let _g = HOLD.lock();
                 unsafe { galloc(l) }
             };
-            check!(!p.is_null(), "7/9 512 KiB with a spinlock held: refused");
+            check!(!p.is_null(), "7/11 512 KiB with a spinlock held: refused");
             let from_area = contains(p as usize);
             unsafe { gdealloc(p, l) };
-            check!(!from_area, "7/9 512 KiB with a spinlock held came from the area (pages mapped with a lock held)");
-            serial_println!("[LARGE TEST] 7/9 with a spinlock held a 512 KiB block comes from the heap PASS");
+            check!(!from_area, "7/11 512 KiB with a spinlock held came from the area (pages mapped with a lock held)");
+            let p = crate::arch::x86_64::interrupts::without_interrupts(|| unsafe { galloc(l) });
+            check!(!p.is_null(), "7/11 512 KiB with interrupts off: refused");
+            let from_area = contains(p as usize);
+            unsafe { gdealloc(p, l) };
+            check!(!from_area, "7/11 512 KiB with interrupts off (no lock) came from the area");
+            serial_println!("[LARGE TEST] 7/11 with a spinlock held, and with interrupts off without a lock, a 512 KiB block comes from the heap PASS");
         }
 
         // 8. Sizes off the page and alignments: 16 B, 4 KiB, 2 MiB; above 2 MiB refused.
@@ -604,17 +735,26 @@ mod test {
             for (size, align) in [(300 * 1024 + 1, 16), (1 << 20, 4096), (3 * (1 << 20) + 100, 2 << 20), (LARGE_MIN, 2 << 20)] {
                 let l = layout(size, align);
                 let p = unsafe { galloc(l) };
-                check!(!p.is_null() && contains(p as usize), "8/9 {} B align {}: not from the area", size, align);
+                check!(!p.is_null() && contains(p as usize), "8/11 {} B align {}: not from the area", size, align);
                 let a = p as u64;
                 let end = a + (size as u64).div_ceil(PAGE) * PAGE;
-                check!(a % align as u64 == 0, "8/9 {} B align {}: at {:#x}", size, align, a);
-                check!(!mapped(a - PAGE) && !mapped(end), "8/9 {} B align {}: a guard page mapped", size, align);
+                check!(a % align as u64 == 0, "8/11 {} B align {}: at {:#x}", size, align, a);
+                check!(!mapped(a - PAGE) && !mapped(end), "8/11 {} B align {}: a guard page mapped", size, align);
                 fill(p, size, 0x66);
-                check!(intact(p, size, 0x66), "8/9 {} B align {}: the pattern", size, align);
+                check!(intact(p, size, 0x66), "8/11 {} B align {}: the pattern", size, align);
                 unsafe { gdealloc(p, l) };
             }
-            check!(alloc(layout(LARGE_MIN, 4 << 20)).is_null(), "8/9 align 4 MiB given");
-            serial_println!("[LARGE TEST] 8/9 300 KiB + 1 B, 1 MiB at 4 KiB, 3 MiB + 100 B and 256 KiB at 2 MiB: aligned, guard pages unmapped; align 4 MiB refused PASS");
+            check!(alloc(layout(LARGE_MIN, 4 << 20)).is_null(), "8/11 align 4 MiB given by the area");
+            let fb0 = fallbacks();
+            let l4 = layout(LARGE_MIN, 4 << 20);
+            let p = unsafe { galloc(l4) };
+            let fb1 = fallbacks();
+            if !p.is_null() {
+                check!(!contains(p as usize) && p as usize % (4 << 20) == 0, "8/11 align 4 MiB: at {:#x}", p as usize);
+                unsafe { gdealloc(p, l4) };
+            }
+            check!(fb1.0 == fb0.0 + 1 && fb1.1[Why::Alignment as usize] == fb0.1[Why::Alignment as usize] + 1, "8/11 align 4 MiB: fallbacks {} -> {}, by reason {:?} -> {:?}: one expected (alignment)", fb0.0, fb1.0, fb0.1, fb1.1);
+            serial_println!("[LARGE TEST] 8/11 300 KiB + 1 B, 1 MiB at 4 KiB, 3 MiB + 100 B and 256 KiB at 2 MiB: aligned, guard pages unmapped; align 4 MiB not from the area, the heap tried once PASS");
         }
 
         // 9. The area's page tables: kernel only (no user bit at any level), data not executable,
@@ -622,25 +762,79 @@ mod test {
         {
             let l = layout(LARGE_MIN, 16);
             let p = unsafe { galloc(l) };
-            check!(!p.is_null() && contains(p as usize), "9/9 block: not from the area");
+            check!(!p.is_null() && contains(p as usize), "9/11 block: not from the area");
             let f = crate::memory::paging_entry_flags(p as u64);
             let nx = crate::memory::nx_flag();
             unsafe { gdealloc(p, l) };
             let Some(f) = f else {
-                serial_println!("[LARGE TEST] FAIL: 9/9 a level of the page tables missing");
+                serial_println!("[LARGE TEST] FAIL: 9/11 a level of the page tables missing");
                 return false;
             };
             let user = crate::memory::USER;
             let rw = crate::memory::PRESENT | crate::memory::WRITABLE;
-            check!(f.iter().all(|e| e & user == 0 && e & rw == rw), "9/9 flags PML4 {:#x} PDPT {:#x} PD {:#x} PT {:#x}: user bit or not present / writable", f[0], f[1], f[2], f[3]);
-            check!(f[3] & nx == nx, "9/9 the page is executable (PT {:#x})", f[3]);
+            check!(f.iter().all(|e| e & user == 0 && e & rw == rw), "9/11 flags PML4 {:#x} PDPT {:#x} PD {:#x} PT {:#x}: user bit or not present / writable", f[0], f[1], f[2], f[3]);
+            check!(f[3] & nx == nx, "9/11 the page is executable (PT {:#x})", f[3]);
             let i4 = ((LARGE_START >> 39) & 511) as usize;
             let space = crate::user::AddressSpace::new();
-            check!(space.is_some(), "9/9 a new address space");
+            check!(space.is_some(), "9/11 a new address space");
             let shared = space.as_ref().map(|s| s.pml4_entry(i4)) == Some(crate::memory::paging_pml4_entry(i4));
             drop(space);
-            check!(shared && crate::memory::paging_pml4_entry(i4) != 0, "9/9 PML4[{}] not the same in a new process address space", i4);
-            serial_println!("[LARGE TEST] 9/9 PML4[{}] shared with a new process; every level present, writable, no user bit; the page not executable PASS", i4);
+            check!(shared && crate::memory::paging_pml4_entry(i4) != 0, "9/11 PML4[{}] not the same in a new process address space", i4);
+            serial_println!("[LARGE TEST] 9/11 PML4[{}] shared with a new process; every level present, writable, no user bit; the page not executable PASS", i4);
+        }
+
+        // 10. In an interrupt the area says no: the PIT tick asks `wants` (no allocation there).
+        {
+            let l = layout(512 * 1024, 16);
+            check!(wants(l), "10/11 in a task: 512 KiB would not go to the area");
+            HOOK_RESULT.store(0, SeqCst);
+            HOOK_ARMED.store(true, SeqCst);
+            let ran = wait(1_000, || HOOK_RESULT.load(SeqCst) != 0);
+            HOOK_ARMED.store(false, SeqCst);
+            check!(ran, "10/11 the PIT hook did not run within 1 s");
+            let r = HOOK_RESULT.load(SeqCst);
+            check!(r & 16 != 0, "10/11 the hook did not run in an interrupt");
+            check!(r & 15 == 1, "10/11 in the PIT interrupt 512 KiB would go to the area");
+            serial_println!("[LARGE TEST] 10/11 the same 512 KiB: to the area in a task, not in the PIT interrupt (decision only, nothing allocated there) PASS");
+        }
+
+        // 11. A full table (limited so that 4 entries are free): the fifth block from the heap, one fallback;
+        //     all back after; the limit off, the next block from the area again.
+        {
+            let l = layout(LARGE_MIN, 16);
+            let before = state();
+            let fb0 = fallbacks();
+            // The limit ends at the 4th free entry (blocks someone else holds may sit before it).
+            let limit = {
+                let a = AREA.lock();
+                a.slots.iter().enumerate().filter(|(_, s)| s.addr == 0).nth(3).map(|(i, _)| i + 1)
+            };
+            check!(limit.is_some(), "11/11 not 4 free table entries");
+            SLOT_LIMIT.store(limit.unwrap_or(4), SeqCst);
+            let mut ps = [core::ptr::null_mut::<u8>(); 5];
+            for p in ps.iter_mut() {
+                *p = unsafe { galloc(l) };
+            }
+            let fb1 = fallbacks();
+            SLOT_LIMIT.store(0, SeqCst);
+            let in_area = ps[..4].iter().all(|&p| !p.is_null() && contains(p as usize));
+            let fifth_heap = !ps[4].is_null() && !contains(ps[4] as usize);
+            for p in ps.iter().filter(|p| !p.is_null()) {
+                unsafe { gdealloc(*p, l) };
+            }
+            let after = state();
+            let next = unsafe { galloc(l) };
+            let next_area = !next.is_null() && contains(next as usize);
+            if !next.is_null() {
+                unsafe { gdealloc(next, l) };
+            }
+            check!(in_area, "11/11 4 entries: not all four blocks from the area");
+            check!(fifth_heap, "11/11 the fifth block not from the heap ({:#x})", ps[4] as usize);
+            check!(fb1.0 == fb0.0 + 1 && fb1.1[Why::Table as usize] == fb0.1[Why::Table as usize] + 1, "11/11 fallbacks {} -> {}, by reason {:?} -> {:?}: one expected (table)", fb0.0, fb1.0, fb0.1, fb1.1);
+            check!(after.0 == before.0 && after.1 == before.1 && after.2 == before.2, "11/11 not back: frames {} -> {}, pages {} -> {}, budget {} -> {}", before.0, after.0, before.1, after.1, before.2, after.2);
+            check!(AREA.lock().slots.iter().all(|s| s.addr == 0 || !ps.contains(&(s.addr as *mut u8))), "11/11 a table entry of the four blocks left");
+            check!(next_area, "11/11 the limit off: the next block not from the area ({:#x})", next as usize);
+            serial_println!("[LARGE TEST] 11/11 a table of 4: four blocks from the area, the fifth from the heap (1 fallback, table); all back; the limit off, the next from the area PASS");
         }
         true
     }
