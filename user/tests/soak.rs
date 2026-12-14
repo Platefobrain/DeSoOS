@@ -1951,10 +1951,38 @@ impl Ctl {
                 self.base = Some(p.clone());
             }
             Some(b) => {
+                // Messages in channel queues: init asks every service "ping N" every few seconds,
+                // so an answer can be on its way at the moment of the look (seen: "pong 95" from
+                // echod to init, 32 ms old, gone 3 s later).  Not back -> look again every 100 ms,
+                // at most 3 s; only what is still there then is a leak.
+                let mut ipc = p.c.clone();
+                let mut waited = 0;
+                while counter(&ipc, "ipc_bytes") != counter(&b.c, "ipc_bytes") && waited < 3000 {
+                    sleep_ms(100);
+                    waited += 100;
+                    ipc = counters();
+                }
+                if waited > 0 {
+                    println!(
+                        "[SOAK] checkpoint {}: ipc_bytes {} -> {}, after {} ms {}",
+                        label,
+                        counter(&b.c, "ipc_bytes"),
+                        counter(&p.c, "ipc_bytes"),
+                        waited,
+                        counter(&ipc, "ipc_bytes")
+                    );
+                }
                 for k in ["tasks", "processes", "ipc_bytes", "ramfs_bytes"] {
-                    if counter(&p.c, k) != counter(&b.c, k) {
-                        problems.push(format!("{} {} -> {}", k, counter(&b.c, k), counter(&p.c, k)));
+                    let now = if k == "ipc_bytes" { &ipc } else { &p.c };
+                    if counter(now, k) != counter(&b.c, k) {
+                        problems.push(format!("{} {} -> {}", k, counter(&b.c, k), counter(now, k)));
                         leaks += 1;
+                    }
+                }
+                // Whose messages still wait in channel queues (self-test kernels list them).
+                if counter(&ipc, "ipc_bytes") != counter(&b.c, "ipc_bytes") {
+                    for (k, v) in ipc.iter().filter(|(k, _)| k.starts_with("ipcq_")) {
+                        println!("[SOAK] checkpoint {}: {} {}", label, k, v);
                     }
                 }
                 let (bf, bh) = (frames_of(&b.c), heap_of(&b.c));

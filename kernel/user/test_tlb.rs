@@ -213,11 +213,12 @@ pub fn self_test() {
     let mapped0 = crate::memory::heap_mapped_bytes();
     let (rq0, _, _, _, _) = tlb::stats();
     // The heap may contain free holes left by blocks from per-CPU lists – allocate
-    // 1 MiB blocks until the heap really grows (at most 32).
+    // 128 KiB blocks until the heap really grows (at most 256, 32 MiB).  Blocks of
+    // 256 KiB and more would go to the large-block area, not the heap.
     let mut bigs: Vec<Vec<u8>> = Vec::new();
-    while bigs.len() < 32 && crate::memory::heap_mapped_bytes() < mapped0 + 1024 * 1024 {
+    while bigs.len() < 256 && crate::memory::heap_mapped_bytes() < mapped0 + 1024 * 1024 {
         let mut big: Vec<u8> = Vec::new();
-        big.resize(1024 * 1024, 0x5a);
+        big.resize(128 * 1024, 0x5a);
         bigs.push(big);
     }
     let mapped1 = crate::memory::heap_mapped_bytes();

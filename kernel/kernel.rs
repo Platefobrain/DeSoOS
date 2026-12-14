@@ -120,6 +120,9 @@ pub extern "sysv64" fn kernel_main(
     // Per-CPU block lists – after the self-test (it checks exact counters).
     memory::heap::enable_cpu_caches();
     memory::enable_frame_caches(); // per-CPU frame caches
+    // Large blocks (≥ 256 KiB) from their own area – after MM TEST, which checks the heap
+    // growing with a 4 MiB block.
+    memory::large::enable();
 
     // IST stacks with guard pages (instead of arrays in .bss).
     arch::x86_64::gdt::move_ist_to_guarded_stacks();
@@ -296,6 +299,7 @@ pub extern "sysv64" fn kernel_main(
     // tests/mem-mutants.sh: MEM TEST alone, then the heap report.
     #[cfg(selftest)]
     if selftest::mem() {
+        memory::large::self_test();
         user::mem_self_test();
         memory::heapacct::report();
         let ok = selftest::finish();
@@ -359,6 +363,9 @@ pub extern "sysv64" fn kernel_main(
     // Heap and frame allocator without the BKL.
     #[cfg(selftest)]
     selftest::suite("alloc", user::alloc_self_test);
+    // Large blocks: their own area, guard pages, shootdown before the frames go back.
+    #[cfg(selftest)]
+    selftest::suite("large", memory::large::self_test);
     // Syscalls without the BKL.
     #[cfg(selftest)]
     selftest::suite("nobkl", user::nobkl_self_test);

@@ -3,6 +3,7 @@ mod frame;
 pub mod heap;
 #[cfg(selftest)]
 pub mod heapacct;
+pub mod large;
 pub mod layout;
 mod paging;
 
@@ -84,6 +85,8 @@ pub use demand::{
 
 #[cfg(selftest)]
 pub use paging::retarget_page_local;
+#[cfg(selftest)]
+pub use paging::{entry_flags as paging_entry_flags, pml4_entry as paging_pml4_entry};
 
 // Self-tests – only in the `./build.sh --selftest` build.
 #[cfg(selftest)]

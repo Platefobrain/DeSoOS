@@ -266,6 +266,8 @@ fn fake_test() -> Result<String, String> {
     let out = String::from_utf8_lossy(&captured_output(id).unwrap_or_default()).into_owned();
     let line = out.lines().find(|l| l.starts_with("blkwtest:")).unwrap_or("").trim();
     ck!(exit_info(id).map(|e| e.kind) == Some(ExitKind::Exit(0)) && line.contains("checks OK") && line.ends_with("bad 0"), "blkwtest: {:?}", out.trim());
+    // Our own 1 MiB buffers come from the large-block area: frames, not heap.
+    drop((big, back));
     crate::sched::reap();
     let free1 = crate::selftest::settled_free_frames();
     ck!(free1 >= free0, "frames leaked ({} -> {})", free0, free1);
@@ -507,6 +509,7 @@ fn real_test() -> Result<(String, String), String> {
     let _ = crate::fs::remove("/tmp/usbw-done");
     ck!(wait_for(5_000, || super::ublk::count() == 0), "USB disks left after usb0 stopped");
     ck!(crate::arch::x86_64::msi::free_count() == vectors0, "MSI vectors leaked");
+    drop((big, back, region));
     crate::sched::reap();
     let free1 = crate::selftest::settled_free_frames();
     ck!(free1 >= free0, "frames leaked ({} -> {})", free0, free1);

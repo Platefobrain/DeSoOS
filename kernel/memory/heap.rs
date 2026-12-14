@@ -174,7 +174,7 @@ impl Heap {
                     self.used += size;
                     USED.store(self.used, core::sync::atomic::Ordering::Release);
                     #[cfg(selftest)]
-                    super::heapacct::on_used(self.used);
+                    super::heapacct::on_used(self.used + super::large::used());
                     return alloc_start as *mut u8;
                 }
 
@@ -278,6 +278,11 @@ impl Heap {
         if size >= watch::LARGE {
             note_large_look(self);
         }
+        // One budget with the large blocks (memory/large.rs): the heap's blocks plus theirs.
+        if self.used.saturating_add(size).saturating_add(super::large::used()) > HEAP_MAX_SIZE {
+            self.report_failure(size);
+            return ptr::null_mut();
+        }
 
         unsafe {
             let p = self.alloc_from_list(size, align);
@@ -343,9 +348,10 @@ impl Heap {
             }
         }
         serial_println!(
-            "[HEAP] allocation of {} bytes failed: used {} KiB, mapped {} of {} KiB, {} free blocks ({} KiB, the largest {} KiB, at the end {} KiB)",
+            "[HEAP] allocation of {} bytes failed: used {} KiB (+ {} KiB of large blocks), mapped {} of {} KiB, {} free blocks ({} KiB, the largest {} KiB, at the end {} KiB)",
             size,
             self.used / 1024,
+            super::large::used() / 1024,
             (self.mapped_end - HEAP_START) / 1024,
             HEAP_MAX_SIZE / 1024,
             count,
@@ -366,7 +372,7 @@ impl Heap {
         self.used -= size;
         USED.store(self.used, core::sync::atomic::Ordering::Release);
         #[cfg(selftest)]
-        super::heapacct::on_used(self.used);
+        super::heapacct::on_used(self.used + super::large::used());
         unsafe {
             let node = self.insert_free(addr, size);
             if node as usize + (*node).size == self.mapped_end && (*node).size >= SHRINK_AT {
@@ -459,7 +465,7 @@ pub fn reserve(bytes: usize) -> Option<HeapTicket> {
     // Mutant (MEM TEST 4/5 must catch it): the check forgets what is already promised.
     #[cfg(mem_mutant = "noreserve")]
     let before = 0;
-    let used = USED.load(Ordering::Acquire).saturating_sub(cached_bytes());
+    let used = USED.load(Ordering::Acquire).saturating_sub(cached_bytes()) + super::large::used();
     let fits = used
         .checked_add(before)
         .and_then(|t| t.checked_add(bytes))
@@ -513,7 +519,12 @@ pub fn release_again(bytes: usize) {
 /// Heap blocks in use, the CPU lists counted as free – tests.
 #[cfg_attr(not(selftest), allow(dead_code))]
 pub fn in_use() -> usize {
-    USED.load(core::sync::atomic::Ordering::Acquire).saturating_sub(cached_bytes())
+    USED.load(core::sync::atomic::Ordering::Acquire).saturating_sub(cached_bytes()) + super::large::used()
+}
+
+/// The heap's own blocks only (the large-block area adds its own to the one budget).
+pub fn heap_used() -> usize {
+    USED.load(core::sync::atomic::Ordering::Acquire)
 }
 
 /// Heap blocks in use (the CPU lists counted as free) plus everything promised – tests.
@@ -522,6 +533,7 @@ pub fn committed() -> usize {
     use core::sync::atomic::Ordering;
     USED.load(Ordering::Acquire)
         .saturating_sub(cached_bytes())
+        .saturating_add(super::large::used())
         .saturating_add(RESERVED.load(Ordering::Acquire))
 }
 
@@ -698,26 +710,45 @@ unsafe impl GlobalAlloc for KernelHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         #[cfg(selftest)]
         LARGEST.fetch_max(layout.size(), core::sync::atomic::Ordering::Relaxed);
-        let p = unsafe { self.alloc_inner(layout) };
+        // Large blocks (≥ 256 KiB, a context that may map pages) from their own area – no piece
+        // of the heap needed; if the area cannot give one, the heap is asked as before.
+        let mut p = core::ptr::null_mut();
+        if super::large::wants(layout) {
+            p = super::large::alloc(layout);
+        }
+        let large = !p.is_null();
+        if !large {
+            p = unsafe { self.alloc_inner(layout) };
+        }
         // Counted after the block exists, before anyone else can have it.
         #[cfg(selftest)]
         if !p.is_null() {
-            super::heapacct::on_alloc(block_size(layout));
+            super::heapacct::on_alloc(if large { super::large::counted(layout) } else { block_size(layout) });
+            if large {
+                super::heapacct::on_used(USED.load(core::sync::atomic::Ordering::Relaxed) + super::large::used());
+            }
             if layout.size() >= watch::LARGE {
                 note_large_alloc(layout);
             }
         }
+        #[cfg(not(selftest))]
+        let _ = large;
         p
     }
 
     unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
+        let large = super::large::contains(p as usize);
         // Uncounted before the block goes back – once back, another CPU may take it.
         #[cfg(selftest)]
         {
-            super::heapacct::on_free(block_size(layout));
+            super::heapacct::on_free(if large { super::large::counted(layout) } else { block_size(layout) });
             if layout.size() >= watch::LARGE {
                 note_large_free(layout);
             }
+        }
+        if large {
+            super::large::free(p, layout);
+            return;
         }
         if CACHE_ON.load(core::sync::atomic::Ordering::Relaxed) {
             if let Some((c, size)) = class_of(layout) {
@@ -787,7 +818,7 @@ pub fn largest() -> usize {
 /// Heap measurement: (`used`, bytes in the CPU lists) – `live_drift_b`.
 #[cfg(selftest)]
 pub fn heapacct_used_cached() -> (usize, usize) {
-    let used = HEAP_LOCK.lock().used;
+    let used = HEAP_LOCK.lock().used + super::large::used();
     (used, cached_bytes())
 }
 
@@ -818,7 +849,7 @@ pub fn heapacct_cache_on() -> bool {
 #[allow(dead_code)]
 pub fn used_bytes() -> usize {
     // Excluding blocks waiting on the CPU lists (those are free for the kernel).
-    HEAP_LOCK.lock().used.saturating_sub(cached_bytes())
+    HEAP_LOCK.lock().used.saturating_sub(cached_bytes()) + super::large::used()
 }
 
 /// Heap bytes a block of `size` / `align` really takes (the class rounding) – for
@@ -856,7 +887,7 @@ mod watch {
     pub const LARGE: usize = 64 * 1024;
     /// Size buckets of large blocks: 64 K, 128 K, … 8 M, more.
     pub const BUCKETS: usize = 9;
-    pub const SITES: usize = 16;
+    pub const SITES: usize = 64;
 
     pub fn pack(s: &str) -> [u64; 2] {
         let mut b = [0u8; 16];
@@ -913,9 +944,8 @@ mod watch {
     pub static PEAK_N: AtomicU64 = AtomicU64::new(0);
     pub static PEAK_B: AtomicU64 = AtomicU64::new(0);
 
-    /// Who asked (heapacct's row: a syscall, `irq`, `kernel`) in which suite: the first SITES.
+    /// Who asked (heapacct's row: a syscall, `irq`, `kernel`): the first SITES.
     pub static SITE_WHO: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
-    pub static SITE_SUITE: [Name; SITES] = [const { Name::new() }; SITES];
     pub static SITE_N: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
     pub static SITE_REQ_MAX: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
     pub static SITE_BLOCK_MAX: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
@@ -1034,14 +1064,9 @@ fn note_large_alloc(layout: Layout) {
     PEAK_N.fetch_max(n, Relaxed);
     PEAK_B.fetch_max(b, Relaxed);
     let who = super::heapacct::who_now() as u64 + 1;
-    let suite = SUITE.get();
     for i in 0..SITES {
         let w = SITE_WHO[i].load(Relaxed);
-        let mine = (w == who && SITE_SUITE[i].get() == suite)
-            || (w == 0 && SITE_WHO[i].compare_exchange(0, who, Relaxed, Relaxed).is_ok() && {
-                SITE_SUITE[i].set(suite);
-                true
-            });
+        let mine = w == who || (w == 0 && SITE_WHO[i].compare_exchange(0, who, Relaxed, Relaxed).is_ok());
         if mine {
             SITE_N[i].fetch_add(1, Relaxed);
             SITE_REQ_MAX[i].fetch_max(layout.size() as u64, Relaxed);
@@ -1104,7 +1129,7 @@ pub fn watch_report() -> WatchReport {
     for i in 0..SITES {
         let w = SITE_WHO[i].load(Relaxed);
         if w != 0 {
-            sites.push((w, unpack(SITE_SUITE[i].get()), SITE_N[i].load(Relaxed), SITE_REQ_MAX[i].load(Relaxed), SITE_BLOCK_MAX[i].load(Relaxed), SITE_ALIGN_MAX[i].load(Relaxed)));
+            sites.push((w, alloc::string::String::new(), SITE_N[i].load(Relaxed), SITE_REQ_MAX[i].load(Relaxed), SITE_BLOCK_MAX[i].load(Relaxed), SITE_ALIGN_MAX[i].load(Relaxed)));
         }
     }
     WatchReport {

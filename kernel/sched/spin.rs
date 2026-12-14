@@ -62,6 +62,9 @@ pub mod level {
     /// above the channel / pipe queues (PROCESS), below the scheduler (wakeup after
     /// releasing the list).  IrqSpinLock: an interrupt handler reads it too.
     pub const WAITERS: u8 = 45;
+    /// Self-test builds: the table of messages waiting in channel queues (channel.rs `watch`) –
+    /// taken only inside a queue lock (PROCESS), nothing taken under it.
+    pub const CHAN_WATCH: u8 = 47;
     /// Scheduler (task list, per-CPU queues).
     pub const SCHED: u8 = 50;
     /// Address spaces / page tables.
@@ -108,6 +111,10 @@ pub mod level {
     pub const TLB: u8 = 250;
     /// Console / serial – its own lock (console.rs, outside lockdep):
     /// logging is always allowed.
+    /// The large-block area (memory/large.rs): nothing is taken while it is held (it is let go
+    /// before mapping, unmapping and the shootdown), and a large block may be freed with any
+    /// other lock held – so it sits just below the console.
+    pub const LARGE: u8 = 254;
     pub const CONSOLE: u8 = 255;
 }
 

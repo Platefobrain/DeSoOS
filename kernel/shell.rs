@@ -425,6 +425,11 @@ fn cmd_counters(_: &str, out: &mut dyn Write, _: &mut Context) {
     let _ = writeln!(out, "processes {}", crate::user::process::LIVE_PROCS.load(core::sync::atomic::Ordering::Relaxed));
     let _ = writeln!(out, "zombies {}", crate::user::procs::zombies().len());
     let _ = writeln!(out, "ipc_bytes {}", crate::user::kbuf::stats().0);
+    // Self-test builds: every message waiting in a channel queue (soak: whose bytes these are).
+    #[cfg(selftest)]
+    for l in crate::user::channel::watch::report() {
+        let _ = writeln!(out, "{}", l);
+    }
     let _ = writeln!(out, "ramfs_bytes {}", crate::fs::ramfs::bytes_used());
     // Memory of every process: heap (brk) + other areas, "mem_<pid>_<name> <bytes>".
     let mut procs: Vec<(u64, u64)> = Vec::new();

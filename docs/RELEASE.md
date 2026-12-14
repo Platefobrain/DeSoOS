@@ -327,6 +327,32 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.92.10 — 2026-12-14
+
+**Status: blocks of 256 KiB or more from their own area, page by page – a heap in pieces no longer matters to them.**
+
+### Tests
+
+- First runs (2026-12-13): TCG 49/52 – TLB TEST 5/6 (the heap did not grow with 1 MiB blocks), LARGE TEST 4/9 (the
+  writer ran on the freeing CPU), USB WRITE TEST 1/3 (its own 1 MiB buffers counted as leaked frames); KVM: a page
+  fault in ALLOC TEST's `alloc-big` inside the area – two CPUs made the same page table at once (the area's tables
+  now made once when it opens, as the plan had them). Then 51/52 on both: LARGE TEST 8/9, the test's own pattern
+  check (307201 B).
+- Short soak, TCG (2026-12-14): `ipc_bytes 0 -> 71` – repeated on KVM with SEED=1797265786; v0.92.9 passed the same
+  seed. The `ipcq` diagnosis showed `pong 95` from echod to init, 32 ms old, gone 3 s later: a heartbeat answer on
+  its way, the soak's one-moment look. The soak now looks again for up to 3 s; the same seed PASS.
+- TCG (2026-12-14): 768 s – **52/52 suites, 434 tests PASS**; short soak PASS (5 kills, recovery 113 / 493 / 874 ms).
+- KVM (2026-12-14): 661 s – **52/52 suites, 434 tests PASS**; short soak PASS (5 kills, recovery 202 / 665 / 891 ms).
+- Memory mutants (KVM): **18/18 caught** – the 9 large-block ones: nolargepath, leaklarge, doublecount, noguard,
+  noalign, norollback (LARGE TEST 1, 2, 3, 6, 8), noflush, freebeforeflush, flushlocked (LARGE TEST 4/9); control
+  LARGE TEST 9/9 + MEM TEST 5/5.
+- The large path (self-test runs): 0 frames held at the end, 0 frames handed back before their shootdown,
+  0 shootdowns with the area lock held. Large allocations at most 337 alive at once, 21568 KiB. The heap's largest
+  free block, sampled: at least 6818 / 6849 KiB (TCG / KVM, after GUI TEST) – the heap no longer serves the big
+  blocks, so this is now only the small ones' room.
+
+---
+
 ## v0.92.9 — 2026-12-13
 
 **Status: the heap watch – looks every 100 ms, what large allocations find, who asks for large blocks (measuring only).**

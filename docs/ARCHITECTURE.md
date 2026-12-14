@@ -125,11 +125,38 @@ part. Protection: NX, SMEP, SMAP, CR0.WP, W^X for programs.
   interrupts are on) and at the end of each self-test suite, and a look by every allocation of 64 KiB or more at the
   moment it asks. Large allocations are counted by size and by who asked (heapacct's row of the current syscall,
   `irq`, `kernel-task`) and suite. Atomics only – the allocator calls it. Numbers in `[RESULT-MEM]` and
-  `[MEM] large:` – the base for choosing the size from which large blocks get their own path (planned next).
+  `[MEM] large:` (who asked: 64 places, by heapacct's row only) – the base for the 256 KiB threshold below.
+- **Large blocks (≥ 256 KiB) have their own area** (`kernel/memory/large.rs`, v0.92.10). PML4[400],
+  `0xffff_c800_0000_0000`, 256 MiB of addresses: every large block gets its own range there and one frame per page,
+  mapped side by side – contiguous in addresses only (as Linux's `vmalloc`) – so a heap broken into pieces does not
+  matter to it (v0.92.6: 44 MiB free, the largest piece 3 MiB, a panic on a 4 MiB block). The threshold comes from
+  v0.92.9's measurement: ~440 blocks of 256 KiB or more per self-test run; the frequent 64–128 KiB ones stay on the heap.
+  - **No recursion into the allocator:** a static bitmap of the area's 65536 pages and a static table of 512 live
+    blocks; frames from the frame allocator – no heap anywhere. PML4[400]'s PDPT exists from boot like every
+    upper-half one, so every process shares the area.
+  - **Page tables made once, never freed:** 128 PTs + 1 PD (516 KiB) when the area opens
+    (`paging::prepare_kernel_tables`; `unmap_kernel_range` keeps them). The page tables have no SMP lock – the heap
+    maps only under its own lock, a process's space under its own – and the area maps on several CPUs at once: two
+    CPUs making the same table lost one CPU's pages (found on KVM). Now each CPU writes only its block's entries.
+  - **One budget:** a large block counts its whole pages with the heap's `used` – the gate, the 8 MiB reserve,
+    `LIVE` / `PEAK` and the heap's own refusal all see the sum against 64 MiB (the heap's addresses may still be mapped
+    beyond its blocks, so the frames in use can exceed 64 MiB by the heap's free mapped pieces).
+  - **Guard pages** before and after every block (unmapped): running past either end is a page fault. Not caught: bytes
+    past the end inside the block's last page, and use after free once the range was given out again (the cursor goes
+    round the area first). Freeing at the right time stays the owner's job (`Box` / `Vec` / `Arc`).
+  - **Freeing, in this order:** the block marked "freeing" under the area lock, the lock let go; its page table entries
+    cleared, every CPU's TLB invalidated and acknowledged (`paging::unmap_kernel_range`); only then the frames back to
+    the frame allocator; last the range back to the bitmap. The shootdown never runs with the area lock held, so a CPU
+    answering it never waits for that lock. Nothing is taken while it is held, and a large block may be freed with any
+    other lock held, so its level `LARGE` is 254, just below the console.
+  - **Not from the area:** allocations in an interrupt or with a spinlock held (no page mapping there – the heap as
+    before), alignment above 2 MiB (refused; nobody asks), and anything a device reads or writes (below). If the area
+    cannot give a block (no frames, no room), the heap is asked as before.
+  - LARGE TEST checks it (9 cases), `tests/mem-mutants.sh` 9 mutants of it; `[MEM] large path:` in the measurement.
 - **Memory a device reads or writes never comes from the heap** – only from frames: `dma_alloc` for services, and in
   the kernel's own drivers `alloc_frames` (virtio-blk's 64 KiB data buffer, NVMe's PRP lists). A heap block is
-  contiguous only in virtual addresses as far as a device is concerned, and the heap may later move to pages mapped
-  one by one.
+  contiguous only in virtual addresses as far as a device is concerned, and large blocks are pages mapped one by
+  one (below).
 - **Rule: a hot allocator has no global lock per operation.** Why: a single heap lock once consumed 83% of
   CPU time on 16 cores.
 - **Kernel heap reserve (8 MiB).** An empty heap is a kernel panic (a stable Rust toolchain has no fallible `Box`
@@ -546,6 +573,12 @@ A pair of ends, bidirectional; each end has its own queue.
 - Closing the last handle to an end frees the messages in its queue (including handles inside) and wakes the
   other side.
 - The kernel can also wait on a channel with a deadline (`ChanEnd::recv` with timeout; used by `ublk`).
+- **Self-test builds only: which messages wait (`channel::watch`).** Every message put in a queue is noted in a
+  fixed table (256 places, lock `channel watch`, level 47, taken only inside a queue lock): sender, the receiving
+  end, when, the first 16 bytes; taken off when the message leaves the queue. `counters` lists what is waiting as
+  `ipcq_<n>_from_<name>_<pid>_to_<name>_<pid>_age_<ms>ms_head_<text> <bytes>` – the receiver found by the handle
+  summaries every process publishes (`dcp`), `nobody` for an end no process holds. The soak prints them when
+  `ipc_bytes` is not back. Not in a normal kernel.
 
 ### Shared memory (`kernel/user/shm.rs`)
 

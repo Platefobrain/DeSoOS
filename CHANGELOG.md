@@ -2,6 +2,52 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.92.10 — 2026-12-13 (large blocks from their own area: a heap in pieces no longer matters to them)
+
+- v0.92.9 tests: TCG 768 s and KVM 661 s – **51/51 suites, 425 tests PASS** both. The heap watch: the largest block
+  at least 6896 / 7023 KiB (looks), 7685 / 7389 KiB (what large allocations found); large allocations by size 64K
+  5547, 128K 147, 256K 210, 512K 196, 1M 33, 2M 3, 4M 2. GitHub: v0.92.9.
+- `kernel/memory/large.rs`: blocks of **256 KiB or more** (the threshold from those numbers) come from their own area –
+  PML4[400], `0xffff_c800_0000_0000`, 256 MiB of addresses – one frame per page, mapped side by side (contiguous in
+  addresses only, as Linux's `vmalloc`). A heap broken into pieces no longer matters to them; the frequent 64–128 KiB
+  blocks stay on the heap.
+  - No recursion into the allocator: a static bitmap of the area's pages and a static table of 512 live blocks; frames
+    from the frame allocator. The area's page tables (128 PTs + 1 PD, 516 KiB) are made once when it opens and never
+    freed (`paging::prepare_kernel_tables`, `unmap_kernel_range` keeps them): the page tables have no lock of their
+    own – the heap maps only under its lock – and two CPUs making the same table at once lost pages (the first KVM
+    run: a page fault in ALLOC TEST's `alloc-big`, inside a 640 KiB block). With the tables made, each CPU writes
+    only its own block's entries.
+  - One budget: whole pages counted with the heap's `used` – gate, reserve, `LIVE` / `PEAK`, the heap's own refusal.
+  - Guard pages before and after every block; alignment up to 2 MiB, above refused.
+  - Free: marked under the area lock, the lock let go, entries cleared, shootdown on every CPU, only then the frames
+    back, last the range (`paging::unmap_kernel_range`, which says per frame whether its shootdown was over).
+  - Not from the area: an interrupt or a spinlock held (the heap as before); if the area cannot give a block, the heap
+    is asked as before.
+  - Enabled after MM TEST (it checks the heap growing with a 4 MiB block).
+- LARGE TEST (new suite, after ALLOC TEST; 9 cases) and 9 mutants in `tests/mem-mutants.sh` (`nolargepath`,
+  `leaklarge`, `noflush`, `freebeforeflush`, `noguard`, `doublecount`, `flushlocked`, `noalign`, `norollback`); the
+  MEM phase runs LARGE TEST before MEM TEST. Two cases of the plan left out: a full table (512 × 256 KiB is twice the
+  64 MiB budget – it cannot fill) and an allocation inside an interrupt (only the spinlock case is tested).
+- The heap watch: who asked – 64 places, by heapacct's row only (16 places by row and suite filled up in v0.92.9);
+  `[MEM] large path:` – blocks from the area, the most at once, frames held at the end, frames handed back before
+  their shootdown, shootdowns with the area lock held. The `[HEAP] … failed` line also gives the large blocks' KiB.
+- Tests that assumed big blocks on the heap: TLB TEST 5/6 grows the heap with 128 KiB blocks (was 1 MiB – now from the
+  area, the heap did not grow); USB WRITE TEST frees its own 1 MiB / 256 KiB buffers before counting frames (frames
+  now, not heap pages already mapped); LARGE TEST 4/9's writer keeps its CPU busy until the block is freed (it ended
+  first and the freeing task ran on its CPU five times on TCG).
+- LARGE TEST's pattern check: a block of 307201 B has its last byte at a multiple of 512 – the check took the last
+  byte's own value for a wrong step value (8/9 failed on TCG and KVM; the test's mistake, not the area's).
+- The short soak failed with SEED=1797265786 on TCG and KVM (`ipc_bytes 0 -> 71` at checkpoint 1, after `net0` was
+  killed; v0.92.9 passes the same seed): one 7-byte message (+ 64 B of overhead) left in a channel queue. To see whose,
+  self-test kernels keep a table of the messages waiting in channel queues (`channel::watch`: sender, receiving process
+  by the published handle summaries, age, the first 16 bytes) and `counters` lists them as `ipcq_…`; the soak prints
+  them when `ipc_bytes` is not back. It showed `pong 95` from echod to init, 32 ms old, gone 3 s later – an answer to
+  init's heartbeat on its way at the moment of the look, not a leak (v0.92.10 only moved the timing). The soak's fault:
+  it compared `ipc_bytes` at one moment while init talks to the services all the time. Now a checkpoint whose
+  `ipc_bytes` is not back looks again every 100 ms, at most 3 s (a line says how long it waited); only what is still
+  there then is a leak, listed by `ipcq_…`.
+- 52 suites, 434 tests.
+
 ## v0.92.9 — 2026-12-13 (the heap watch: looks every 100 ms, what large allocations find, who asks)
 
 - v0.92.8 tests: TCG 766 s and KVM 653 s – **51/51 suites, 425 tests PASS** both; the heap's largest block fell to

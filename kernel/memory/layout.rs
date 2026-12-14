@@ -5,6 +5,8 @@
 //   0xffff_8000_0000_0000  PML4[256..384)  direct map: physical address X
 //                                          visible at DIRECT_MAP_BASE + X
 //   0xffff_c000_0000_0000  PML4[384]       kernel heap
+//   0xffff_c800_0000_0000  PML4[400]       large blocks (≥ 256 KiB, memory/large.rs): 256 MiB of
+//                                          addresses, pages mapped one by one
 //   0xffff_d000_0000_0000  PML4[416]       on-demand area
 //   0xffff_e000_0000_0000  PML4[448]       task stacks: 1 MiB slots,
 //                                          only the top 64 KiB mapped
@@ -21,6 +23,11 @@ pub const DIRECT_MAP_BASE: u64 = 0xffff_8000_0000_0000;
 /// The direct map covers PML4[256..384) = 64 TiB of physical memory.
 pub const DIRECT_MAP_MAX: u64 = 128 * 512 * 1024 * 1024 * 1024;
 pub const KERNEL_BASE: u64 = 0xffff_ffff_8000_0000;
+/// The large-block area (memory/large.rs): PML4[400], between the heap (PML4[384]) and the
+/// on-demand area (PML4[416]).  Its PDPT exists from boot like every upper-half one (`paging::init`),
+/// so every process address space shares it.
+pub const LARGE_START: u64 = 0xffff_c800_0000_0000;
+pub const LARGE_SIZE: u64 = 256 * 1024 * 1024;
 /// First PML4 index of the upper half (kernel).
 pub const KERNEL_PML4_FIRST: usize = 256;
 pub const KERNEL_PML4_INDEX: usize = 511;

@@ -1228,10 +1228,10 @@ pub fn report() {
         }
         serial_println!("{} (allocations/frees); live at most {} blocks, {} KiB", line, w.live_max, w.live_max_kib);
         for (who, suite, n, req, block, align) in &w.sites {
+            let _ = suite;
             serial_println!(
-                "[MEM] large: {} in {}: {} blocks, request max {} B, block max {} B, align max {}",
+                "[MEM] large: {}: {} blocks, request max {} B, block max {} B, align max {}",
                 who_name((who - 1) as u32),
-                suite,
                 n,
                 req,
                 block,
@@ -1239,8 +1239,17 @@ pub fn report() {
             );
         }
         if w.sites_full > 0 {
-            serial_println!("[MEM] large: {} more not in the table (16 places)", w.sites_full);
+            serial_println!("[MEM] large: {} more not in the table (64 places)", w.sites_full);
         }
+        let (given, peak, frames, early, locked) = crate::memory::large::stats();
+        serial_println!(
+            "[MEM] large path: {} blocks of 256 KiB or more from the large-block area, at most {} KiB at once, {} frames held at the end, {} frames handed back before their shootdown, {} shootdowns with the area lock held",
+            given,
+            peak / 1024,
+            frames,
+            early,
+            locked
+        );
     }
     serial_println!(
         "[RESULT-MEM] ver={} heap_peak_kib={}/{} heap_free_min_kib={} reserve_margin_min_kib={} refused={} call_alloc_max=SYS_{}:{}_kib quota_over={} rise_note={} ungated_alloc={} switch_over={} bounded_sum_kib={} task_over={} irq_over={} reserve_over={} reserved_max_kib={} quota_ok={} irq_rise_kib={} live_drift_b={} overflow={} heap_largest_sampled_min_kib={} heap_largest_sampled_min_at={} heap_pieces_max={} heap_samples={} heap_sample_gap_max_ms={} heap_largest_at_large_min_kib={} heap_largest_at_large_at={} large_allocs={} large_live_max={} large_live_max_kib={} reliable={}",

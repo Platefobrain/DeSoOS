@@ -306,6 +306,63 @@ const UNMAP_CHUNK: usize = 32;
 /// all CPUs), only then releases the tables and calls `done` with the frames.
 /// Allocation-free (the heap also calls it while shrinking).
 fn unmap_range_with(start: u64, end: u64, mut done: impl FnMut(u64)) {
+    unmap_range_ordered(start, end, true, false, false, |f, _| done(f));
+}
+
+/// The large-block area (memory/large.rs): like `unmap_range_free`'s loop, but the frames go
+/// to `done(frame, flushed)` – `flushed` says whether this batch's shootdown was over when
+/// the frame was handed back (it must be: the large-block tests count the frames handed back
+/// early).  `flush` / `frames_first` are only for the mutants `noflush` / `freebeforeflush`.
+/// Its page tables stay (made once by `prepare_kernel_tables`): the area maps and unmaps on
+/// several CPUs at once, and the page tables have no lock of their own – a table made or freed
+/// by two CPUs at the same moment would lose pages.
+pub fn unmap_kernel_range(start: u64, end: u64, flush: bool, frames_first: bool, done: impl FnMut(u64, bool)) {
+    unmap_range_ordered(start, end, flush, frames_first, true, done);
+}
+
+/// Makes the page tables (PD, PT) for every page of [start, end) in the higher half, so that
+/// mapping and unmapping there only ever writes a page's own entry (several CPUs at once, each
+/// in its own range).  Returns the number of table frames made, or `None` if a frame was
+/// missing (the tables made so far stay – they are empty and harmless).
+pub fn prepare_kernel_tables(start: u64, end: u64) -> Option<usize> {
+    if index(start, 4) < KERNEL_PML4_FIRST || start % PAGE_SIZE != 0 || end <= start {
+        return None;
+    }
+    crate::arch::x86_64::interrupts::without_interrupts(|| {
+        let mut made = 0;
+        let mut va = start;
+        while va < end {
+            let (i4, i3, i2) = (index(va, 4), index(va, 3), index(va, 2));
+            if i4 == RECURSIVE_INDEX || recursive_pml4().entries[i4] & PRESENT == 0 {
+                return None;
+            }
+            let pdpt = recursive_pdpt(i4);
+            if pdpt.entries[i3] & PRESENT == 0 {
+                if !link_new_table(&mut pdpt.entries[i3], recursive_address(R, R, i4 as u64, i3 as u64), 0) {
+                    return None;
+                }
+                made += 1;
+            }
+            if pdpt.entries[i3] & HUGE != 0 {
+                return None;
+            }
+            let pd = recursive_pd(i4, i3);
+            if pd.entries[i2] & PRESENT == 0 {
+                if !link_new_table(&mut pd.entries[i2], recursive_address(R, i4 as u64, i3 as u64, i2 as u64), 0) {
+                    return None;
+                }
+                made += 1;
+            }
+            if pd.entries[i2] & HUGE != 0 {
+                return None;
+            }
+            va = (va | (2 * 1024 * 1024 - 1)) + 1;
+        }
+        Some(made)
+    })
+}
+
+fn unmap_range_ordered(start: u64, end: u64, flush: bool, frames_first: bool, keep_tables: bool, mut done: impl FnMut(u64, bool)) {
     if start % PAGE_SIZE != 0 || end <= start {
         return;
     }
@@ -318,7 +375,7 @@ fn unmap_range_with(start: u64, end: u64, mut done: impl FnMut(u64)) {
             let mut tables = [0u64; 3 * UNMAP_CHUNK];
             let mut nt = 0;
             while va < end && nf < UNMAP_CHUNK {
-                if let Some(f) = unmap_page_locked(va, &mut tables, &mut nt) {
+                if let Some(f) = unmap_page_locked(va, keep_tables, &mut tables, &mut nt) {
                     frames[nf] = f;
                     nf += 1;
                 }
@@ -327,11 +384,17 @@ fn unmap_range_with(start: u64, end: u64, mut done: impl FnMut(u64)) {
             if nf == 0 && nt == 0 {
                 continue;
             }
+            if frames_first {
+                for &f in &frames[..nf] {
+                    done(f, false);
+                }
+            }
             // Lower half = process address space loaded ONLY on this CPU
             // (single-threaded processes) – the local invlpg already happened.  The higher half
             // is shared: shootdown, and a full one when tables were freed
             // (recursive entries and the paging-structure caches).
-            if index(chunk_start, 4) >= KERNEL_PML4_FIRST {
+            let shot = flush && index(chunk_start, 4) >= KERNEL_PML4_FIRST;
+            if shot {
                 if nt > 0 {
                     crate::arch::x86_64::tlb::flush_kernel_all();
                 } else {
@@ -343,8 +406,10 @@ fn unmap_range_with(start: u64, end: u64, mut done: impl FnMut(u64)) {
                     serial_println!("[MM] WARNING: could not free page table frame {:#x}", t);
                 }
             }
-            for &f in &frames[..nf] {
-                done(f);
+            if !frames_first {
+                for &f in &frames[..nf] {
+                    done(f, shot);
+                }
             }
         }
     })
@@ -360,7 +425,7 @@ fn release_table_deferred(entry: &mut u64, table_va: u64, tables: &mut [u64], nt
     *nt += 1;
 }
 
-fn unmap_page_locked(virtual_address: u64, tables: &mut [u64], nt: &mut usize) -> Option<u64> {
+fn unmap_page_locked(virtual_address: u64, keep_tables: bool, tables: &mut [u64], nt: &mut usize) -> Option<u64> {
     if virtual_address % PAGE_SIZE != 0 || !is_canonical(virtual_address) {
         return None;
     }
@@ -398,7 +463,7 @@ fn unmap_page_locked(virtual_address: u64, tables: &mut [u64], nt: &mut usize) -
     // after the corresponding release_table_deferred().  This also applies to the higher
     // half with multiple CPUs (kernel tables used to be kept forever, because
     // without a shootdown another CPU could hold a recursive entry of the old table).
-    if table_is_empty(pt) {
+    if !keep_tables && table_is_empty(pt) {
         let pd = recursive_pd(i4, i3);
         release_table_deferred(
             &mut pd.entries[i2],
@@ -763,6 +828,44 @@ pub fn page_flags(virtual_address: u64) -> Option<u64> {
         return None;
     }
     Some(pte & !ADDRESS_MASK)
+}
+
+/// The flags of the four entries on the way to a 4 KiB page: PML4, PDPT, PD, PT (addresses
+/// masked off); None if any is not present or a level is a large page (tests).
+#[cfg(selftest)]
+pub fn entry_flags(virtual_address: u64) -> Option<[u64; 4]> {
+    if !is_canonical(virtual_address) {
+        return None;
+    }
+    let (i4, i3, i2, i1) = (
+        index(virtual_address, 4),
+        index(virtual_address, 3),
+        index(virtual_address, 2),
+        index(virtual_address, 1),
+    );
+    let e4 = recursive_pml4().entries[i4];
+    if e4 & PRESENT == 0 {
+        return None;
+    }
+    let e3 = recursive_pdpt(i4).entries[i3];
+    if e3 & PRESENT == 0 || e3 & HUGE != 0 {
+        return None;
+    }
+    let e2 = recursive_pd(i4, i3).entries[i2];
+    if e2 & PRESENT == 0 || e2 & HUGE != 0 {
+        return None;
+    }
+    let e1 = recursive_pt(i4, i3, i2).entries[i1];
+    if e1 & PRESENT == 0 {
+        return None;
+    }
+    Some([e4 & !ADDRESS_MASK, e3 & !ADDRESS_MASK, e2 & !ADDRESS_MASK, e1 & !ADDRESS_MASK])
+}
+
+/// The current PML4's entry `i` (tests: the kernel half is the same in every address space).
+#[cfg(selftest)]
+pub fn pml4_entry(i: usize) -> u64 {
+    recursive_pml4().entries[i % 512]
 }
 
 /// Sets write-combining for a physical range in the direct map

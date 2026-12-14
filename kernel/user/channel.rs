@@ -197,6 +197,10 @@ impl ChanEnd {
                         peer.chans.fetch_add(1, Ordering::SeqCst);
                     }
                     q.push_back(msg.take().unwrap());
+                    #[cfg(selftest)]
+                    if let Some(m) = q.back() {
+                        watch::put(m, (Arc::as_ptr(&self.ch) as u64, 1 - self.side as u64));
+                    }
                     peer.len.store(q.len(), Ordering::SeqCst);
                     drop(q);
                     peer.wake_readers();
@@ -240,6 +244,8 @@ impl ChanEnd {
                 if let Some(front) = q.front() {
                     if no_files && front.handles.iter().any(|h| matches!(h.obj, super::process::Fd::File(_) | super::process::Fd::Dir(_))) {
                         let m = q.pop_front().unwrap();
+                        #[cfg(selftest)]
+                        watch::take(&m);
                         super::kbuf::give(m.cost());
                         if m.carries_channel() {
                             mine.chans.fetch_sub(1, Ordering::SeqCst);
@@ -257,6 +263,8 @@ impl ChanEnd {
                         return Err(RecvError::Code(super::syscalls::ERROR_TOO_MANY_HANDLES));
                     }
                     let m = q.pop_front().unwrap();
+                    #[cfg(selftest)]
+                    watch::take(&m);
                     super::kbuf::give(m.cost());
                     if m.carries_channel() {
                         mine.chans.fetch_sub(1, Ordering::SeqCst);
@@ -306,6 +314,8 @@ impl ChanEnd {
             {
                 let mut q = mine.q.lock();
                 if let Some(m) = q.pop_front() {
+                    #[cfg(selftest)]
+                    watch::take(&m);
                     super::kbuf::give(m.cost());
                     if m.carries_channel() {
                         mine.chans.fetch_sub(1, Ordering::SeqCst);
@@ -372,6 +382,10 @@ impl Drop for ChanEnd {
         let left: Vec<Message> = {
             let mut q = mine.q.lock();
             let v: Vec<Message> = q.drain(..).collect();
+            #[cfg(selftest)]
+            for m in &v {
+                watch::take(m);
+            }
             super::kbuf::give(v.iter().map(|m| m.cost()).sum());
             mine.len.store(0, Ordering::SeqCst);
             mine.chans.store(0, Ordering::SeqCst);
@@ -382,5 +396,104 @@ impl Drop for ChanEnd {
         // when its queue is empty.
         mine.wake_writers();
         self.peer().wake_readers();
+    }
+}
+
+/// Self-test builds: every message waiting in a channel queue – who sent it, when, to which
+/// end, how it begins – so a soak checkpoint that finds `ipc_bytes` not back can say whose
+/// message it is (`counters`, lines `ipcq_…`).  A fixed table, no allocation under its lock;
+/// a message with no data has no key (its data address is not unique) and is only counted.
+#[cfg(selftest)]
+pub mod watch {
+    use crate::sched::spin::{level, SpinLock};
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    #[derive(Clone, Copy)]
+    struct Entry {
+        key: u64,
+        sender: u64,
+        at_ms: u64,
+        cost: u64,
+        to: (u64, u64),
+        head: [u8; 16],
+        hlen: u8,
+    }
+
+    const N: usize = 256;
+    static T: SpinLock<[Option<Entry>; N]> = SpinLock::new("channel watch", level::CHAN_WATCH, [None; N]);
+    /// Messages not in the table: no data, or the table full.
+    static UNTRACKED: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(0);
+
+    fn key(m: &super::Message) -> u64 {
+        if m.data.is_empty() { 0 } else { m.data.as_ptr() as u64 }
+    }
+
+    pub(super) fn put(m: &super::Message, to: (u64, u64)) {
+        let k = key(m);
+        let mut head = [0u8; 16];
+        let hlen = m.data.len().min(16);
+        head[..hlen].copy_from_slice(&m.data[..hlen]);
+        let e = Entry { key: k, sender: m.sender, at_ms: crate::time::ticks(), cost: m.cost(), to, head, hlen: hlen as u8 };
+        let mut t = T.lock();
+        if k != 0 {
+            if let Some(slot) = t.iter_mut().find(|x| x.is_none()) {
+                *slot = Some(e);
+                return;
+            }
+        }
+        drop(t);
+        UNTRACKED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(super) fn take(m: &super::Message) {
+        let k = key(m);
+        if k != 0 {
+            let mut t = T.lock();
+            if let Some(slot) = t.iter_mut().find(|x| x.is_some_and(|e| e.key == k)) {
+                *slot = None;
+                return;
+            }
+        }
+        UNTRACKED.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Lines "ipcq_<n>_from_<name>_<pid>_to_<name>_<pid>_age_<ms>ms_head_<text> <bytes>": the
+    /// receiver found by the handle summaries every process publishes (`dcp`); "nobody" = an
+    /// end no process holds (in a message, or the kernel's).  Last "ipcq_untracked <count>".
+    pub fn report() -> Vec<String> {
+        let list: Vec<Entry> = T.lock().iter().flatten().copied().collect();
+        let mut procs: Vec<(u64, [u64; crate::user::dcp::SLOTS])> = Vec::new();
+        crate::sched::for_each_process(|pid, p| procs.push((pid, p.handle_summary())));
+        let tasks = crate::sched::tasks();
+        let name = |pid: u64| tasks.iter().find(|t| t.id == pid).map(|t| t.name.clone()).unwrap_or_else(|| String::from("gone"));
+        let now = crate::time::ticks();
+        let mut out = Vec::new();
+        for (i, e) in list.iter().enumerate() {
+            let detail = ((e.to.0 >> 4) & ((1 << 39) - 1)) | (e.to.1 & 1) << 39;
+            let holder = procs.iter().find(|(_, s)| {
+                s.iter().any(|&x| x & 0xff == crate::user::process::kind::CHANNEL && x >> 24 == detail)
+            });
+            let to = match holder {
+                Some((pid, _)) => alloc::format!("{}_{}", name(*pid), pid),
+                None => String::from("nobody"),
+            };
+            let text: String = e.head[..e.hlen as usize]
+                .iter()
+                .map(|&b| if b.is_ascii_alphanumeric() { b as char } else { '.' })
+                .collect();
+            out.push(alloc::format!(
+                "ipcq_{}_from_{}_{}_to_{}_age_{}ms_head_{} {}",
+                i,
+                name(e.sender),
+                e.sender,
+                to,
+                now.saturating_sub(e.at_ms),
+                text,
+                e.cost
+            ));
+        }
+        out.push(alloc::format!("ipcq_untracked {}", UNTRACKED.load(core::sync::atomic::Ordering::Relaxed).max(0)));
+        out
     }
 }
