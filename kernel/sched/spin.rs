@@ -137,8 +137,85 @@ static SPIN_BEATS: crate::arch::x86_64::percpu::PerCpu<AtomicU64> = crate::per_c
 /// Work done by CPU `c` so far: its timer interrupts (the PIT on CPU 0, the LAPIC timer on
 /// the others) plus its spin-wait rounds.
 fn activity(c: usize) -> u64 {
+    let (ticks, spins) = activity_parts(c);
+    ticks.wrapping_add(spins)
+}
+
+/// The two parts of `activity`: (timer ticks, spin-wait rounds).
+fn activity_parts(c: usize) -> (u64, u64) {
     let ticks = if c == 0 { crate::time::ticks() } else { crate::arch::x86_64::smp::counters(c).0 };
-    ticks.wrapping_add(SPIN_BEATS[c % MAX_CPUS].load(Ordering::Relaxed))
+    (ticks, SPIN_BEATS[c % MAX_CPUS].load(Ordering::Relaxed))
+}
+
+// ---- Self-test diagnostics of the holder verdict (LOCK TEST 7/7): nothing here changes a verdict.
+
+/// Per waiting CPU, the last 8 windows of its last long wait: from/to (ms of the wait),
+/// the first holder's tick and spin-round increase, the verdict after the window.
+#[cfg(selftest)]
+static WIN: [[[AtomicU64; 3]; 8]; MAX_CPUS] = [const { [const { [const { AtomicU64::new(0) }; 3] }; 8] }; MAX_CPUS];
+#[cfg(selftest)]
+static WIN_N: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// Per CPU, its last spin-wait round: the name of the lock it waits FOR (not one it holds) and
+/// when (clock stamp), written with a sequence number (odd while writing) so a reader can tell
+/// a record that changed while it read.
+#[cfg(selftest)]
+static SPIN_REC: [[AtomicU64; 4]; MAX_CPUS] = [const { [const { AtomicU64::new(0) }; 4] }; MAX_CPUS];
+
+#[cfg(selftest)]
+#[inline]
+fn note_spin_round(name: &'static str) {
+    let r = &SPIN_REC[cpu::id() % MAX_CPUS];
+    let seq = r[0].load(Ordering::Relaxed);
+    r[0].store(seq | 1, Ordering::Release);
+    r[1].store(name.as_ptr() as u64, Ordering::Relaxed);
+    r[2].store(name.len() as u64, Ordering::Relaxed);
+    r[3].store(clock::stamp(), Ordering::Relaxed);
+    r[0].store((seq | 1).wrapping_add(1), Ordering::Release);
+}
+
+/// Tests: CPU `c`'s last spin-wait round – (the lock it waited for, clock stamp, consistent);
+/// None when it never spun.  Up to 3 reads; a record that kept changing is returned as it was
+/// last read, marked not consistent.
+#[cfg(selftest)]
+pub fn last_spin_round(c: usize) -> Option<(&'static str, u64, bool)> {
+    let r = &SPIN_REC[c % MAX_CPUS];
+    let mut last = None;
+    for _ in 0..3 {
+        let s0 = r[0].load(Ordering::Acquire);
+        let (p, n, t) = (r[1].load(Ordering::Relaxed), r[2].load(Ordering::Relaxed), r[3].load(Ordering::Relaxed));
+        let s1 = r[0].load(Ordering::Acquire);
+        if p == 0 {
+            return None;
+        }
+        let ok = s0 == s1 && s0 & 1 == 0;
+        // SAFETY: a consistent record's (p, n) come from one &'static str (a lock's name);
+        // a torn pair is never dereferenced.
+        let name = if ok { unsafe { core::str::from_utf8(core::slice::from_raw_parts(p as *const u8, n as usize)) }.unwrap_or("?") } else { "?" };
+        last = Some((name, t, ok));
+        if ok {
+            break;
+        }
+    }
+    last
+}
+
+/// Tests: this CPU's last long wait, window by window – (from ms, to ms, ticks +, spins +,
+/// verdict: 1 ran, 2 did nothing, 0 other), oldest first.
+#[cfg(selftest)]
+pub fn wait_windows() -> alloc::vec::Vec<(u64, u64, u64, u64, u8)> {
+    let me = cpu::id() % MAX_CPUS;
+    let n = WIN_N[me].load(Ordering::Relaxed) as usize;
+    let first = n.saturating_sub(8);
+    (first..n)
+        .map(|i| {
+            let w = &WIN[me][i % 8];
+            let a = w[0].load(Ordering::Relaxed);
+            let b = w[1].load(Ordering::Relaxed);
+            let v = w[2].load(Ordering::Relaxed);
+            (a >> 32, a & 0xFFFF_FFFF, b >> 32, b & 0xFFFF_FFFF, v as u8)
+        })
+        .collect()
 }
 
 /// What the holders of a lock did in the last full window of a long wait.
@@ -159,6 +236,9 @@ pub enum Verdict {
 /// stopped from the next window on, and a lock that changed hands is judged by its new
 /// holder.  Times are µs of the wait (`now` = how long we have waited).
 struct Watch {
+    /// Self-test diagnostics: the first holder's (ticks, spins) at the window's start.
+    #[cfg(selftest)]
+    parts: (u64, u64),
     window: u64,
     mask: u64,
     base: [u64; MAX_CPUS],
@@ -201,6 +281,8 @@ impl Watch {
     /// Window = half the time to the report, 50 ms … 1 s.
     fn new(report_after: u64) -> Self {
         Watch {
+            #[cfg(selftest)]
+            parts: (0, 0),
             window: (report_after / 2).clamp(50_000, 1_000_000),
             mask: 0,
             base: [0; MAX_CPUS],
@@ -293,7 +375,35 @@ impl Watch {
 
     /// One look of a real wait: the HPET wait time, the CPUs' real work.
     fn step_live(&mut self, now: u64, mask: impl Fn() -> u64) {
+        #[cfg(selftest)]
+        let (first_look, since0) = (self.last == 0 && !self.fresh, self.since);
         self.step(now, mask, activity);
+        // Diagnostics: a window ended (a new snapshot) – what each part of the first holder's
+        // work did in it.  Only read here; the verdict above is untouched.
+        #[cfg(selftest)]
+        {
+            let me = cpu::id() % MAX_CPUS;
+            if first_look {
+                WIN_N[me].store(0, Ordering::Relaxed);
+            }
+            if self.since != since0 && self.fresh {
+                let c = if self.mask == 0 { 0 } else { self.mask.trailing_zeros() as usize };
+                let p = activity_parts(c);
+                if !first_look && since0 != 0 {
+                    let i = WIN_N[me].fetch_add(1, Ordering::Relaxed) as usize % 8;
+                    let v = match self.verdict {
+                        Verdict::Ran => 1,
+                        Verdict::Stopped => 2,
+                        _ => 0,
+                    };
+                    let (dt, ds) = (p.0.wrapping_sub(self.parts.0).min(0xFFFF_FFFF), p.1.wrapping_sub(self.parts.1).min(0xFFFF_FFFF));
+                    WIN[me][i][0].store((since0 / 1000) << 32 | (now / 1000).min(0xFFFF_FFFF), Ordering::Relaxed);
+                    WIN[me][i][1].store(dt << 32 | ds, Ordering::Relaxed);
+                    WIN[me][i][2].store(v, Ordering::Relaxed);
+                }
+                self.parts = p;
+            }
+        }
         if now >= self.window {
             WAIT_LOOKS[cpu::id() % MAX_CPUS].store(self.max_gap.min(u64::MAX >> 16) << 16 | self.stretched.min(0xFFFF) as u64, Ordering::Relaxed);
         }
@@ -773,6 +883,8 @@ impl RawSpin {
                         continue;
                     }
                     SPIN_BEATS[cpu::id()].fetch_add(1, Ordering::Relaxed);
+                    #[cfg(selftest)]
+                    note_spin_round(self.name);
                     crate::arch::x86_64::smp::watchdog_poll();
                     if start == 0 {
                         start = clock::stamp().max(1);
@@ -1176,6 +1288,8 @@ impl RwSpinLock {
                 continue;
             }
             SPIN_BEATS[cpu::id()].fetch_add(1, Ordering::Relaxed);
+            #[cfg(selftest)]
+            note_spin_round(self.name);
             crate::arch::x86_64::smp::watchdog_poll();
             if start == 0 {
                 start = clock::stamp().max(1);

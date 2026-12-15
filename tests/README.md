@@ -7,7 +7,7 @@ helper scripts.
 tests/test.sh              build --selftest and run all suites in QEMU (TCG); result PASS / FAIL
 ACCEL=kvm tests/test.sh    the same with KVM
 tests/test.sh --no-build   run only
-LOOP=desofs:20 tests/test.sh   loop mode: one suite many times (smp lock tlb alloc nobkl files ipc rights abi startup crypto rng certs desofs screen gui)
+LOOP=desofs:20 tests/test.sh   loop mode: one suite many times (smp lock tlb alloc large nobkl files ipc rights abi startup crypto rng certs desofs screen gui)
 tests/make-usb-test.sh     make-usb.sh --with-disk on the host (V080 gate C): its refusals against a fake /sys,
                            the image, and an update from build v1 to v2 started in QEMU (two builds)
 tests/sdk-test.sh          the SDK outside the repository: a copy of sdk/ alone builds the template offline, the

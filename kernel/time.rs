@@ -23,6 +23,30 @@ pub type TickHook = fn(ticks: u64);
 /// (exceptions.rs, IRQ0 vector) – system time stays accurate even when
 /// the timer interrupt is queued waiting for the BKL.  The rest of the tick (waking
 /// tasks, time slice) happens in on_tick, already under the BKL.
+/// LOCK TEST 7/7 diagnostics (self-test): the largest single step of the tick count (the
+/// HPET catch-up adds missed ticks at once) and when – only between `jump_arm` and `jump_take`.
+#[cfg(selftest)]
+static JUMP_ARMED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+#[cfg(selftest)]
+static JUMP_MAX: AtomicU64 = AtomicU64::new(0);
+#[cfg(selftest)]
+static JUMP_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Clears the record and starts recording.
+#[cfg(selftest)]
+pub fn jump_arm() {
+    JUMP_MAX.store(0, Ordering::Relaxed);
+    JUMP_AT.store(0, Ordering::Relaxed);
+    JUMP_ARMED.store(true, Ordering::Relaxed);
+}
+
+/// Stops recording: (the largest step, its clock stamp; 0 = none).
+#[cfg(selftest)]
+pub fn jump_take() -> (u64, u64) {
+    JUMP_ARMED.store(false, Ordering::Relaxed);
+    (JUMP_MAX.load(Ordering::Relaxed), JUMP_AT.load(Ordering::Relaxed))
+}
+
 pub fn pit_tick_early() {
     // Ticks catch up with the HPET clock.  CPU 0 waiting for the BKL with IF = 0
     // used to lose PIT interrupts (the controller holds only one pending), so
@@ -64,6 +88,12 @@ pub fn pit_tick_early() {
         }
     }
     let old = TICKS.fetch_add(n, Ordering::Relaxed);
+    // LOCK TEST 7/7 diagnostics: the largest single step of the tick count while armed.
+    #[cfg(selftest)]
+    if JUMP_ARMED.load(Ordering::Relaxed) && n > JUMP_MAX.load(Ordering::Relaxed) {
+        JUMP_MAX.store(n, Ordering::Relaxed);
+        JUMP_AT.store(crate::arch::x86_64::clock::stamp(), Ordering::Relaxed);
+    }
     // The heap watch: one look every 100 ms (self-test builds).
     #[cfg(selftest)]
     crate::memory::heap::tick_sample(old, old + n);

@@ -317,8 +317,31 @@ pub fn self_test() {
             // get in.  Mode 4, windows of 200 ms: the report (400 ms) sees work, the window
             // 600-800 ms none – one "holder now" line.
             let waited0 = crate::arch::x86_64::clock::stamp();
+            crate::time::jump_arm();
             bkl::unlocked(|| drop(RW.write_reporting_after(report_us)));
+            let jump = crate::time::jump_take();
             let waited_ms = crate::arch::x86_64::clock::elapsed_us(waited0) / 1000;
+            // Diagnostics for a wrong verdict: window by window, what the holder's ticks and
+            // spin rounds did; the lock the holder's CPU last spun for; the largest tick step.
+            let diag = || {
+                let hold = HOLD_CPU.load(Ordering::SeqCst) as usize;
+                let ms_of = |stamp: u64| crate::arch::x86_64::clock::diff_us(waited0, stamp) / 1000;
+                let mut t = alloc::string::String::new();
+                for (from, to, dt, ds, v) in spin::wait_windows() {
+                    let v = match v {
+                        1 => "ran",
+                        2 => "stopped",
+                        _ => "-",
+                    };
+                    t.push_str(&alloc::format!("[{}-{} ms: ticks +{}, spin +{}, {}] ", from, to, dt, ds, v));
+                }
+                let round = match spin::last_spin_round(hold) {
+                    Some((name, at, ok)) => alloc::format!("'{}' at {} ms{}", name, ms_of(at), if ok { "" } else { " (inconsistent)" }),
+                    None => alloc::string::String::from("none"),
+                };
+                let step = if jump.0 == 0 { alloc::string::String::from("none") } else { alloc::format!("+{} at {} ms", jump.0, ms_of(jump.1)) };
+                alloc::format!("windows {}; the holder CPU {}'s last spin round: {}; the largest tick step: {}", t, hold, round, step)
+            };
             let (gap_us, stretched, print_us) = spin::wait_looks();
             let timeline = || {
                 let t: [u64; 6] = core::array::from_fn(|i| RW_T[i].load(Ordering::SeqCst));
@@ -342,8 +365,8 @@ pub fn self_test() {
             let lines = spin::holder_now_lines() - lines0;
             check!(dl1 == dl0 + 1, "{}: deadlock report count {} -> {}", what, dl0, dl1);
             check!(cpu as u64 == HOLD_CPU.load(Ordering::SeqCst), "{}: report names CPU {}, the holder is CPU {}", what, cpu, HOLD_CPU.load(Ordering::SeqCst));
-            check!(ran == Some(want_ran), "{}: last verdict ran {:?}, want {}; {} \"holder now\" lines; {}", what, ran, want_ran, lines, timeline());
-            check!(mode != 4 || lines >= 1, "{}: no \"holder now\" line after the report (the report already said it stopped?); {}", what, timeline());
+            check!(ran == Some(want_ran), "{}: last verdict ran {:?}, want {}; {} \"holder now\" lines; {}; {}", what, ran, want_ran, lines, timeline(), diag());
+            check!(mode != 4 || lines >= 1, "{}: no \"holder now\" line after the report (the report already said it stopped?); {}; {}", what, timeline(), diag());
             check!(wait_for(2_000, || DONE.load(Ordering::SeqCst) == 1), "rw holder ({}) did not finish", what);
             check!(RW.state() == (false, 0), "{}: RW not free afterwards: {:?}", what, RW.state());
         }

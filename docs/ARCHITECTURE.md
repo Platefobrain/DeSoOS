@@ -766,6 +766,12 @@ execute `hlt`.
   naming the current holder (at most 8 per wait). LOCK TEST 7 checks the rule, the window on made-up work and four
   live reports.
 
+  Self-test builds only, for LOCK TEST 7/7's rare wrong verdict (v0.92.12, diagnosis – nothing here changes a
+  verdict): the waiter keeps its last 8 windows with the first holder's two parts of `activity` apart (timer ticks,
+  spin rounds); every CPU keeps its last spin round – the lock it waits **for** (not one it holds) and when, under a
+  sequence number (a record that changed while read is marked inconsistent); `time.rs` records the largest single
+  step of the tick count (the HPET catch-up) while LOCK TEST arms it for one case. A wrong verdict prints all three.
+
 ## Files
 
 - **VFS** (`kernel/fs/`) with mount points; `/` = ramfs, `/disk` = FAT32, `/esp` = EFI partition, `/usbN` = FAT32

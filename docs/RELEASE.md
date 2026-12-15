@@ -327,6 +327,24 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.92.12 — 2026-12-14
+
+**Status: LOCK TEST 7/7's rare wrong verdict – the holder's ticks and spin rounds recorded apart; not caught in 100
+rounds, kept as a known rare case with the diagnosis in place.**
+
+### Tests
+
+- TCG (2026-12-14): 768 s – **52/52 suites, 436 tests PASS**; short soak PASS (6 kills, leaks 0).
+- KVM (2026-12-14): 665 s – **52/52 suites, 436 tests PASS**; short soak PASS (6 kills, leaks 0).
+- `LOOP=lock:50` TCG (2026-12-14): **50/50 rounds PASS**, 12.7 – 12.8 s a round.
+- `LOOP=lock:50` KVM (2026-12-15): **50/50 rounds PASS**, 12.6 – 13.8 s a round.
+- LOCK TEST 7/7's wrong verdict did not come back in the two full runs and 100 rounds. It stays a known rare case
+  (seen since v0.91.9 on TCG, once on KVM in v0.92.11); the diagnosis stays in self-test builds, so the next time it
+  happens its failure line says which part of the holder's work changed, in which window, the lock its CPU last
+  spun for and the largest tick step.
+
+---
+
 ## v0.92.11 — 2026-12-14
 
 **Status: the large-block area closed – the heap fallback counted by reason, the interrupt and full-table cases tested.**

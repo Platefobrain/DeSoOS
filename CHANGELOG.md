@@ -2,6 +2,22 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.92.12 — 2026-12-14 (LOCK TEST 7/7: diagnosis of the rare wrong verdict, nothing fixed)
+
+LOCK TEST 7/7, "writer that stopped after working", rarely ends with the verdict "ran" for a holder whose CPU spins
+with interrupts off (since v0.91.9 on TCG, once on KVM in v0.92.11). A verdict is "ran" when the holder's `activity` –
+timer ticks plus spin-wait rounds – changed in a window. This version only records what changed; no verdict, time
+limit or test rule is touched. Self-test builds only:
+- the waiter's last 8 windows of a long wait, each with the first holder's tick and spin-round increase apart and
+  the verdict after it (`spin::wait_windows`);
+- per CPU, its last spin round: the name of the lock it waits **for** (`self` in the wait loop – not a lock it holds)
+  and when, under a sequence number; read up to 3 times, a record that kept changing is printed "(inconsistent)"
+  (`spin::last_spin_round`);
+- the largest single step of the tick count (the HPET catch-up adds missed ticks at once) and when – recorded only
+  while LOCK TEST arms it for one case (`time::jump_arm` / `jump_take`), so nothing from before the case shows;
+- LOCK TEST 7/7's failure lines print the three, with times from the start of the wait.
+- `LOOP=lock:N tests/test.sh` repeats LOCK TEST (`tests/README` now lists `large` among the repeatable suites too).
+
 ## v0.92.11 — 2026-12-14 (the large-block area closed: fallback counted, interrupt and full-table tests)
 
 After the review of the v0.92.10 commit. Nothing new in the allocator after this.
