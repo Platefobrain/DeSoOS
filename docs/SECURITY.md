@@ -63,7 +63,7 @@ quota, waiting with the ticket) – each must make MEM TEST fail.
 - Quotas measured, not proven: a new code path with a bigger need shows up in the next run's quota check as a failure,
   not before – and only if that run's estimates of the call are not both low (above).
 
-### Large kernel blocks – v0.92.10, v0.92.11
+### Large kernel blocks – v0.92.10 – v0.92.13
 
 - Blocks of 256 KiB or more come from their own area, page by page (ARCHITECTURE, "Large blocks"): a heap broken into
   pieces no longer turns a large kernel allocation into a panic while there is room in the budget – the same 64 MiB
@@ -76,6 +76,11 @@ quota, waiting with the ticket) – each must make MEM TEST fail.
   `noflush` / `freebeforeflush` check it.
 - When the area cannot give a block the heap is tried after a full rollback – the same behaviour as before the area,
   counted (`large_fallbacks`), so a filled area shows up in the measurement instead of quietly.
+- The 64 MiB limit of the heap and the large-block area together is one counter (v0.92.13, ARCHITECTURE "One
+  budget"): taken with a compare-exchange before any memory is given and given back after it is freed, so the two
+  can no longer both pass a check at the same moment and go past 64 MiB by one allocation. Before, the window existed
+  only in the code (never seen in a test); it did not corrupt memory – the area has its own addresses and the kernel
+  keeps its 8 MiB reserve – but the limit was not exact. MEM TEST 6 and the mutant `budgetskip` check it.
 - Device memory (DMA) never comes from the heap or the large-block area – only from frames.
 
 ## 2. A service that hangs, or a program that pretends to be init – v0.92

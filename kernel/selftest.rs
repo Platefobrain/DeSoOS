@@ -120,7 +120,25 @@ pub fn settled_free_frames() -> u64 {
 pub fn finish() -> bool {
     let started = STARTED.load(Ordering::SeqCst);
     let passed = PASSED.load(Ordering::SeqCst);
-    let ok = started > 0 && started == passed;
+    // Plain spinlocks taken with and without the BKL (spin.rs `note_bkl_mix`): a kernel lock
+    // fails the run (its name is in a `[LOCK] taken with and without the BKL` line above);
+    // test locks (LOCK TEST 8/8) do not.
+    let (mixed, known, mixed_test) = crate::sched::spin::bkl_mixed();
+    serial_println!("[LOCK] mixed BKL locks: {} (kernel), {} (known: pipe), {} (tests)", mixed, known, mixed_test);
+    if mixed != 0 {
+        let names = crate::sched::spin::bkl_mixed_names();
+        let mut list = alloc::string::String::new();
+        for n in &names {
+            if !list.is_empty() {
+                list.push_str(", ");
+            }
+            list.push('\'');
+            list.push_str(n);
+            list.push('\'');
+        }
+        serial_println!("[LOCK] FAIL: {} kernel spinlock kind(s) taken with and without the BKL - must be IrqSpinLock: {}", mixed, list);
+    }
+    let ok = started > 0 && started == passed && mixed == 0;
     serial_println!(
         "[DeSo OS] Self-tests: {}/{} suites passed - {}",
         passed,

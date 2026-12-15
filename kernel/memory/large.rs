@@ -230,12 +230,12 @@ pub fn try_alloc(layout: Layout) -> Result<*mut u8, Why> {
     }
     let pages = pages_of(size);
     let bytes = pages * PAGE as usize;
-    // The one budget: the heap's blocks plus the large ones within the heap's maximum.
-    let before = USED.fetch_add(bytes, Relaxed);
-    if super::heap::heap_used().saturating_add(before).saturating_add(bytes) > super::heap::HEAP_MAX_SIZE {
-        USED.fetch_sub(bytes, Relaxed);
+    // The one budget (heap.rs `budget_take`): taken before anything is placed, given back by
+    // every way out – the refusals below, and `release` after the frames are back.
+    if !cfg!(mem_mutant = "budgetskip") && !super::heap::budget_take(bytes) {
         return Err(Why::Budget);
     }
+    USED.fetch_add(bytes, Relaxed);
     let guard = if cfg!(mem_mutant = "noguard") { 0 } else { 1 };
     let align_pages = if cfg!(mem_mutant = "noalign") { 1 } else { (align / PAGE as usize).max(1) };
     let run_len = pages + 2 * guard;
@@ -268,6 +268,9 @@ pub fn try_alloc(layout: Layout) -> Result<*mut u8, Why> {
         Ok(x) => x,
         Err(why) => {
             USED.fetch_sub(bytes, Relaxed);
+            if !cfg!(mem_mutant = "budgetskip") {
+                super::heap::budget_give(bytes);
+            }
             return Err(why);
         }
     };
@@ -373,6 +376,11 @@ fn release(slot: usize, addr: u64, mapped: usize, bytes: usize) {
     sub(bytes);
     if cfg!(mem_mutant = "doublecount") {
         sub(bytes);
+    }
+    // Frames back, range free: only now the budget (once – the success and the rollback both
+    // come here exactly once per block).
+    if !cfg!(mem_mutant = "budgetskip") {
+        super::heap::budget_give(bytes);
     }
 }
 
@@ -836,6 +844,11 @@ mod test {
             check!(next_area, "11/11 the limit off: the next block not from the area ({:#x})", next as usize);
             serial_println!("[LARGE TEST] 11/11 a table of 4: four blocks from the area, the fifth from the heap (1 fallback, table); all back; the limit off, the next from the area PASS");
         }
+
+        // After every case: the one budget equals the heap plus the area – a give-back lost or
+        // doubled on any path of the area (2, 6, 8, 11) leaves a lasting difference.
+        let matches = super::super::heap::budget_matches();
+        check!(matches.is_ok(), "the budget at the end: {}", matches.err().unwrap_or_default());
         true
     }
 

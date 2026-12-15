@@ -147,7 +147,7 @@ fn activity_parts(c: usize) -> (u64, u64) {
     (ticks, SPIN_BEATS[c % MAX_CPUS].load(Ordering::Relaxed))
 }
 
-// ---- Self-test diagnostics of the holder verdict (LOCK TEST 7/7): nothing here changes a verdict.
+// ---- Self-test diagnostics of the holder verdict (LOCK TEST 7): nothing here changes a verdict.
 
 /// Per waiting CPU, the last 8 windows of its last long wait: from/to (ms of the wait),
 /// the first holder's tick and spin-round increase, the verdict after the window.
@@ -160,22 +160,39 @@ static WIN_N: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 /// when (clock stamp), written with a sequence number (odd while writing) so a reader can tell
 /// a record that changed while it read.
 #[cfg(selftest)]
-static SPIN_REC: [[AtomicU64; 4]; MAX_CPUS] = [const { [const { AtomicU64::new(0) }; 4] }; MAX_CPUS];
+static SPIN_REC: [[AtomicU64; 5]; MAX_CPUS] = [const { [const { AtomicU64::new(0) }; 5] }; MAX_CPUS];
+
+/// The current LOCK TEST case (self-test): a record of an older generation is not reported –
+/// no need to clear every CPU's record in time.
+#[cfg(selftest)]
+static ROUND_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Tests: a new LOCK TEST case begins (`time::jump_arm`).
+#[cfg(selftest)]
+pub fn next_round_gen() {
+    ROUND_GEN.fetch_add(1, Ordering::Relaxed);
+}
 
 #[cfg(selftest)]
 #[inline]
 fn note_spin_round(name: &'static str) {
-    let r = &SPIN_REC[cpu::id() % MAX_CPUS];
-    let seq = r[0].load(Ordering::Relaxed);
-    r[0].store(seq | 1, Ordering::Release);
-    r[1].store(name.as_ptr() as u64, Ordering::Relaxed);
-    r[2].store(name.len() as u64, Ordering::Relaxed);
-    r[3].store(clock::stamp(), Ordering::Relaxed);
-    r[0].store((seq | 1).wrapping_add(1), Ordering::Release);
+    // Interrupts off for the five stores: an interrupt handler that spins on a lock itself
+    // would write the same record in the middle and leave fields of two writes under an even
+    // sequence number.  NMIs take no locks, so they never write here.  No lock is taken.
+    crate::arch::x86_64::interrupts::without_interrupts(|| {
+        let r = &SPIN_REC[cpu::id() % MAX_CPUS];
+        let seq = r[0].load(Ordering::Relaxed);
+        r[0].store(seq | 1, Ordering::Release);
+        r[1].store(name.as_ptr() as u64, Ordering::Relaxed);
+        r[2].store(name.len() as u64, Ordering::Relaxed);
+        r[3].store(clock::stamp(), Ordering::Relaxed);
+        r[4].store(ROUND_GEN.load(Ordering::Relaxed), Ordering::Relaxed);
+        r[0].store((seq | 1).wrapping_add(1), Ordering::Release);
+    });
 }
 
-/// Tests: CPU `c`'s last spin-wait round – (the lock it waited for, clock stamp, consistent);
-/// None when it never spun.  Up to 3 reads; a record that kept changing is returned as it was
+/// Tests: CPU `c`'s last spin-wait round of the current case – (the lock it waited for, clock
+/// stamp, consistent); None when it did not spin in this case.  Up to 3 reads; a record that kept changing is returned as it was
 /// last read, marked not consistent.
 #[cfg(selftest)]
 pub fn last_spin_round(c: usize) -> Option<(&'static str, u64, bool)> {
@@ -183,12 +200,13 @@ pub fn last_spin_round(c: usize) -> Option<(&'static str, u64, bool)> {
     let mut last = None;
     for _ in 0..3 {
         let s0 = r[0].load(Ordering::Acquire);
-        let (p, n, t) = (r[1].load(Ordering::Relaxed), r[2].load(Ordering::Relaxed), r[3].load(Ordering::Relaxed));
+        let (p, n, t, g) = (r[1].load(Ordering::Relaxed), r[2].load(Ordering::Relaxed), r[3].load(Ordering::Relaxed), r[4].load(Ordering::Relaxed));
         let s1 = r[0].load(Ordering::Acquire);
-        if p == 0 {
+        let ok = s0 == s1 && s0 & 1 == 0;
+        // Nothing, or a round of an earlier case (read whole): none in this case.
+        if p == 0 || (ok && g != ROUND_GEN.load(Ordering::Relaxed)) {
             return None;
         }
-        let ok = s0 == s1 && s0 & 1 == 0;
         // SAFETY: a consistent record's (p, n) come from one &'static str (a lock's name);
         // a torn pair is never dereferenced.
         let name = if ok { unsafe { core::str::from_utf8(core::slice::from_raw_parts(p as *const u8, n as usize)) }.unwrap_or("?") } else { "?" };
@@ -763,6 +781,94 @@ pub struct RawSpin {
     since: AtomicU64,
     name: &'static str,
     level: u8,
+    /// Self-test builds: how a plain `SpinLock` has been taken (`MIX_*` bits) and where first
+    /// with the BKL / without it with IF = 1 – the rule "taken with and without the BKL ⇒
+    /// IrqSpinLock" (`note_bkl_mix`).
+    #[cfg(selftest)]
+    mix: core::sync::atomic::AtomicU8,
+    #[cfg(selftest)]
+    mix_site: [AtomicUsize; 2],
+}
+
+/// `RawSpin::mix` bits (self-test builds).
+#[cfg(selftest)]
+const MIX_WITH: u8 = 1;
+#[cfg(selftest)]
+const MIX_WITHOUT: u8 = 2;
+#[cfg(selftest)]
+const MIX_REPORTED: u8 = 4;
+/// Plain `SpinLock`s reported as taken with and without the BKL.  Kernel locks: one report
+/// per name (each channel, pipe and device has its own lock of the same name, made at one
+/// place – the same name pointer): the reported names in `MIXED_PTR` / `MIXED_LEN`; known,
+/// not fixed ones (`KNOWN_MIXED`) counted apart and not failing the run.  Test locks (levels
+/// TEST_OUTER..=TEST_IRQ): every instance (LOCK TEST 8/8 makes new ones each run).
+#[cfg(selftest)]
+static MIXED_PTR: [AtomicUsize; 64] = [const { AtomicUsize::new(0) }; 64];
+#[cfg(selftest)]
+static MIXED_LEN: [AtomicUsize; 64] = [const { AtomicUsize::new(0) }; 64];
+/// Reported when the table was full (reported anyway – better too many than silent).
+#[cfg(selftest)]
+static MIXED_FULL: AtomicU64 = AtomicU64::new(0);
+#[cfg(selftest)]
+static MIXED_TEST: AtomicU64 = AtomicU64::new(0);
+/// Locks known to break the rule, left for a decision of their own (docs/RELEASE.md, "Current
+/// limitations"): reported as known, not failing the run.
+#[cfg(selftest)]
+const KNOWN_MIXED: &[&str] = &["pipe"];
+
+/// Self-test builds: records `name` as reported; false – already there (another instance of
+/// the same lock).  A free slot is taken by compare-exchange, so two CPUs never take the same
+/// one; two CPUs with the same name at the same moment may both take a slot – then the name
+/// is listed twice (one extra line at most; the end counts distinct names).
+#[cfg(selftest)]
+fn mixed_name_first(name: &'static str) -> bool {
+    let key = name.as_ptr() as usize;
+    for (k, slot) in MIXED_PTR.iter().enumerate() {
+        match slot.compare_exchange(0, key, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => {
+                MIXED_LEN[k].store(name.len(), Ordering::Release);
+                return true;
+            }
+            Err(v) if v == key => return false,
+            Err(_) => {}
+        }
+    }
+    MIXED_FULL.fetch_add(1, Ordering::Relaxed);
+    true
+}
+
+/// The reported kernel lock names (distinct, in report order).
+#[cfg(selftest)]
+fn mixed_names() -> alloc::vec::Vec<&'static str> {
+    let mut v: alloc::vec::Vec<&'static str> = alloc::vec::Vec::new();
+    for (p, l) in MIXED_PTR.iter().zip(MIXED_LEN.iter()) {
+        let (p, l) = (p.load(Ordering::Acquire), l.load(Ordering::Acquire));
+        if p == 0 || l == 0 {
+            continue;
+        }
+        // SAFETY: (pointer, length) of a lock's `&'static str` name, stored together above.
+        let n = unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(p as *const u8, l)) };
+        if !v.contains(&n) {
+            v.push(n);
+        }
+    }
+    v
+}
+
+/// Self-test builds: (kernel lock names, known names, test locks) taken with and without the
+/// BKL – distinct names; a full table adds its extra reports to the first number.
+#[cfg(selftest)]
+pub fn bkl_mixed() -> (u64, u64, u64) {
+    let names = mixed_names();
+    let known = names.iter().filter(|n| KNOWN_MIXED.contains(n)).count() as u64;
+    let kernel = names.len() as u64 - known + MIXED_FULL.load(Ordering::Relaxed);
+    (kernel, known, MIXED_TEST.load(Ordering::Relaxed))
+}
+
+/// Self-test builds: the kernel lock names reported (not the known ones), for the FAIL line.
+#[cfg(selftest)]
+pub fn bkl_mixed_names() -> alloc::vec::Vec<&'static str> {
+    mixed_names().into_iter().filter(|n| !KNOWN_MIXED.contains(n)).collect()
 }
 
 /// A lock rule violation: description (used by tests to avoid panicking).
@@ -806,7 +912,84 @@ impl RawSpin {
             since: AtomicU64::new(0),
             name,
             level,
+            #[cfg(selftest)]
+            mix: core::sync::atomic::AtomicU8::new(0),
+            #[cfg(selftest)]
+            mix_site: [AtomicUsize::new(0), AtomicUsize::new(0)],
         }
+    }
+
+    /// Self-test builds: a plain `SpinLock` taken here – records with the BKL / without it with
+    /// IF = 1, and reports once when both happened (ARCHITECTURE: such a lock must be an
+    /// `IrqSpinLock` – an interrupt that takes the BKL could come while it is held without the
+    /// BKL, and the BKL holder may be waiting for it).  Without the BKL with IF = 0 is safe and
+    /// not recorded.  Atomics only, no lock.
+    ///
+    /// Memory order: the site is stored (compare-exchange, AcqRel) before the kind's bit, in
+    /// this CPU's program order; the bit is set with `fetch_or(AcqRel)` on the one `mix` word.
+    /// The CPU whose `fetch_or` returns the OTHER bit already set read the other CPU's
+    /// `fetch_or` (one modification order per atomic), so its Acquire synchronizes with that
+    /// Release and the other site is visible to the `load(Acquire)` below.  Two CPUs at once:
+    /// the modification order puts one first – only the second sees both bits, and it sees the
+    /// first one's site.  A CPU that lost the site's compare-exchange read the winner's site
+    /// with Acquire, so its own Release passes it on (happens-before is transitive).
+    #[cfg(selftest)]
+    fn note_bkl_mix(&self, caller: &'static Location<'static>) {
+        let kind = if super::bkl::held() {
+            0
+        } else if interrupts::are_enabled() {
+            1
+        } else {
+            return;
+        };
+        let bit = 1u8 << kind;
+        if self.mix.load(Ordering::Relaxed) & bit != 0 {
+            return;
+        }
+        let _ = self.mix_site[kind].compare_exchange(0, caller as *const Location as usize, Ordering::AcqRel, Ordering::Acquire);
+        let prev = self.mix.fetch_or(bit, Ordering::AcqRel);
+        let other = (MIX_WITH | MIX_WITHOUT) & !bit;
+        if prev & bit != 0 || prev & other == 0 {
+            return;
+        }
+        if self.mix.fetch_or(MIX_REPORTED, Ordering::AcqRel) & MIX_REPORTED != 0 {
+            return;
+        }
+        let (wf, wl) = site_str(self.mix_site[0].load(Ordering::Acquire));
+        let (nf, nl) = site_str(self.mix_site[1].load(Ordering::Acquire));
+        let test = (level::TEST_OUTER..=level::TEST_IRQ).contains(&self.level);
+        if test {
+            MIXED_TEST.fetch_add(1, Ordering::Relaxed);
+        } else if !mixed_name_first(self.name) {
+            // Another instance of the same lock was reported already.
+            return;
+        }
+        if KNOWN_MIXED.contains(&self.name) {
+            crate::serial_println!(
+                "[LOCK] known, not fixed: '{}' taken with and without the BKL (with at {}:{}, without at {}:{}) - see docs/RELEASE.md",
+                self.name,
+                wf,
+                wl,
+                nf,
+                nl
+            );
+            return;
+        }
+        crate::serial_println!(
+            "[LOCK] taken with and without the BKL: '{}' (with at {}:{}, without at {}:{}) - must be an IrqSpinLock{}",
+            self.name,
+            wf,
+            wl,
+            nf,
+            nl,
+            if test { " (test lock)" } else { "" }
+        );
+    }
+
+    /// Self-test builds: whether this lock was reported as taken with and without the BKL.
+    #[cfg(selftest)]
+    pub fn bkl_mix_reported(&self) -> bool {
+        self.mix.load(Ordering::Acquire) & MIX_REPORTED != 0
     }
 
     pub fn name(&self) -> &'static str {
@@ -1043,6 +1226,8 @@ impl<T> SpinLock<T> {
     #[track_caller]
     pub fn lock(&self) -> SpinGuard<'_, T> {
         debug_assert!(!cpu::in_interrupt(), "SpinLock '{}' in an interrupt - use IrqSpinLock", self.raw.name);
+        #[cfg(selftest)]
+        self.raw.note_bkl_mix(Location::caller());
         cpu::preempt_disable();
         self.raw.acquire();
         SpinGuard { lock: self }
@@ -1057,6 +1242,8 @@ impl<T> SpinLock<T> {
     #[allow(dead_code)]
     #[track_caller]
     pub fn lock_reporting_after(&self, report_after: u64) -> SpinGuard<'_, T> {
+        #[cfg(selftest)]
+        self.raw.note_bkl_mix(Location::caller());
         cpu::preempt_disable();
         self.raw.acquire_with(Location::caller(), report_after, u64::MAX);
         SpinGuard { lock: self }

@@ -2,6 +2,103 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.92.14 — 2026-12-15 (deadlock BKL ↔ `iommu units`; the BKL rule for spinlocks checked)
+
+- v0.92.13 tests: TCG 770 s – **52/52 suites, 437 tests PASS**, short soak PASS; `mem-mutants.sh` (KVM) 19/19;
+  `LOOP=lock:20` (KVM) 20/20. KVM full run: a panic `spinlock 'iommu units': deadlock` during SCREEN TEST.
+- **The deadlock:** CPU 0 held `iommu units` in `amdvi::detach` (`DevClaim::drop`, without the BKL, IF = 1); a device
+  interrupt came, and `exceptions.rs` takes the BKL for it before it marks "in an interrupt"; the BKL was held by
+  CPU 1 in a syscall (`dma_alloc` → `amdvi::map`), which waited for `iommu units`. CPU 0 waited with IF = 0, so the
+  PIT clock stopped (the watchdog's "clock stuck"). It broke a rule ARCHITECTURE already had – a lock taken with and
+  without the BKL must be an `IrqSpinLock` – and is old (since the IOMMU, v0.90); nothing of v0.92.13 is on its path.
+- **Fixed:** `iommu units` is an `IrqSpinLock`, and so is `iommu domain ids` (taken in `attach` with the BKL and in
+  `detach` after `iommu units` is let go, without it – the same deadlock one lock further). Nothing under them waits
+  for an interrupt (COMPLETION_WAIT stores to memory; time limits from HPET / TSC); worst case 1 s with IF = 0.
+- **The rule checked** (self-test builds, plain `SpinLock` only – not `RwSpinLock`, `KMutex` / `KRwLock`, and only
+  on the paths a run takes: N = 0 does not prove every kernel lock safe): each take records with the BKL / without it
+  with IF = 1 and the first site; a lock with both is reported once per name (each channel, pipe, device has its own
+  lock) – `[LOCK] taken with and without the BKL: 'NAME' (with at …, without at …)`; at the end `[LOCK] mixed BKL
+  locks: N (kernel), K (known: pipe), M (tests)`, N > 0 fails the run with the names. Atomics only (site by
+  compare-exchange, then `fetch_or(AcqRel)` on one word – the CPU setting the second bit sees the other site).
+- **The first run of the check** found 7 more kernel lock kinds breaking the rule (TCG and KVM otherwise 52/52):
+
+  | Lock | With / without the BKL | Now |
+  |---|---|---|
+  | `channel` (each channel) | channel.rs send, receive | `IrqSpinLock` – a message moved in / out of the queue |
+  | `channel watch` | channel.rs (self-test table) | `IrqSpinLock` |
+  | `iommu seen ids` | iommu/mod.rs claim / release | `IrqSpinLock` |
+  | `dcp-audit` | dcp.rs refusal log | `IrqSpinLock` |
+  | `block list` | block.rs lookups | `IrqSpinLock` |
+  | `dma-buffers` (each device) | device.rs `dma_alloc` / claim end | `IrqSpinLock`, and the buffer made and zeroed **outside** it |
+  | `pipe` (each pipe) | pipe.rs read / write | **unchanged – a known risk** (below) |
+
+- `dma_alloc` in three steps: 1. under the lock the DMA decision and the room in the device's 16 MiB limit,
+  reserved; 2. without it the frames and their zeroing (up to 2 MiB); a failure gives the reservation back; 3. under it
+  the buffer on the list and mapped (a failed mapping keeps it on the list, as before – freed after the confirmed
+  stop). Two calls at once cannot pass the limit; the claim cannot end meanwhile (the caller holds it).
+- **`pipe` – known, not fixed:** the pipe's lock is still taken with and without the BKL – it can deadlock the same
+  way (rarely). Copying up to 64 KiB with interrupts off needs a decision of its own; the check reports it as
+  `[LOCK] known, not fixed: 'pipe' …` and it does not fail the run. `docs/RELEASE.md`, "Current limitations".
+- LOCK TEST 8/8 (new): a test lock with and without the BKL (IF = 1) – one report, counted as a test lock only; with
+  IF = 0 only, or with the BKL only – none; the locks are made anew each run (`LOOP=lock:N`). The LOCK TEST lines
+  say /8.
+- IOMMU TEST 5/13: `dma_alloc` with the BKL, the claim's end without it (the KVM path). IOMMU TEST 9/13: a second
+  task takes 4 KiB buffers of the same claim while the test's own `dma_alloc` fails half-way (`MAP_FAIL_TASK` – only
+  the test's task): list, limit counter and mapped pages agree, nothing left after the stop.
+- `tests/iommu-mutants.sh`: mutant `unitsplain` (the plain lock again – caught by the check), 7 mutants.
+- 52 suites, 438 tests.
+
+## v0.92.13 — 2026-12-15 (one budget counter for the heap and the large blocks; LOCK TEST diagnosis fixed)
+
+After the review of v0.92.12. The last change of v0.92.
+
+- **One budget.** The 64 MiB limit of the heap and the large-block area together was two checks: the heap checked
+  `used + large::used()` under `HEAP_LOCK` and raised `used` later, the area reserved its bytes first and then read
+  `heap_used()` – both could pass at the same moment and go past 64 MiB by one allocation (seen only in the code; no
+  memory was corrupted – the area has its own addresses and the kernel keeps 8 MiB). Now one atomic, `heap::BUDGET`:
+  - `budget_take(bytes)` – compare-exchange loop, `false` when `bytes > 64 MiB − now` (no overflow); the counter
+    never goes above 64 MiB, not even for a moment; `BUDGET_PEAK` keeps the largest value;
+  - `budget_give(bytes)` – a give-back below zero is undone, counted (`BUDGET_UNDERFLOW`) and a panic in self-test
+    builds;
+  - order: take → resources → the pointer to the caller; at free: the resources back → give;
+  - the heap: `Heap::allocate` takes before it looks for a block (the old body is now `allocate_room`), gives back
+    if there is none, and `deallocate` gives back after the block is on the free list; the area: `try_alloc` takes
+    instead of the old check (`heap_used` removed), the end of `release` gives back (after the shootdown, the frames
+    and the range – the rollback comes there too). `heap::USED` and `large::USED` stay as measurements;
+  - `[MEM] budget: N KiB now, peak P KiB of 65536 KiB, U given back below zero`.
+
+  Every path, one take → one give (checked in the code before delivery):
+
+  | Path | take | give |
+  |---|---|---|
+  | area: size 0 or alignment above 2 MiB | – (returns before) | – |
+  | area: budget refused | failed | – (nothing taken) |
+  | area: no range / no table entry (`placed` = Err) | yes | in that branch |
+  | area: no frame or mapping failed after k pages | yes | `release` (rollback) |
+  | area: success, later freed | yes | `release` (free) |
+  | heap: budget refused | failed | – (report, null) |
+  | heap: no block (list and growing failed) | yes | right after `allocate_room` |
+  | heap: success, later freed (also after a CPU list) | yes | end of `deallocate` |
+
+  A block waiting in a CPU list is still counted (as in `used`): it is given back when the heap takes it as free.
+- **MEM TEST 6/6** (new): 4 tasks at once – two take 128 KiB blocks from the heap, two 256 KiB blocks from the area –
+  while the whole budget is below the gate's line (`GATE_LINE`, not to the refusal: the kernel's own allocations need
+  the rest), at most 32 MiB each, then hold them; 3 rounds. Checked: the budget at the line (at most 512 KiB short)
+  and every task holding a block; `BUDGET = heap::USED + large::USED` with a stable read (budget → heap → large →
+  budget, both budgets equal, up to 10 tries 1 ms apart; "no stable read" is a failure, not a pass); the peak ≤ 64 MiB;
+  the budget back – below where it was + 128 KiB (the smallest block of the part: a block not given back stays above;
+  not equal – the rest of the kernel frees its own memory meanwhile, the first runs ended 528 B and 9216 B lower); no
+  give-back below zero. The same equality before and after MEM TEST and at the end of
+  LARGE TEST (a give-back lost or doubled on any path of the area stays as a difference).
+- Mutant `budgetskip` – the area outside the budget: caught by the equality while the blocks are held.
+  `tests/mem-mutants.sh`: 19 mutants, the control needs MEM TEST 6/6.
+- **LOCK TEST diagnosis (v0.92.12), two fixes from the review:**
+  - a spin round's record is written with interrupts off (`without_interrupts`): an interrupt handler spinning on a
+    lock could write the same record in the middle, leaving fields of two writes under an even sequence number;
+  - a generation (`ROUND_GEN`, `u64`) instead of clearing: `time::jump_arm` starts a new one for each 7/7 mode, the
+    record carries it inside the sequence protocol, `last_spin_round` reports only the current one.
+- 52 suites, 437 tests.
+
 ## v0.92.12 — 2026-12-14 (LOCK TEST 7/7: diagnosis of the rare wrong verdict, nothing fixed)
 
 LOCK TEST 7/7, "writer that stopped after working", rarely ends with the verdict "ran" for a holder whose CPU spins

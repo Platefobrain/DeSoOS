@@ -196,8 +196,9 @@ unsafe impl Send for Disk {}
 
 static NEXT_UID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
 
-static DISKS: crate::sched::spin::SpinLock<Vec<Option<Arc<Disk>>>> =
-    crate::sched::spin::SpinLock::new("block list", crate::sched::spin::level::BLOCK, Vec::new());
+/// An `IrqSpinLock`: looked up with the BKL and without it (BKL-free disk paths).
+static DISKS: crate::sched::spin::IrqSpinLock<Vec<Option<Arc<Disk>>>> =
+    crate::sched::spin::IrqSpinLock::new("block list", crate::sched::spin::level::BLOCK, Vec::new());
 
 fn disk(index: usize) -> Option<Arc<Disk>> {
     DISKS.lock().get(index).cloned().flatten()

@@ -1258,6 +1258,16 @@ pub fn report() {
             by[4]
         );
     }
+    {
+        let (now, peak, under) = crate::memory::heap::budget();
+        serial_println!(
+            "[MEM] budget: {} KiB now (heap blocks + large-block pages), peak {} KiB of {} KiB, {} given back below zero",
+            now / 1024,
+            peak / 1024,
+            crate::memory::heap::HEAP_MAX_SIZE / 1024,
+            under
+        );
+    }
     serial_println!(
         "[RESULT-MEM] ver={} heap_peak_kib={}/{} heap_free_min_kib={} reserve_margin_min_kib={} refused={} call_alloc_max=SYS_{}:{}_kib quota_over={} rise_note={} ungated_alloc={} switch_over={} bounded_sum_kib={} task_over={} irq_over={} reserve_over={} reserved_max_kib={} quota_ok={} irq_rise_kib={} live_drift_b={} overflow={} heap_largest_sampled_min_kib={} heap_largest_sampled_min_at={} heap_pieces_max={} heap_samples={} heap_sample_gap_max_ms={} heap_largest_at_large_min_kib={} heap_largest_at_large_at={} large_allocs={} large_live_max={} large_live_max_kib={} large_fallbacks={} reliable={}",
         crate::shell::VERSION,

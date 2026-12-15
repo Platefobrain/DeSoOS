@@ -65,13 +65,13 @@ RELIAB_CHECK='cfg(reliab_mutant, values("nolimit", "noservices", "nocheck", "noh
 IOMMU_MUTANT_CFG=()
 if [ -n "${DESO_IOMMU_MUTANT:-}" ]; then
   case "$DESO_IOMMU_MUTANT" in
-    noattach|noinval|freefirst|noquarantine|nodomaininval|requirefallback) ;;
-    *) echo "DESO_IOMMU_MUTANT: noattach, noinval, freefirst, noquarantine, nodomaininval or requirefallback (got: $DESO_IOMMU_MUTANT)"; exit 1 ;;
+    noattach|noinval|freefirst|noquarantine|nodomaininval|requirefallback|unitsplain) ;;
+    *) echo "DESO_IOMMU_MUTANT: noattach, noinval, freefirst, noquarantine, nodomaininval, requirefallback or unitsplain (got: $DESO_IOMMU_MUTANT)"; exit 1 ;;
   esac
   [ "$MODE" = "selftest" ] || { echo "DESO_IOMMU_MUTANT only with --selftest"; exit 1; }
   IOMMU_MUTANT_CFG=(--cfg "iommu_mutant=\"$DESO_IOMMU_MUTANT\"")
 fi
-IOMMU_MUTANT_CHECK='cfg(iommu_mutant, values("noattach", "noinval", "freefirst", "noquarantine", "nodomaininval", "requirefallback"))'
+IOMMU_MUTANT_CHECK='cfg(iommu_mutant, values("noattach", "noinval", "freefirst", "noquarantine", "nodomaininval", "requirefallback", "unitsplain"))'
 # DESO_GUI_MUTANT (tests/gui-mutants.sh): one rule of the screen or the window service switched
 # off – only with --selftest, only a known name; the kernel and windowd get it.
 GUI_MUTANT_CFG=()
@@ -88,7 +88,7 @@ GUI_MUTANT_CHECK='cfg(gui_mutant, values("presentshown", "nosizecheck", "noconso
 # DESO_MEM_MUTANT (tests/mem-mutants.sh): one rule of the kernel heap gate switched off – only
 # with --selftest, only a known name; the kernel gets it.
 MEM_MUTANT_CFG=()
-MEM_MUTANTS="noadmit noreserve leakreserve doublerelease ungated smallquota sleepheld bigbounded holdwait nolargepath leaklarge noflush freebeforeflush noguard doublecount flushlocked noalign norollback"
+MEM_MUTANTS="noadmit noreserve leakreserve doublerelease ungated smallquota sleepheld bigbounded holdwait nolargepath leaklarge noflush freebeforeflush noguard doublecount flushlocked noalign norollback budgetskip"
 if [ -n "${DESO_MEM_MUTANT:-}" ]; then
   case " $MEM_MUTANTS " in
     *" $DESO_MEM_MUTANT "*) ;;
@@ -97,7 +97,7 @@ if [ -n "${DESO_MEM_MUTANT:-}" ]; then
   [ "$MODE" = "selftest" ] || { echo "DESO_MEM_MUTANT only with --selftest"; exit 1; }
   MEM_MUTANT_CFG=(--cfg "mem_mutant=\"$DESO_MEM_MUTANT\"")
 fi
-MEM_MUTANT_CHECK='cfg(mem_mutant, values("noadmit", "noreserve", "leakreserve", "doublerelease", "ungated", "smallquota", "sleepheld", "bigbounded", "holdwait", "nolargepath", "leaklarge", "noflush", "freebeforeflush", "noguard", "doublecount", "flushlocked", "noalign", "norollback"))'
+MEM_MUTANT_CHECK='cfg(mem_mutant, values("noadmit", "noreserve", "leakreserve", "doublerelease", "ungated", "smallquota", "sleepheld", "bigbounded", "holdwait", "nolargepath", "leaklarge", "noflush", "freebeforeflush", "noguard", "doublecount", "flushlocked", "noalign", "norollback", "budgetskip"))'
 # DESO_AUDIO_MUTANT (tests/audio-mutants.sh): one rule of the sound service switched off – only
 # with --selftest, only a known name; audiod gets it.
 AUDIO_MUTANT_CFG=()

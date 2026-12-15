@@ -140,7 +140,22 @@ part. Protection: NX, SMEP, SMAP, CR0.WP, W^X for programs.
     CPUs making the same table lost one CPU's pages (found on KVM). Now each CPU writes only its block's entries.
   - **One budget:** a large block counts its whole pages with the heap's `used` – the gate, the 8 MiB reserve,
     `LIVE` / `PEAK` and the heap's own refusal all see the sum against 64 MiB (the heap's addresses may still be mapped
-    beyond its blocks, so the frames in use can exceed 64 MiB by the heap's free mapped pieces).
+    beyond its blocks, so the frames in use can exceed 64 MiB by the heap's free mapped pieces). Since v0.92.13 the
+    limit is one counter, `heap::BUDGET` (bytes: heap blocks + large-block pages): `budget_take` is a compare-exchange
+    loop that adds only when `bytes ≤ 64 MiB − now`, so the counter never goes above 64 MiB even for a moment, and two
+    sides can no longer both pass a check that saw only its own part (before, the heap checked under `HEAP_LOCK` and
+    raised its count later, while the area reserved its own and read the heap's – both could pass). Four rules:
+    1. no overflow – the check is `bytes > MAX − now`, never `now + bytes` first;
+    2. every way out after a take gives it back – the heap with no block; the area with no range, no table entry, or
+       a failed mapping (rolled back in `release`); a refused alignment or size returns before the take;
+    3. given back only after the resources are – the heap when the block is on the free list (the same place `used`
+       falls; a block in a CPU list still counts), the area at the end of `release`, after the shootdown, the frames
+       and the range;
+    4. the same units – the heap's rounded block `size` (as `used`), the area's `pages × 4096` (as `large::USED`).
+
+    `budget_give` checks the old value: a give-back below zero is undone, counted (`BUDGET_UNDERFLOW`, in `[MEM]
+    budget`) and a panic in self-test builds. `heap::USED` and `large::USED` stay as measurements; MEM TEST 6 and the
+    end of LARGE TEST check `BUDGET = heap + large` with a stable read (budget → heap → large → budget).
   - **Guard pages** before and after every block (unmapped): running past either end is a page fault. Not caught: bytes
     past the end inside the block's last page, and use after free once the range was given out again (the cursor goes
     round the area first). Freeing at the right time stays the owner's job (`Box` / `Vec` / `Arc`).
@@ -160,7 +175,7 @@ part. Protection: NX, SMEP, SMAP, CR0.WP, W^X for programs.
     one counter per reason (budget, alignment, frames, table, range; no shared "last reason"): `[MEM] large path: … N
     fallbacks to the heap (budget …, alignment …, frames …, table …, range …)` and `large_fallbacks=` (the total) in
     `[RESULT-MEM]`; 0 in the soak, LARGE TEST 6, 8 and 11 cause them on purpose.
-  - LARGE TEST checks it (11 cases), `tests/mem-mutants.sh` 9 mutants of it; `[MEM] large path:` in the measurement.
+  - LARGE TEST checks it (11 cases), `tests/mem-mutants.sh` 10 mutants of it; `[MEM] large path:` in the measurement.
 - **Memory a device reads or writes never comes from the heap** – only from frames: `dma_alloc` for services, and in
   the kernel's own drivers `alloc_frames` (virtio-blk's 64 KiB data buffer, NVMe's PRP lists). A heap block is
   contiguous only in virtual addresses as far as a device is concerned, and large blocks are pages mapped one by
@@ -685,7 +700,20 @@ I/O APIC + MSI: device interrupts     IPI: resched, TLB shootdown, halt (panic)
   address space in reap, `dev_*` syscalls, `input_inject`). Ticket lock.
 - *Scheduler lock* – see above.
 - *SpinLock / IrqSpinLock* – short sections; a lock taken both with and without the BKL must be an
-  `IrqSpinLock`.
+  `IrqSpinLock`: a device interrupt takes the BKL on entry (`exceptions.rs`), so a plain lock held without the BKL
+  with IF = 1 can be interrupted into waiting for the BKL while the BKL holder waits for that lock – a deadlock
+  (`iommu units`, KVM, v0.92.13). Self-test builds check the rule **for plain `SpinLock`s** (v0.92.14, `spin.rs`
+  `note_bkl_mix`): every take records "with the BKL" or "without it with IF = 1" (without it with IF = 0 is safe and
+  not recorded), the first site of each; a lock with both gets one line `[LOCK] taken with and without the BKL:
+  'NAME' (with at …, without at …)`, and the run ends `[LOCK] mixed BKL locks: N (kernel), M (tests)` – N > 0 fails
+  it (test locks, levels 200–220, only in M; LOCK TEST 8 checks the check). Atomics only: the site stored by
+  compare-exchange before the kind's bit, the bit set by `fetch_or(AcqRel)` on one word, so the CPU that sets the
+  second bit sees the other site. Not checked: `RwSpinLock`, `KMutex` / `KRwLock`, the BKL itself – and only the paths
+  a run takes; **N = 0 does not prove every kernel lock safe**. One report per lock name (instances of one lock –
+  each channel, pipe, device – share it); `pipe` is a known, not fixed case (`[LOCK] known, not fixed`, counted
+  apart, not failing): copying up to 64 KiB with interrupts off needs its own decision, so a pipe can still deadlock
+  this way. Fixed in v0.92.14: `iommu units`, `iommu domain ids`, `iommu seen ids`, `channel`, `channel watch`,
+  `dcp-audit`, `block list`, `dma-buffers` (its buffer made and zeroed outside the lock).
 - *RwSpinLock* – read often, µs sections (ramfs tree, task table).
 - *KMutex / KRwLock* – sleeping locks (VFS, disks); a short spin (`SPIN_ITERS` = 200) before sleeping, waking
   one waiter.
@@ -766,11 +794,17 @@ execute `hlt`.
   naming the current holder (at most 8 per wait). LOCK TEST 7 checks the rule, the window on made-up work and four
   live reports.
 
-  Self-test builds only, for LOCK TEST 7/7's rare wrong verdict (v0.92.12, diagnosis – nothing here changes a
+  Self-test builds only, for LOCK TEST 7's rare wrong verdict (v0.92.12, diagnosis – nothing here changes a
   verdict): the waiter keeps its last 8 windows with the first holder's two parts of `activity` apart (timer ticks,
   spin rounds); every CPU keeps its last spin round – the lock it waits **for** (not one it holds) and when, under a
   sequence number (a record that changed while read is marked inconsistent); `time.rs` records the largest single
   step of the tick count (the HPET catch-up) while LOCK TEST arms it for one case. A wrong verdict prints all three.
+  The record is written with interrupts off (`without_interrupts`, the previous state restored; once per 1024 rounds,
+  atomics only, no lock): an interrupt handler spinning on a lock would otherwise write the same record in the middle
+  and leave fields of two writes under an even sequence number. NMIs take no locks, so they never write it. Every
+  record carries a generation (`ROUND_GEN`, `u64`, inside the same sequence protocol); `time::jump_arm` starts a new
+  one for each LOCK TEST 7 mode, and `last_spin_round` reports only records of the current one – no CPU's record needs
+  clearing in time.
 
 ## Files
 
@@ -963,7 +997,11 @@ guarantees it, the tests).** In short:
 - `kernel/iommu/ivrs.rs` reads the ACPI IVRS table (pure parsing, also compiled for the host); an ambiguous or
   uncovered device and a device of a group already claimed are refused at `dev_claim`. `amdvi.rs` drives a unit:
   device table, command buffer, event log, invalidations, domains – six enabling steps, each rolled back on failure;
-  every IOMMU sequence (attach, mapping, stop) at most 1 s; lock `iommu units` level 226, DomainIDs level 228.
+  every IOMMU sequence (attach, mapping, stop) at most 1 s; lock `iommu units` level 226, DomainIDs level 228 – both
+  `IrqSpinLock` (v0.92.14: taken with the BKL from syscalls and without it from `DevClaim::drop`; as plain locks they
+  deadlocked with a device interrupt taking the BKL). Nothing under them waits for an interrupt: COMPLETION_WAIT only
+  stores to memory, the time limits count HPET / TSC. The worst case – a unit that never confirms – is 1 s with
+  IF = 0 (the watchdog waits 10 s; HPET catches the ticks up).
   `mod.rs` holds the mode (`DESO_IOMMU=auto|require|off`), the state, the policy, the firmware's xHCI handoff before
   a controller is isolated, `iommu`, `sysinfo dma`, IOMMU TEST.
 - The decision about DMA is in one place, `DevClaim::dma_alloc`: a domain → isolated; no working IOMMU in `auto` /

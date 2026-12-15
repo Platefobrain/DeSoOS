@@ -4,16 +4,20 @@
 // heap").  Runs at the end of the self-tests and alone in the fw_cfg phase "mem"
 // (tests/mem-mutants.sh: each mutant must make one part fail).
 //
-//   1/5 the gate closes: the test fills the heap with 4 KiB blocks until reserve(0) is refused –
+//   1/6 the gate closes: the test fills the heap with 4 KiB blocks until reserve(0) is refused –
 //       at the line (maximum − reserve), to one block;
-//   2/5 every gated call from the generated table (and every gated branch of sysctl / unlink)
+//   2/6 every gated call from the generated table (and every gated branch of sysctl / unlink)
 //       gets ERROR_OUT_OF_MEMORY at the full heap (/bin/memtest2 gated);
-//   3/5 the bounded calls work at the full heap (the same program); the table's rules and its
+//   3/6 the bounded calls work at the full heap (the same program); the table's rules and its
 //       bounded sum; control C – the run's measurement against the quotas (heapacct::quota_check);
-//   4/5 32 programs write to DeSoFS at once with the heap just under the gate: some are refused,
+//   4/6 32 programs write to DeSoFS at once with the heap just under the gate: some are refused,
 //       the rest finish; no grant ever put the heap plus the promises above the line; the heap
 //       never came closer than 4 MiB to its maximum; nothing stays promised;
-//   5/5 killed in the middle of writes – nothing stays promised, nothing given back twice;
+//   6/6 one budget for the heap and the large blocks: 4 tasks take blocks at once – two of
+//       128 KiB from the heap, two of 256 KiB from the large-block area – up to the gate's line
+//       (not to the refusal: the kernel's own infallible allocations need the rest), hold them:
+//       budget = heap + large (a stable read), never above the maximum; all back after;
+//   5/6 killed in the middle of writes – nothing stays promised, nothing given back twice;
 //       up to 1000 programs wait (pipes, channels, wait_many, readkey) and hold no reservation –
 //       others still get theirs; wait_many (exception W1): the right mask, no reservation and no
 //       allocation after the wake, no observer left – woken, timed out, killed; a wait whose
@@ -135,14 +139,25 @@ pub fn self_test() {
         crate::block::remove(disk);
         return;
     }
-    let parts: [(&str, fn(&mut Fill, usize) -> R); 5] =
-        [("the gate closes", part1), ("gated calls at the full heap", part2), ("bounded calls at the full heap, the table, control C", part3), ("many writers at the gate", part4), ("kills, 1000 waiters, wait_many (W1), the heap back", part5)];
+    // The one budget matches its two parts before anything (and after everything, below).
+    if let Err(e) = heap::budget_matches() {
+        serial_println!("[MEM TEST] FAIL: the budget before the test: {}", e);
+        return;
+    }
+    let parts: [(&str, fn(&mut Fill, usize) -> R); 6] = [
+        ("the gate closes", part1),
+        ("gated calls at the full heap", part2),
+        ("bounded calls at the full heap, the table, control C", part3),
+        ("many writers at the gate", part4),
+        ("kills, 1000 waiters, wait_many (W1), the heap back", part5),
+        ("one budget for the heap and the large blocks", part6),
+    ];
     let mut ok = true;
     for (k, (name, f)) in parts.iter().enumerate() {
         let r = f(&mut fill, base);
         fill.release();
         match r {
-            Ok(line) => serial_println!("[MEM TEST] {}/5 {}: {} PASS", k + 1, name, line),
+            Ok(line) => serial_println!("[MEM TEST] {}/6 {}: {} PASS", k + 1, name, line),
             Err(e) => {
                 serial_println!("[MEM TEST] FAIL: {}: {}", name, e);
                 ok = false;
@@ -160,6 +175,15 @@ pub fn self_test() {
         let now = heap::in_use();
         if under != 0 {
             serial_println!("[MEM TEST] FAIL: {} tickets given back too often (underflow)", under);
+            return;
+        }
+        let (_, peak, budget_under) = heap::budget();
+        if budget_under != 0 || peak > HEAP_MAX_SIZE {
+            serial_println!("[MEM TEST] FAIL: the budget: {} give-backs below zero, peak {} KiB (maximum {} KiB)", budget_under, peak / 1024, HEAP_MAX_SIZE / 1024);
+            return;
+        }
+        if let Err(e) = heap::budget_matches() {
+            serial_println!("[MEM TEST] FAIL: the budget after the test: {}", e);
             return;
         }
         let diff = now as i64 - heap_before as i64;
@@ -588,4 +612,146 @@ fn part5(fill: &mut Fill, base: usize) -> R {
     notes.push(String::from("the ticket goes only before a real sleep (a held condition keeps it)"));
 
     Ok(notes.join("; "))
+}
+
+// 6/6 ------------------------------------------------------------------------------------------
+
+const P6_TASKS: usize = 4;
+const P6_MAX: usize = 512;
+const P6_ROUNDS: u64 = 3;
+/// Per task, the blocks it holds (addresses; 0 = none).
+static P6_BLOCKS: [[core::sync::atomic::AtomicUsize; P6_MAX]; P6_TASKS] =
+    [const { [const { core::sync::atomic::AtomicUsize::new(0) }; P6_MAX] }; P6_TASKS];
+/// The round the test is in (0 = stop), whether it is giving back, and per task the last round
+/// it reached the line in, and the last round it gave everything back in.
+static P6_ROUND: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static P6_GIVE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static P6_HELD: [core::sync::atomic::AtomicU64; P6_TASKS] = [const { core::sync::atomic::AtomicU64::new(0) }; P6_TASKS];
+static P6_BACK: [core::sync::atomic::AtomicU64; P6_TASKS] = [const { core::sync::atomic::AtomicU64::new(0) }; P6_TASKS];
+static P6_COUNT: [core::sync::atomic::AtomicUsize; P6_TASKS] = [const { core::sync::atomic::AtomicUsize::new(0) }; P6_TASKS];
+static P6_EXITED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+fn p6_layout(k: usize) -> core::alloc::Layout {
+    // Tasks 0, 1: 128 KiB (the heap); 2, 3: 256 KiB (the large-block area).
+    let size = if k < 2 { 128 * 1024 } else { 256 * 1024 };
+    core::alloc::Layout::from_size_align(size, 16).unwrap_or(core::alloc::Layout::new::<u8>())
+}
+
+fn p6_task(k: usize) {
+    use core::sync::atomic::Ordering::SeqCst;
+    crate::sched::bkl::unlocked(|| {
+        let l = p6_layout(k);
+        let mut round = 0;
+        loop {
+            // The next round (or stop).
+            let end = ticks() + 30_000;
+            while P6_ROUND.load(SeqCst) == round && ticks() < end {
+                core::hint::spin_loop();
+            }
+            let r = P6_ROUND.load(SeqCst);
+            if r == 0 || r == round {
+                break;
+            }
+            round = r;
+            // Take while the whole budget is below the gate's line (memory in use before the
+            // test included); one block over at most.
+            // At most 32 MiB per task: a budget that missed the area's blocks (the mutant
+            // budgetskip) must not take every frame of the machine.
+            let cap = (HEAP_MAX_SIZE / 2 / l.size()).min(P6_MAX);
+            let mut n = 0;
+            while n < cap && heap::budget().0 < GATE_LINE {
+                let p = unsafe { alloc::alloc::alloc(l) };
+                if p.is_null() {
+                    break;
+                }
+                P6_BLOCKS[k][n].store(p as usize, SeqCst);
+                n += 1;
+            }
+            P6_COUNT[k].store(n, SeqCst);
+            P6_HELD[k].store(round, SeqCst);
+            // Hold until the test has looked.
+            let end = ticks() + 30_000;
+            while P6_GIVE.load(SeqCst) != round && ticks() < end {
+                core::hint::spin_loop();
+            }
+            for slot in P6_BLOCKS[k].iter().take(n) {
+                let p = slot.swap(0, SeqCst);
+                if p != 0 {
+                    unsafe { alloc::alloc::dealloc(p as *mut u8, l) };
+                }
+            }
+            P6_BACK[k].store(round, SeqCst);
+        }
+    });
+    P6_EXITED.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+}
+
+fn part6(_fill: &mut Fill, _base: usize) -> R {
+    use core::sync::atomic::Ordering::SeqCst;
+    let before = heap::budget().0;
+    P6_ROUND.store(0, SeqCst);
+    P6_GIVE.store(0, SeqCst);
+    P6_EXITED.store(0, SeqCst);
+    for k in 0..P6_TASKS {
+        P6_HELD[k].store(0, SeqCst);
+        P6_BACK[k].store(0, SeqCst);
+    }
+    for k in 0..P6_TASKS {
+        check!(sched::spawn("t-budget", p6_task, k).is_ok(), "spawn task {}", k);
+    }
+    let mut result: R = Ok(String::new());
+    let mut held_kib = 0;
+    let mut counts = [0usize; P6_TASKS];
+    for r in 1..=P6_ROUNDS {
+        P6_ROUND.store(r, SeqCst);
+        if !wait_for(20_000, || (0..P6_TASKS).all(|k| P6_HELD[k].load(SeqCst) == r)) {
+            result = Err(format!("round {}: the tasks did not reach the line", r));
+            break;
+        }
+        // Everyone holds: the budget near the line, every task holding something, the one
+        // budget equal to its two parts.
+        let b = heap::budget().0;
+        for k in 0..P6_TASKS {
+            counts[k] = P6_COUNT[k].load(SeqCst);
+        }
+        held_kib = b / 1024;
+        if b + 512 * 1024 < GATE_LINE {
+            result = Err(format!("round {}: the tasks stopped at {} KiB, the line is {} KiB", r, b / 1024, GATE_LINE / 1024));
+        } else if counts.iter().any(|&c| c == 0) {
+            result = Err(format!("round {}: a task holds nothing (blocks held: {:?})", r, counts));
+        } else if let Err(e) = heap::budget_matches() {
+            result = Err(format!("round {}, all blocks held: {}", r, e));
+        }
+        P6_GIVE.store(r, SeqCst);
+        if !wait_for(20_000, || (0..P6_TASKS).all(|k| P6_BACK[k].load(SeqCst) == r)) && result.is_ok() {
+            result = Err(format!("round {}: the tasks did not give back", r));
+        }
+        if result.is_err() {
+            break;
+        }
+    }
+    // Stop the tasks (also after a failure – they must not hold the heap at the line).
+    P6_ROUND.store(0, SeqCst);
+    P6_GIVE.store(u64::MAX, SeqCst);
+    check!(wait_for(35_000, || P6_EXITED.load(SeqCst) == P6_TASKS), "the tasks did not end");
+    result?;
+    let (_, peak, under) = heap::budget();
+    check!(peak <= HEAP_MAX_SIZE, "the budget peaked at {} KiB – above the maximum {} KiB", peak / 1024, HEAP_MAX_SIZE / 1024);
+    check!(under == 0, "{} give-backs below zero", under);
+    // Everything given back: the budget below where it was + 128 KiB (the smallest block of the
+    // part – 128 KiB and 256 KiB blocks never wait in the CPU lists), up to 2 s.  Not equal:
+    // the rest of the kernel takes and frees its own memory meanwhile (lower after is normal).
+    // Counting errors are the equality's job (`budget_matches`, below) and the underflow's.
+    let back = wait_for(2_000, || heap::budget().0 < before + 128 * 1024);
+    check!(back, "the budget did not come back: {} B before, {} B after (a block of the part kept?)", before, heap::budget().0);
+    check!(heap::budget_matches().is_ok(), "after the test: {}", heap::budget_matches().err().unwrap_or_default());
+    Ok(format!(
+        "{} rounds: 4 tasks (2 × 128 KiB from the heap, 2 × 256 KiB from the area) to the line {} KiB – held {} KiB, blocks {:?}; budget = heap + large while held; peak {} KiB ≤ {} KiB; back",
+        P6_ROUNDS,
+        GATE_LINE / 1024,
+        held_kib,
+        counts,
+        peak / 1024,
+        HEAP_MAX_SIZE / 1024
+    ))
 }

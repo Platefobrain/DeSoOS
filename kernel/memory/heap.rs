@@ -278,12 +278,22 @@ impl Heap {
         if size >= watch::LARGE {
             note_large_look(self);
         }
-        // One budget with the large blocks (memory/large.rs): the heap's blocks plus theirs.
-        if self.used.saturating_add(size).saturating_add(super::large::used()) > HEAP_MAX_SIZE {
+        // One budget with the large blocks (memory/large.rs): taken before the block is looked
+        // for, given back if none is found – never above the maximum, not even for a moment.
+        if !budget_take(size) {
             self.report_failure(size);
             return ptr::null_mut();
         }
+        let p = unsafe { self.allocate_room(size, align) };
+        if p.is_null() {
+            budget_give(size);
+        }
+        p
+    }
 
+    /// The block for `allocate` once its budget is taken: from the free list, or after the
+    /// heap grows; null if neither (the caller gives the budget back).
+    unsafe fn allocate_room(&mut self, size: usize, align: usize) -> *mut u8 {
         unsafe {
             let p = self.alloc_from_list(size, align);
             if !p.is_null() {
@@ -379,6 +389,8 @@ impl Heap {
                 self.shrink(node);
             }
         }
+        // The block is back on the free list (or unmapped): only now its budget.
+        budget_give(size);
     }
 }
 
@@ -390,6 +402,90 @@ pub struct KernelHeap;
 
 /// `Heap.used`, readable without the heap lock (`reserve` on syscall paths).
 static USED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+// ------------------------------------------------------------
+// The one budget: the heap's blocks plus the large blocks (memory/large.rs)
+// ------------------------------------------------------------
+//
+// Bytes the heap's blocks (the same `size` as `Heap.used`, blocks in the CPU lists included) and
+// the large blocks (their pages) take, within HEAP_MAX_SIZE.  Both take before they place a
+// block and give back only after the block's resources are free again.  The take is one
+// compare-exchange loop, so two CPUs can never both get the last bytes and the count is never
+// above the maximum, not even for a moment.  `Heap.used` and `large::USED` stay for the
+// measurement; at a quiet moment BUDGET = heap USED + large USED (MEM TEST, LARGE TEST).
+
+static BUDGET: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+/// The most the budget ever held (tests: never above HEAP_MAX_SIZE).
+static BUDGET_PEAK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+/// Gives back of more than was taken (a double give-back): restored and counted.
+static BUDGET_UNDERFLOW: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Takes `bytes` of the budget, or false when that would pass HEAP_MAX_SIZE.
+pub fn budget_take(bytes: usize) -> bool {
+    use core::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
+    let mut cur = BUDGET.load(Acquire);
+    loop {
+        // No overflow: cur never exceeds the maximum.
+        if bytes > HEAP_MAX_SIZE - cur.min(HEAP_MAX_SIZE) {
+            return false;
+        }
+        match BUDGET.compare_exchange_weak(cur, cur + bytes, AcqRel, Acquire) {
+            Ok(_) => {
+                BUDGET_PEAK.fetch_max(cur + bytes, Relaxed);
+                return true;
+            }
+            Err(now) => cur = now,
+        }
+    }
+}
+
+/// Gives `bytes` back – after the block's resources are free.  More than is taken (a double
+/// give-back) is restored and counted; a self-test kernel stops with its name.
+pub fn budget_give(bytes: usize) {
+    use core::sync::atomic::Ordering::{AcqRel, Relaxed};
+    let prev = BUDGET.fetch_sub(bytes, AcqRel);
+    if prev < bytes {
+        BUDGET.fetch_add(bytes, AcqRel);
+        BUDGET_UNDERFLOW.fetch_add(1, Relaxed);
+        #[cfg(selftest)]
+        panic!("heap: budget given back below zero ({} B back, {} B taken)", bytes, prev);
+    }
+}
+
+/// (the budget now, its peak, give-backs below zero) – tests and `[MEM]`.
+#[cfg_attr(not(selftest), allow(dead_code))]
+pub fn budget() -> (usize, usize, u64) {
+    use core::sync::atomic::Ordering::{Acquire, Relaxed};
+    (BUDGET.load(Acquire), BUDGET_PEAK.load(Relaxed), BUDGET_UNDERFLOW.load(Relaxed))
+}
+
+/// Tests: BUDGET = heap USED + large USED, read as BUDGET → heap → large → BUDGET (stable when
+/// both BUDGET reads agree), up to 10 tries 1 ms apart.  Ok on a stable equal read; Err with the
+/// numbers when every stable read differed; Err "no stable read" when none was stable.
+#[cfg(selftest)]
+pub fn budget_matches() -> Result<(), alloc::string::String> {
+    use core::sync::atomic::Ordering::Acquire;
+    let mut differ = None;
+    for k in 0..10 {
+        let b1 = BUDGET.load(Acquire);
+        let h = USED.load(Acquire);
+        let l = super::large::used();
+        let b2 = BUDGET.load(Acquire);
+        if b1 == b2 {
+            if b1 == h + l {
+                return Ok(());
+            }
+            differ = Some((b1, h, l));
+        }
+        if k < 9 {
+            crate::time::sleep_ms(1);
+        }
+    }
+    Err(match differ {
+        Some((b, h, l)) => alloc::format!("budget {} B ≠ heap {} B + large {} B", b, h, l),
+        None => alloc::string::String::from("no stable read of the budget in 10 tries"),
+    })
+}
 
 /// The part of the heap only the kernel itself may fill: programs are refused
 /// (ERROR_OUT_OF_MEMORY) before the heap gets this close to its maximum, so the
@@ -520,11 +616,6 @@ pub fn release_again(bytes: usize) {
 #[cfg_attr(not(selftest), allow(dead_code))]
 pub fn in_use() -> usize {
     USED.load(core::sync::atomic::Ordering::Acquire).saturating_sub(cached_bytes()) + super::large::used()
-}
-
-/// The heap's own blocks only (the large-block area adds its own to the one budget).
-pub fn heap_used() -> usize {
-    USED.load(core::sync::atomic::Ordering::Acquire)
 }
 
 /// Heap blocks in use (the CPU lists counted as free) plus everything promised – tests.

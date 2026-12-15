@@ -13,6 +13,9 @@
 #   nodomaininval    the stop skips INVALIDATE_IOMMU_PAGES of the domain -> IOMMU TEST 6
 #   requirefallback  mode require falls back to unprotected DMA          -> IOMMU MODES TEST
 #                    (DESO_IOMMU=require, enabling made to fail – case require-failed)
+#   unitsplain       the units' lock a plain SpinLock again (taken with and without the BKL)
+#                    -> the BKL rule check: "[LOCK] taken with and without the BKL: 'iommu units'"
+#                       (the run fails at its end, spin.rs note_bkl_mix)
 # 6 and 2/5 are checked on what the unit is told (the command log): QEMU's IOMMU does not have
 # to show stale translations for the missing invalidation to be caught.
 # Logs: logs/iommu-mutant-NAME.log (QEMU) and logs/iommu-mutants.out (the builds).
@@ -35,8 +38,9 @@ declare -A WANT=(
   [noquarantine]="frames quarantined (expected the buffer and the page tables)"
   [nodomaininval]="[IOMMU TEST] FAIL: stop of domain"
   [requirefallback]="[IOMMU MODES TEST] FAIL: mode require without a working IOMMU: dma_alloc must be ERROR_ACCESS_DENIED"
+  [unitsplain]="[LOCK] taken with and without the BKL: 'iommu units'"
 )
-MUTANTS="noattach noinval freefirst noquarantine nodomaininval requirefallback"
+MUTANTS="noattach noinval freefirst noquarantine nodomaininval requirefallback unitsplain"
 
 echo "control: self-test build without a mutant, IOMMU TEST alone ($ACCEL)..."
 if ! env -u DESO_IOMMU -u DESO_IOMMU_MUTANT ./build.sh --selftest >> "$OUT" 2>&1; then
@@ -83,9 +87,9 @@ if ! env -u DESO_IOMMU -u DESO_IOMMU_MUTANT ./build.sh --selftest >> "$OUT" 2>&1
   echo "FAIL - ./build.sh --selftest without a mutant"
   exit 1
 fi
-if [ "$FAILED" = 0 ] && [ "$CAUGHT" = 6 ]; then
-  echo "PASS - 6/6 mutants caught"
+if [ "$FAILED" = 0 ] && [ "$CAUGHT" = 7 ]; then
+  echo "PASS - 7/7 mutants caught"
   exit 0
 fi
-echo "FAIL - $CAUGHT/6 mutants caught (logs/iommu-mutant-*.log)"
+echo "FAIL - $CAUGHT/7 mutants caught (logs/iommu-mutant-*.log)"
 exit 1

@@ -4,7 +4,7 @@
 //
 // * Message: up to MSG_MAX bytes of data + up to MSG_HANDLES handles
 //   + the sender (pid) filled in by the kernel.  Queue: up to QUEUE_MAX messages.
-// * One lock per queue (SpinLock, level PROCESS – like a pipe); only queue
+// * One lock per queue (IrqSpinLock, level PROCESS); only queue
 //   operations happen under it.  Copying from / to the process – in the syscall, outside the lock.
 // * Waiting as in pipes: the condition is on atomics (`len`, `closed`), wakeup
 //   after a change – no lost wakeups; interrupted by kill / Ctrl+C (ERROR_INTERRUPTED).
@@ -30,7 +30,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use super::process::Handle;
 use super::waitset::Observers;
 use super::syscalls::{ERROR_WOULD_BLOCK, ERROR_BUSY, ERROR_INTERRUPTED, ERROR_OUT_OF_MEMORY, ERROR_CLOSED};
-use crate::sched::spin::{level, SpinLock};
+use crate::sched::spin::{level, IrqSpinLock, SpinLock};
 use crate::sched::sync::WaitQueue;
 
 /// Largest message (data bytes).
@@ -75,7 +75,9 @@ impl Drop for Channel {
 
 /// Incoming queue of one end.
 struct Inbox {
-    q: SpinLock<VecDeque<Message>>,
+    /// An `IrqSpinLock`: taken with the BKL and without it (BKL-free send / receive) – a
+    /// device interrupt taking the BKL must not come while it is held (ARCHITECTURE).
+    q: IrqSpinLock<VecDeque<Message>>,
     len: AtomicUsize,
     /// Messages in the queue that carry channel ends.
     chans: AtomicUsize,
@@ -93,7 +95,7 @@ struct Inbox {
 impl Inbox {
     fn new() -> Inbox {
         Inbox {
-            q: SpinLock::new("channel", level::PROCESS, VecDeque::new()),
+            q: IrqSpinLock::new("channel", level::PROCESS, VecDeque::new()),
             len: AtomicUsize::new(0),
             chans: AtomicUsize::new(0),
             closed: AtomicBool::new(false),
@@ -405,7 +407,7 @@ impl Drop for ChanEnd {
 /// a message with no data has no key (its data address is not unique) and is only counted.
 #[cfg(selftest)]
 pub mod watch {
-    use crate::sched::spin::{level, SpinLock};
+    use crate::sched::spin::{level, IrqSpinLock};
     use alloc::string::String;
     use alloc::vec::Vec;
 
@@ -421,7 +423,7 @@ pub mod watch {
     }
 
     const N: usize = 256;
-    static T: SpinLock<[Option<Entry>; N]> = SpinLock::new("channel watch", level::CHAN_WATCH, [None; N]);
+    static T: IrqSpinLock<[Option<Entry>; N]> = IrqSpinLock::new("channel watch", level::CHAN_WATCH, [None; N]);
     /// Messages not in the table: no data, or the table full.
     static UNTRACKED: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(0);
 

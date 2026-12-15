@@ -19,6 +19,10 @@ timings move by ±15% from run to run on the same build).
   bigger need shows up as a failed run; the heap is first-fit and fragments (no multi-MiB blocks in the kernel);
   details and what is not covered: [SECURITY](SECURITY.md)
 - splitting a 2 MiB direct-map page (map_mmio) is one-way – 4 KiB pages are not merged back later
+- a pipe's lock is taken with and without the BKL: a device interrupt on the CPU holding it can wait for the BKL
+  while the BKL holder waits for the pipe – a deadlock, rarely (the same as `iommu units` in v0.92.13); left for a
+  decision of its own (copying up to 64 KiB with interrupts off); the self-test check reports it as known. The check
+  covers plain spinlocks only, on the paths a run takes – no report does not prove every lock safe
 - the heap shrinks only from the end; large blocks (> 2 KiB) still under a single heap lock (address-ordered list, first-fit)
 - core TSCs are not synchronized (test laptop) – times measured on a single CPU (statistics, profile); no TSC synchronization
 - frame allocator: `alloc_frames(n)` is linear; no "below 4 GiB" zone for 32-bit DMA
@@ -324,6 +328,44 @@ timings move by ±15% from run to run on the same build).
 - soak leak checks compare kernel counters and handle counts at checkpoints (with tolerances: free frames 1 MiB,
   kernel heap 512 KiB, the console scrollback counted apart) – no per-allocation tracking like kmemleak; a slow leak
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
+
+---
+
+## v0.92.14 — 2026-12-15
+
+**Status: the deadlock between the BKL and `iommu units` fixed (`IrqSpinLock`); the rule "a spinlock taken with and
+without the BKL must be an IrqSpinLock" checked in self-test builds for plain spinlocks. With v0.92.13, freezes v0.92.**
+
+### Tests
+
+- First run of the check (2026-12-15): TCG and KVM 52/52 suites, failed only by the check – 7 more kernel lock kinds
+  taken with and without the BKL (fixed, `pipe` left as known – CHANGELOG); `unitsplain` not caught in the IOMMU-only
+  start; LOCK TEST 8/8 not repeatable in a loop. All three fixed.
+- TCG (2026-12-15): 761 s – **52/52 suites, 438 tests PASS**; short soak PASS (5 kills, leaks 0).
+- KVM (2026-12-15): 659 s – **52/52 suites, 438 tests PASS**; short soak PASS (5 kills, leaks 0). The `iommu units`
+  deadlock of v0.92.13 did not come back (one run – it was rare).
+- `iommu-mutants.sh` (KVM): **7/7 mutants caught** – `unitsplain` by the check (`'iommu units' (with at amdvi.rs:477,
+  without at amdvi.rs:804)`).
+- `LOOP=lock:20` (KVM): **20/20 rounds PASS**, 12.6 – 13.8 s a round.
+- KVM `[RESULT-SVC]`: `fact_user_ns` 1 063 157 (v0.92.13: 105 988 – 124 300); one sample, the other SVC numbers as
+  before – to watch in the next runs (the channel lock now keeps interrupts off while a message is queued).
+
+---
+
+## v0.92.13 — 2026-12-15
+
+**Status: one budget counter for the heap and the large-block area; the LOCK TEST diagnosis record written with
+interrupts off and tagged with the case's generation.**
+
+### Tests
+
+- First runs (2026-12-15): TCG and KVM 51/52 – MEM TEST 6's "budget back" asked for equality and the budget ended
+  528 B / 9216 B **lower** (the rest of the kernel freed its own memory meanwhile); now "below where it was + 128 KiB".
+- TCG (2026-12-15): 770 s – **52/52 suites, 437 tests PASS**; short soak PASS (5 kills, leaks 0).
+- KVM (2026-12-15): **panic** – `spinlock 'iommu units': deadlock` during SCREEN TEST; an old deadlock between the BKL
+  and the IOMMU lock (not on any path v0.92.13 changed) – fixed in v0.92.14.
+- `mem-mutants.sh` (KVM): **19/19 mutants caught** (control: LARGE TEST 11/11, MEM TEST 6/6).
+- `LOOP=lock:20` (KVM): **20/20 rounds PASS**, 12.6 – 13.8 s a round.
 
 ---
 

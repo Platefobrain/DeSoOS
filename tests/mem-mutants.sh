@@ -8,15 +8,15 @@
 # Then for each mutant (DESO_MEM_MUTANT, build.sh – the kernel gets it) a self-test build and one
 # short QEMU start with fw_cfg opt/deso/phase = "mem" (only MEM TEST); it must FAIL, with the
 # expected line:
-#   noadmit        the gate lets every call through            -> MEM TEST 2/5 (gated calls not refused)
-#   noreserve      the check forgets what is already promised  -> MEM TEST 4/5 (a grant above the line)
-#   leakreserve    a killed call's ticket is never given back  -> MEM TEST 5/5 (still promised)
-#   doublerelease  a killed call's ticket is given back twice  -> MEM TEST 5/5 (underflow)
-#   ungated        the kernel treats write as `none`           -> MEM TEST 2/5 (write not refused)
-#   smallquota     the kernel's quota of write is 16 KiB       -> MEM TEST 3/5 (control C: over quota)
-#   sleepheld      wait holds 4 KiB while it sleeps            -> MEM TEST 3/5 (bounded off the CPU)
-#   bigbounded     the kernel's quota of close is 1 MiB        -> MEM TEST 3/5 (the table's bounded sum)
-#   holdwait       a waiting call keeps its ticket             -> MEM TEST 5/5 (promised while 1000 wait)
+#   noadmit        the gate lets every call through            -> MEM TEST 2/6 (gated calls not refused)
+#   noreserve      the check forgets what is already promised  -> MEM TEST 4/6 (a grant above the line)
+#   leakreserve    a killed call's ticket is never given back  -> MEM TEST 5/6 (still promised)
+#   doublerelease  a killed call's ticket is given back twice  -> MEM TEST 5/6 (underflow)
+#   ungated        the kernel treats write as `none`           -> MEM TEST 2/6 (write not refused)
+#   smallquota     the kernel's quota of write is 16 KiB       -> MEM TEST 3/6 (control C: over quota)
+#   sleepheld      wait holds 4 KiB while it sleeps            -> MEM TEST 3/6 (bounded off the CPU)
+#   bigbounded     the kernel's quota of close is 1 MiB        -> MEM TEST 3/6 (the table's bounded sum)
+#   holdwait       a waiting call keeps its ticket             -> MEM TEST 5/6 (promised while 1000 wait)
 # and the large-block area (memory/large.rs; LARGE TEST runs first in the same start):
 #   nolargepath      large blocks still from the heap            -> LARGE TEST 1/11 (8 MiB not from the area)
 #   leaklarge        frames not handed back                      -> LARGE TEST 2/11 (frames not back)
@@ -27,6 +27,7 @@
 #   flushlocked      the shootdown with the area lock held       -> LARGE TEST 4/11 (with the area lock held)
 #   noalign          alignment above 4 KiB ignored               -> LARGE TEST 8/11 (align 2097152)
 #   norollback       a failed mapping not rolled back            -> LARGE TEST 6/11 (not rolled back)
+#   budgetskip       the area's blocks outside the one budget    -> MEM TEST 6/6 (budget ≠ heap + large)
 # Logs: logs/mem-mutant-NAME.log (QEMU) and logs/mem-mutants.out (the builds).  A mutant not caught
 # (a time-out included), or a failed control start, also keeps logs/mem-mutant-NAME-FAIL-DATE-TIME.log,
 # which the next run does not overwrite.
@@ -104,8 +105,9 @@ declare -A WANT=(
   [flushlocked]="shootdowns with the area lock held: 1"
   [noalign]="align 2097152: at"
   [norollback]="[LARGE TEST] FAIL: 6/11 not rolled back"
+  [budgetskip]="all blocks held: budget "
 )
-ALL="noadmit noreserve leakreserve doublerelease ungated smallquota sleepheld bigbounded holdwait nolargepath leaklarge noflush freebeforeflush noguard doublecount flushlocked noalign norollback"
+ALL="noadmit noreserve leakreserve doublerelease ungated smallquota sleepheld bigbounded holdwait nolargepath leaklarge noflush freebeforeflush noguard doublecount flushlocked noalign norollback budgetskip"
 MUTANTS="${*:-$ALL}"
 for m in $MUTANTS; do
   [ -n "${WANT[$m]:-}" ] || { echo "unknown mutant: $m ($ALL)"; exit 1; }
@@ -120,14 +122,14 @@ if ! env -u DESO_MEM_MUTANT ./build.sh --selftest >> "$OUT" 2>&1; then
 fi
 run_mem logs/mem-mutant-none.log
 CODE=$?
-if [ "$CODE" != 33 ] || [ "$(grep -ac "^\[MEM TEST\] [0-9]/5 .* PASS" logs/mem-mutant-none.log)" != 5 ] || [ "$(grep -ac "^\[LARGE TEST\] [0-9]*/11 .* PASS" logs/mem-mutant-none.log)" != 11 ]; then
+if [ "$CODE" != 33 ] || [ "$(grep -ac "^\[MEM TEST\] [0-9]/6 .* PASS" logs/mem-mutant-none.log)" != 6 ] || [ "$(grep -ac "^\[LARGE TEST\] [0-9]*/11 .* PASS" logs/mem-mutant-none.log)" != 11 ]; then
   grep -a -E "\[(MEM|LARGE) TEST\]|\[MEM\] (over|none|bounded|kernel task|interrupts|a gated)|FAIL|panic|PANIC" logs/mem-mutant-none.log | head -n 20 | cut -c1-300
   echo "FAIL - the control start without a mutant did not pass (QEMU code $CODE, logs/mem-mutant-none.log)"
   keep="logs/mem-mutant-none-FAIL-$(date +%Y%m%d-%H%M%S).log"
   cp logs/mem-mutant-none.log "$keep" && echo "kept: $keep"
   exit 1
 fi
-echo "control: LARGE TEST 11/11 and MEM TEST 5/5 PASS"
+echo "control: LARGE TEST 11/11 and MEM TEST 6/6 PASS"
 
 FAILED=0
 CAUGHT=0

@@ -167,7 +167,7 @@ pub fn self_test() {
     let still_off = !interrupts::are_enabled();
     interrupts::enable();
     check!(still_off, "IrqSpinLock turned interrupts on (they were off)");
-    serial_println!("[LOCK TEST] 1/7 SpinLock/IrqSpinLock: guard, preemption off, IF restored PASS");
+    serial_println!("[LOCK TEST] 1/8 SpinLock/IrqSpinLock: guard, preemption off, IF restored PASS");
 
     // 2. Detecting rule violations (no panic – RawSpin::check).
     {
@@ -199,7 +199,7 @@ pub fn self_test() {
         check!(rec == Err(LockError::Recursive), "interrupt handler: recursion not detected");
         check!(OUTER.raw().check().is_err(), "task context: order violation must still be detected");
     }
-    serial_println!("[LOCK TEST] 2/7 lock order and recursion detected (lockdep-lite; in an interrupt only against interrupt locks) PASS");
+    serial_println!("[LOCK TEST] 2/8 lock order and recursion detected (lockdep-lite; in an interrupt only against interrupt locks) PASS");
 
     // 3. Mutual exclusion across multiple CPUs, without the BKL.
     let n = smp::online_count();
@@ -218,7 +218,7 @@ pub fn self_test() {
     check!(total == k as u64 * ROUNDS, "lost updates: {} != {}", total, k as u64 * ROUNDS);
     check!(n == 1 || seen >= 2, "spinlock tasks ran on only {} CPU", seen);
     serial_println!(
-        "[LOCK TEST] 3/7 {} tasks x {} increments without BKL = {} (CPUs {}, {} contended) PASS",
+        "[LOCK TEST] 3/8 {} tasks x {} increments without BKL = {} (CPUs {}, {} contended) PASS",
         k,
         ROUNDS,
         total,
@@ -239,9 +239,9 @@ pub fn self_test() {
         let (_, _, dl1) = spin::stats();
         check!(dl1 == dl0 + 1, "deadlock report count {} -> {}", dl0, dl1);
         check!(wait_for(2_000, || DONE.load(Ordering::SeqCst) == 1), "holder did not finish");
-        serial_println!("[LOCK TEST] 4/7 deadlock detector: holder CPU {} and site reported PASS", HOLD_CPU.load(Ordering::SeqCst));
+        serial_println!("[LOCK TEST] 4/8 deadlock detector: holder CPU {} and site reported PASS", HOLD_CPU.load(Ordering::SeqCst));
     } else {
-        serial_println!("[LOCK TEST] 4/7 deadlock detector skipped (1 CPU) PASS");
+        serial_println!("[LOCK TEST] 4/8 deadlock detector skipped (1 CPU) PASS");
     }
 
     // 5. BKL: a context without the BKL stays without it after an interrupt; stats work.
@@ -261,7 +261,7 @@ pub fn self_test() {
     check!(ok, "BKL still held after an interrupt in a BKL-free section");
     check!(bkl::held(), "BKL not taken back after bkl::unlocked");
     check!(a1 > a0, "BKL statistics not counting");
-    serial_println!("[LOCK TEST] 5/7 BKL-free section stays BKL-free across interrupts, {} BKL takes counted PASS", a1 - a0);
+    serial_println!("[LOCK TEST] 5/8 BKL-free section stays BKL-free across interrupts, {} BKL takes counted PASS", a1 - a0);
 
     // 6. Hang watchdog: the PIT clock stops (IRQ0 masked for more than
     //    10 s) – some CPU must report it (NMI collects the RIPs).  This CPU
@@ -283,11 +283,11 @@ pub fn self_test() {
         let hpet = crate::arch::x86_64::clock::hpet();
         check!(!hpet || probes1 > probes0, "no gap probe NMI during a 10 s PIT gap");
         serial_println!(
-            "[LOCK TEST] 6/7 lockup watchdog: stopped PIT clock reported with NMI RIPs; gap probe caught CPU 0 at {:#x} PASS",
+            "[LOCK TEST] 6/8 lockup watchdog: stopped PIT clock reported with NMI RIPs; gap probe caught CPU 0 at {:#x} PASS",
             rip
         );
     } else {
-        serial_println!("[LOCK TEST] 6/7 lockup watchdog skipped (1 CPU) PASS");
+        serial_println!("[LOCK TEST] 6/8 lockup watchdog skipped (1 CPU) PASS");
     }
 
     // 7. Who holds a lock, and whether the holder's CPU works – judged by the last window of
@@ -371,16 +371,52 @@ pub fn self_test() {
             check!(RW.state() == (false, 0), "{}: RW not free afterwards: {:?}", what, RW.state());
         }
         serial_println!(
-            "[LOCK TEST] 7/7 lock holders: rule {} cases, window {} cases; rwlock writer, reader (ran), writer with interrupts off and a writer that stopped after working (did nothing) reported PASS",
+            "[LOCK TEST] 7/8 lock holders: rule {} cases, window {} cases; rwlock writer, reader (ran), writer with interrupts off and a writer that stopped after working (did nothing) reported PASS",
             rule.unwrap_or(0),
             window.unwrap_or(0)
         );
     } else {
         serial_println!(
-            "[LOCK TEST] 7/7 lock holders: rule {} cases, window {} cases; reports skipped (1 CPU) PASS",
+            "[LOCK TEST] 7/8 lock holders: rule {} cases, window {} cases; reports skipped (1 CPU) PASS",
             rule.unwrap_or(0),
             window.unwrap_or(0)
         );
+    }
+
+    // 8. The rule "a plain SpinLock taken with and without the BKL must be an IrqSpinLock" is
+    //    checked: A with the BKL and without it with IF = 1 – one report, counted as a test lock
+    //    (never as a kernel lock); B with the BKL and without it only with IF = 0, C only with
+    //    the BKL – no report.
+    {
+        // New locks each run (LOOP=lock:N): a lock remembers how it was taken.
+        let mix_a: SpinLock<u32> = SpinLock::new("test-mix-a", level::TEST_OUTER, 0);
+        let mix_b: SpinLock<u32> = SpinLock::new("test-mix-b", level::TEST_OUTER, 0);
+        let mix_c: SpinLock<u32> = SpinLock::new("test-mix-c", level::TEST_OUTER, 0);
+        let (k0, _, t0) = spin::bkl_mixed();
+        bkl::with(|| {
+            *mix_a.lock() += 1;
+            *mix_b.lock() += 1;
+            *mix_c.lock() += 1;
+        });
+        check!(!mix_a.raw().bkl_mix_reported(), "8/8 test-mix-a reported after one kind of taking only");
+        let if_on = bkl::unlocked(|| {
+            let on = !bkl::held() && interrupts::are_enabled();
+            *mix_a.lock() += 1;
+            interrupts::without_interrupts(|| *mix_b.lock() += 1);
+            on
+        });
+        check!(if_on, "8/8 bkl::unlocked: still the BKL or interrupts off");
+        let (k1, _, t1) = spin::bkl_mixed();
+        // Taken again both ways: no second report.
+        bkl::with(|| *mix_a.lock() += 1);
+        bkl::unlocked(|| *mix_a.lock() += 1);
+        let (k2, _, t2) = spin::bkl_mixed();
+        check!(mix_a.raw().bkl_mix_reported(), "8/8 test-mix-a (with and without the BKL, IF = 1) not reported");
+        check!(t1 == t0 + 1 && t2 == t1, "8/8 test locks reported {} -> {} -> {} (one expected, once)", t0, t1, t2);
+        check!(k1 == k0 && k2 == k0, "8/8 the test lock counted as a kernel lock: {} -> {} -> {}", k0, k1, k2);
+        check!(!mix_b.raw().bkl_mix_reported(), "8/8 test-mix-b reported (without the BKL only with IF = 0)");
+        check!(!mix_c.raw().bkl_mix_reported(), "8/8 test-mix-c reported (only with the BKL)");
+        serial_println!("[LOCK TEST] 8/8 BKL rule check: with and without the BKL (IF = 1) reported once as a test lock; with IF = 0 only, or with the BKL only, not reported PASS");
     }
 
     crate::selftest::pass();

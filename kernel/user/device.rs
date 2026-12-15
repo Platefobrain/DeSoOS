@@ -17,14 +17,16 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use super::waitset::Observers;
 use crate::arch::x86_64::msi;
 use crate::drivers::pci::{self, Bar, Device};
-use crate::sched::spin::{level, SpinLock};
+use crate::sched::spin::{level, IrqSpinLock};
 
 pub struct DevClaim {
     index: usize,
     /// The device's DMA buffers (and their total size) – they live as long as the
     /// claim: the device could write to a buffer the service has already closed – and its
-    /// IOMMU domain (None: no working IOMMU; the buffers are then not isolated).
-    dma: SpinLock<(Vec<Arc<super::shm::ShmObj>>, u64, Option<crate::iommu::amdvi::Domain>)>,
+    /// IOMMU domain (None: no working IOMMU; the buffers are then not isolated).  An
+    /// `IrqSpinLock`: taken with the BKL (dma_alloc) and without it (drop); a buffer is made
+    /// and zeroed outside it (`dma_alloc`).
+    dma: IrqSpinLock<(Vec<Arc<super::shm::ShmObj>>, u64, Option<crate::iommu::amdvi::Domain>)>,
     /// Bound interrupt (one per device).
     irq: AtomicBool,
     /// The device was granted bus mastering (MSI, later DMA) – on
@@ -57,7 +59,7 @@ impl DevClaim {
         }
         Ok(DevClaim {
             index,
-            dma: SpinLock::new("dma-buffers", level::PROCESS, (Vec::new(), 0, domain)),
+            dma: IrqSpinLock::new("dma-buffers", level::PROCESS, (Vec::new(), 0, domain)),
             irq: AtomicBool::new(false),
             bus_master: AtomicBool::new(false),
         })
@@ -110,19 +112,35 @@ impl DevClaim {
         }
         let len = size.div_ceil(4096) * 4096;
         let limit = if bits >= 64 { u64::MAX } else { 1u64 << bits };
+        // 1. Under the lock: the decision and room in the device's limit, reserved – two calls
+        // at once cannot pass it together.
+        {
+            let mut dma = self.dma.lock();
+            // The one place that decides whether this device gets DMA: isolated (a domain),
+            // unprotected (no IOMMU, mode auto / off), or denied (mode require) – no other path.
+            if dma.2.is_none() && !crate::iommu::unprotected_dma_allowed() {
+                return Err(ERROR_ACCESS_DENIED);
+            }
+            if dma.1 + len > DMA_DEV_MAX {
+                return Err(ERROR_OUT_OF_MEMORY);
+            }
+            dma.1 += len;
+        }
+        // 2. Without it: the frames and their zeroing (up to 2 MiB – not with interrupts off).
+        // The claim cannot be dropped meanwhile (the caller holds it), so the buffer always
+        // reaches the list below and `drop` always sees it.
+        let buf = match super::shm::ShmObj::new_dma(len, limit) {
+            Ok(b) => b,
+            Err(e) => {
+                self.dma.lock().1 -= len;
+                return Err(e);
+            }
+        };
+        // 3. Under it again: on the list, then mapped.  Kept even if mapping fails (counted, its
+        // pages mapped so far point only into it): freed only after the claim (and its domain)
+        // is gone.
         let mut dma = self.dma.lock();
-        // The one place that decides whether this device gets DMA: isolated (a domain),
-        // unprotected (no IOMMU, mode auto / off), or denied (mode require) – no other path.
-        if dma.2.is_none() && !crate::iommu::unprotected_dma_allowed() {
-            return Err(ERROR_ACCESS_DENIED);
-        }
-        if dma.1 + len > DMA_DEV_MAX {
-            return Err(ERROR_OUT_OF_MEMORY);
-        }
-        let buf = super::shm::ShmObj::new_dma(len, limit)?;
-        // Kept even if mapping fails: freed only after the claim (and its domain) is gone.
         dma.0.push(buf.clone());
-        dma.1 += len;
         if let Some(domain) = dma.2.as_mut() {
             if let Err(e) = crate::iommu::amdvi::map(domain, buf.dma_phys().unwrap_or(0), len) {
                 crate::serial_println!("[IOMMU] {}: mapping a DMA buffer failed: {}", self.dev().address, e);
@@ -146,6 +164,13 @@ impl DevClaim {
     #[cfg(selftest)]
     pub fn domain_id(&self) -> Option<u16> {
         self.dma.lock().2.as_ref().map(|d| d.id)
+    }
+
+    /// Self-test: (buffers on the list, their sizes summed, the limit counter) – read together.
+    #[cfg(selftest)]
+    pub fn dma_counts(&self) -> (usize, u64, u64) {
+        let dma = self.dma.lock();
+        (dma.0.len(), dma.0.iter().map(|b| b.len()).sum(), dma.1)
     }
 }
 

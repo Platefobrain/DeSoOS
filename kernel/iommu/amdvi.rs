@@ -23,14 +23,19 @@
 // device passed through, or off as before.  Never half on.
 //
 // One lock (`UNITS`, level IOMMU – a leaf: MMIO, memory, allocation allowed above it) covers
-// the units: commands are written, the tail moved and the completion awaited under it.
+// the units: commands are written, the tail moved and the completion awaited under it.  An
+// `IrqSpinLock`: it is taken with the BKL (syscalls – dma_alloc → map, dev_claim → attach) and
+// without it (DevClaim::drop → detach, the event task), and with interrupts on a device
+// interrupt on the holder's CPU took the BKL while the BKL holder waited for this lock – a
+// deadlock (KVM, v0.92.13).  Nothing under it waits for an interrupt: COMPLETION_WAIT only
+// stores to memory, the time limits count HPET / TSC, not ticks.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::memory::{alloc_frames, free_frames, phys_to_virt};
-use crate::sched::spin::{level, SpinLock};
+use crate::sched::spin::{level, IrqSpinLock};
 use crate::serial_println;
 
 // Registers.
@@ -153,7 +158,11 @@ struct Hw {
     sequence: Option<u64>,
 }
 
-static UNITS: SpinLock<Vec<Hw>> = SpinLock::new("iommu units", level::IOMMU, Vec::new());
+#[cfg(not(iommu_mutant = "unitsplain"))]
+static UNITS: IrqSpinLock<Vec<Hw>> = IrqSpinLock::new("iommu units", level::IOMMU, Vec::new());
+// Mutant (tests/iommu-mutants.sh): the plain SpinLock again – the BKL rule check reports it.
+#[cfg(iommu_mutant = "unitsplain")]
+static UNITS: crate::sched::spin::SpinLock<Vec<Hw>> = crate::sched::spin::SpinLock::new("iommu units", level::IOMMU, Vec::new());
 
 /// Faults seen in the event log (all units) and the last one (for tests and `iommu`).
 static FAULTS: AtomicU64 = AtomicU64::new(0);
@@ -231,6 +240,10 @@ impl Deadline {
 /// Self-test hook: `map` fails before its N-th page (0 = off).
 #[cfg(selftest)]
 pub static MAP_FAIL_AT: AtomicU64 = AtomicU64::new(0);
+/// Self-test hook: only this task's `map` fails (0 = any task) – IOMMU TEST 9 maps from a
+/// second task at the same time.
+#[cfg(selftest)]
+pub static MAP_FAIL_TASK: AtomicU64 = AtomicU64::new(0);
 
 impl Hw {
     fn deadline(&self) -> Deadline {
@@ -623,7 +636,9 @@ const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 /// First DomainID for services (1 = passed through, 2 = blocked).
 const FIRST_DOMAIN: u16 = 3;
 
-static DOMAIN_IDS: SpinLock<Vec<u64>> = SpinLock::new("iommu domain ids", level::IOMMU_IDS, Vec::new());
+/// An `IrqSpinLock` for the same reason as `UNITS`: taken in `attach` (with the BKL, under
+/// `UNITS`) and in `detach` after `UNITS` is let go (without the BKL).
+static DOMAIN_IDS: IrqSpinLock<Vec<u64>> = IrqSpinLock::new("iommu domain ids", level::IOMMU_IDS, Vec::new());
 static DOMAINS_LIVE: AtomicU64 = AtomicU64::new(0);
 static TABLE_FRAMES_LIVE: AtomicU64 = AtomicU64::new(0);
 static MAPPED_PAGES_LIVE: AtomicU64 = AtomicU64::new(0);
@@ -745,7 +760,8 @@ pub fn map(d: &mut Domain, phys: u64, len: u64) -> Result<(), &'static str> {
         #[cfg(selftest)]
         {
             nth += 1;
-            if MAP_FAIL_AT.load(Ordering::SeqCst) == nth {
+            let task = MAP_FAIL_TASK.load(Ordering::SeqCst);
+            if MAP_FAIL_AT.load(Ordering::SeqCst) == nth && (task == 0 || task == crate::sched::current_id()) {
                 return Err("test hook");
             }
         }

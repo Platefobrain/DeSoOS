@@ -30,7 +30,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::drivers::pci;
-use crate::sched::spin::{level, SpinLock};
+use crate::sched::spin::{level, IrqSpinLock, SpinLock};
 use crate::serial_println;
 
 /// The build switch.
@@ -308,7 +308,8 @@ fn event_task(_: usize) {
 static LOOKUP_OVERRIDE: SpinLock<Vec<(pci::Address, ivrs::Lookup)>> = SpinLock::new("iommu lookup hook", level::IOMMU, Vec::new());
 
 /// Requester IDs (unit, seen) that have a domain now – a group is handed out whole once.
-static SEEN_IN_USE: SpinLock<Vec<(usize, u16)>> = SpinLock::new("iommu seen ids", level::IOMMU, Vec::new());
+/// An `IrqSpinLock`: claims take it with the BKL, `DevClaim::drop` → `release_device` without.
+static SEEN_IN_USE: IrqSpinLock<Vec<(usize, u16)>> = IrqSpinLock::new("iommu seen ids", level::IOMMU, Vec::new());
 /// Buffers of devices whose stop was not confirmed – never freed.
 static QUARANTINE: SpinLock<Vec<alloc::sync::Arc<crate::user::shm::ShmObj>>> = SpinLock::new("iommu quarantine", level::IOMMU, Vec::new());
 static QUARANTINED_FRAMES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
@@ -829,7 +830,9 @@ fn claim_edu(a: pci::Address) -> Result<(crate::user::device::DevClaim, Edu, all
         return Err(alloc::format!("{} claimed without a domain", a));
     }
     let e = edu_regs(&claim)?;
-    let buf = claim.dma_alloc(4096, 28).map_err(|e| alloc::format!("dma_alloc for {}: {}", a, e))?;
+    // With the BKL, as the dma_alloc syscall (IOMMU TEST 5 ends the claim without it – the
+    // `iommu units` lock is then taken both ways; the mutant unitsplain must be reported).
+    let buf = crate::sched::bkl::with(|| claim.dma_alloc(4096, 28)).map_err(|e| alloc::format!("dma_alloc for {}: {}", a, e))?;
     let phys = buf.dma_phys().unwrap_or(0);
     Ok((claim, e, buf, phys))
 }
@@ -883,9 +886,18 @@ fn isolation_check(a: pci::Address, id: u16) -> Result<String, String> {
     crate::memory::free_frame(f);
     // Only the claim holds the buffer now: it must stay allocated until the unit confirmed.
     drop(buf);
-    drop(claim);
+    // The claim ends without the BKL with interrupts on – the path of the KVM deadlock
+    // (DevClaim::drop -> detach), while dma_alloc above ran with it.
+    let unlocked = crate::sched::bkl::unlocked(|| {
+        let on = !crate::sched::bkl::held() && crate::arch::x86_64::interrupts::are_enabled();
+        drop(claim);
+        on
+    });
     if amdvi::FREED_WHILE_MAPPED.load(core::sync::atomic::Ordering::SeqCst) {
         return Err(String::from("a DMA buffer was freed while its domain still mapped it (before the stop was confirmed)"));
+    }
+    if !unlocked {
+        return Err(String::from("the claim's end ran with the BKL or interrupts off (the test needs it without)"));
     }
     r
 }
@@ -998,6 +1010,39 @@ fn alias_check(a: pci::Address, b: pci::Address, id: u16) -> Result<(), String> 
     r
 }
 
+/// IOMMU TEST 9: the second task's dma_alloc calls on the test's claim (a pointer – the test
+/// waits for the task to end before the claim goes): (ok, ERROR_OUT_OF_MEMORY, other).
+#[cfg(selftest)]
+static P9_CLAIM: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+#[cfg(selftest)]
+static P9_RUN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+#[cfg(selftest)]
+static P9_DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+#[cfg(selftest)]
+static P9_COUNT: [core::sync::atomic::AtomicU64; 3] = [const { core::sync::atomic::AtomicU64::new(0) }; 3];
+/// At most this many buffers (64 × 4 KiB – far below the 16 MiB limit: the claim's next
+/// buffer must still fit).
+#[cfg(selftest)]
+const P9_MAX: u64 = 64;
+
+#[cfg(selftest)]
+fn p9_task(_: usize) {
+    use core::sync::atomic::Ordering::SeqCst;
+    crate::sched::bkl::unlocked(|| {
+        // SAFETY: the test keeps the claim alive until P9_DONE (it waits for it).
+        let claim = unsafe { &*(P9_CLAIM.load(SeqCst) as *const crate::user::device::DevClaim) };
+        while P9_RUN.load(SeqCst) && P9_COUNT[0].load(SeqCst) < P9_MAX {
+            match claim.dma_alloc(4096, 28) {
+                Ok(_) => P9_COUNT[0].fetch_add(1, SeqCst),
+                Err(crate::user::syscalls::ERROR_OUT_OF_MEMORY) => P9_COUNT[1].fetch_add(1, SeqCst),
+                Err(_) => P9_COUNT[2].fetch_add(1, SeqCst),
+            };
+            core::hint::spin_loop();
+        }
+    });
+    P9_DONE.store(true, SeqCst);
+}
+
 #[cfg(selftest)]
 fn partial_map_check(a: pci::Address) -> Result<String, String> {
     use core::sync::atomic::Ordering::SeqCst;
@@ -1008,15 +1053,58 @@ fn partial_map_check(a: pci::Address) -> Result<String, String> {
         if !claim.isolated() {
             return Err(alloc::format!("{} claimed without a domain", a));
         }
-        amdvi::MAP_FAIL_AT.store(3, SeqCst);
-        let bad = claim.dma_alloc(4 * 4096, 28);
-        amdvi::MAP_FAIL_AT.store(0, SeqCst);
+        // A second task takes 4 KiB buffers of the same claim meanwhile (dma_alloc's buffer is
+        // made outside the claim's lock – two calls at once); the failing mapping only in ours.
+        P9_CLAIM.store(&claim as *const _ as usize, SeqCst);
+        P9_RUN.store(true, SeqCst);
+        for c in &P9_COUNT {
+            c.store(0, SeqCst);
+        }
+        let two = crate::sched::spawn("t-dma-par", p9_task, 0).is_ok();
+        if !two {
+            P9_RUN.store(false, SeqCst);
+            return Err(String::from("spawn of the second dma_alloc task"));
+        }
+        // Let it start (it counts every call).
+        let t0 = crate::time::ticks();
+        while P9_COUNT[0].load(SeqCst) + P9_COUNT[1].load(SeqCst) + P9_COUNT[2].load(SeqCst) == 0 && crate::time::ticks() < t0 + 2_000 {
+            crate::sched::yield_now();
+        }
+        let bad = crate::sched::bkl::unlocked(|| {
+            amdvi::MAP_FAIL_TASK.store(crate::sched::current_id(), SeqCst);
+            amdvi::MAP_FAIL_AT.store(3, SeqCst);
+            let bad = claim.dma_alloc(4 * 4096, 28);
+            amdvi::MAP_FAIL_AT.store(0, SeqCst);
+            amdvi::MAP_FAIL_TASK.store(0, SeqCst);
+            bad
+        });
+        let t1 = crate::time::ticks();
+        while crate::time::ticks() < t1 + 200 && P9_COUNT[0].load(SeqCst) < P9_MAX {
+            crate::sched::yield_now();
+        }
+        P9_RUN.store(false, SeqCst);
+        let t2 = crate::time::ticks();
+        while !P9_DONE.load(SeqCst) && crate::time::ticks() < t2 + 5_000 {
+            crate::sched::yield_now();
+        }
+        if !P9_DONE.swap(false, SeqCst) {
+            return Err(String::from("the second dma_alloc task did not end"));
+        }
         if bad.as_ref().err() != Some(&crate::user::syscalls::ERROR_OUT_OF_MEMORY) {
             return Err(alloc::format!("a buffer whose mapping failed must be ERROR_OUT_OF_MEMORY, got {:?}", bad.as_ref().map(|b| b.dma_phys())));
         }
+        let (ok, oom, other) = (P9_COUNT[0].load(SeqCst), P9_COUNT[1].load(SeqCst), P9_COUNT[2].load(SeqCst));
+        if other != 0 {
+            return Err(alloc::format!("the second task's dma_alloc: {} ok, {} ERROR_OUT_OF_MEMORY, {} other errors (none expected)", ok, oom, other));
+        }
+        let (n, sum, counter) = claim.dma_counts();
+        let want = 4 * 4096 + ok * 4096;
+        if counter != sum || sum != want || n as u64 != 1 + ok || counter > crate::user::device::DMA_DEV_MAX {
+            return Err(alloc::format!("the claim's buffers: {} on the list, {} B summed, the limit counter {} B; expected {} buffers, {} B (limit {} B)", n, sum, counter, 1 + ok, want, crate::user::device::DMA_DEV_MAX));
+        }
         let mid = amdvi::domain_stats();
-        if mid.0 != before.0 + 1 || mid.2 != before.2 + 2 {
-            return Err(alloc::format!("after the failed mapping: domains / tables / pages {:?}, were {:?} (expected one domain and the 2 pages mapped before the failure)", mid, before));
+        if mid.0 != before.0 + 1 || mid.2 != before.2 + 2 + ok {
+            return Err(alloc::format!("after the failed mapping: domains / tables / pages {:?}, were {:?} (expected one domain, the 2 pages mapped before the failure and {} of the second task)", mid, before, ok));
         }
         // The claim keeps working: a new buffer, edu's DMA through it.
         let e = edu_regs(&claim)?;
@@ -1029,7 +1117,11 @@ fn partial_map_check(a: pci::Address) -> Result<String, String> {
             return Err(String::from("edu's DMA through a new buffer did not work after the failed mapping"));
         }
         drop(buf);
-        Ok(alloc::format!("ERROR_OUT_OF_MEMORY, 2 of 4 pages counted, the claim's next buffer works"))
+        let cpus = if crate::arch::x86_64::smp::online_count() > 1 { "" } else { ", 1 CPU" };
+        Ok(alloc::format!(
+            "ERROR_OUT_OF_MEMORY, 2 of 4 pages counted, meanwhile {} buffers of a second task ({} at the limit{}) - list, limit and pages agree; the claim's next buffer works",
+            ok, oom, cpus
+        ))
     })();
     drop(claim);
     let r = r?;

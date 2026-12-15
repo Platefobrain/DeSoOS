@@ -36,7 +36,7 @@ use core::fmt::Write;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::process::{kind, rights, Fd, Handle};
-use crate::sched::spin::{level, SpinLock};
+use crate::sched::spin::{level, IrqSpinLock};
 
 /// Handle slots per process (the syscall layer allows numbers 0..64).
 pub const SLOTS: usize = 64;
@@ -412,8 +412,9 @@ struct Log {
     next: usize,
 }
 
-/// Leaf lock: nothing is taken or allocated under it.
-static LOG: SpinLock<Log> = SpinLock::new("dcp-audit", level::EXIT_LOG + 1, Log { entries: [None; AUDIT_LOG], next: 0 });
+/// Leaf lock: nothing is taken or allocated under it.  An `IrqSpinLock`: refusals are
+/// recorded with the BKL and without it.
+static LOG: IrqSpinLock<Log> = IrqSpinLock::new("dcp-audit", level::EXIT_LOG + 1, Log { entries: [None; AUDIT_LOG], next: 0 });
 static REFUSALS: AtomicU64 = AtomicU64::new(0);
 
 /// All refusals since boot (tests).
