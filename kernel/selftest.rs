@@ -124,7 +124,7 @@ pub fn finish() -> bool {
     // fails the run (its name is in a `[LOCK] taken with and without the BKL` line above);
     // test locks (LOCK TEST 8/8) do not.
     let (mixed, known, mixed_test) = crate::sched::spin::bkl_mixed();
-    serial_println!("[LOCK] mixed BKL locks: {} (kernel), {} (known: pipe), {} (tests)", mixed, known, mixed_test);
+    serial_println!("[LOCK] mixed BKL locks: {} (kernel), {} (known), {} (tests)", mixed, known, mixed_test);
     if mixed != 0 {
         let names = crate::sched::spin::bkl_mixed_names();
         let mut list = alloc::string::String::new();

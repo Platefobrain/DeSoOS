@@ -65,12 +65,23 @@ pub fn self_test() {
     serial_println!("[FILE TEST] 1/9 dup, dup2, seek, shared position (also with a spawned child): {} PASS", out.trim());
 
     // 2. Pipes: read / write, end of data, ERROR_CLOSED, 200 KiB through cat,
-    // child output through a pipe, a waiting reader.
-    let r = run("/bin/pipetest", &["pipetest"], 20_000);
+    // child output through a pipe, a waiting reader; chunk edges (4 KiB chunks), a full pipe
+    // in small writes, two writers at once, throughput.
+    use core::sync::atomic::Ordering::Relaxed as R;
+    let (kb_p0, _) = super::kbuf::stats();
+    let (unused0, retry0) = (super::pipe::PREPARED_UNUSED.load(R), super::pipe::RETRIES.load(R));
+    let r = run("/bin/pipetest", &["pipetest"], 60_000);
     check!(r.is_some(), "pipetest did not finish");
     let (kind, out) = r.unwrap();
     check!(kind == ExitKind::Exit(0) && out.contains("checks OK"), "pipetest: {:?} {:?}", kind, out.trim());
-    serial_println!("[FILE TEST] 2/9 pipes: EOF, ERROR_CLOSED, 200 KiB through cat, child output, blocking reader: {} PASS", out.trim());
+    // Every byte's budget given back: no pipe of the test is left with data.
+    check!(wait_for(2_000, || super::kbuf::stats().0 <= kb_p0), "pipes: IPC buffer budget not returned: {} before, {} after", kb_p0, super::kbuf::stats().0);
+    serial_println!(
+        "[FILE TEST] 2/9 pipes: EOF, ERROR_CLOSED, 200 KiB through cat, child output, blocking reader, chunk edges, two writers (prepared chunks unused {}, rounds repeated {}): {} PASS",
+        super::pipe::PREPARED_UNUSED.load(R) - unused0,
+        super::pipe::RETRIES.load(R) - retry0,
+        out.trim()
+    );
 
     // 3. Pipes in the shell: program | program, builtin | program,
     // three stages with redirection, syntax errors.

@@ -823,9 +823,9 @@ static MIXED_FULL: AtomicU64 = AtomicU64::new(0);
 #[cfg(selftest)]
 static MIXED_TEST: AtomicU64 = AtomicU64::new(0);
 /// Locks known to break the rule, left for a decision of their own (docs/RELEASE.md, "Current
-/// limitations"): reported as known, not failing the run.
+/// limitations"): reported as known, not failing the run.  None now (`pipe` fixed in v0.92.16).
 #[cfg(selftest)]
-const KNOWN_MIXED: &[&str] = &["pipe"];
+const KNOWN_MIXED: &[&str] = &[];
 
 /// Self-test builds: records `name` as reported; false – already there (another instance of
 /// the same lock).  A free slot is taken by compare-exchange, so two CPUs never take the same

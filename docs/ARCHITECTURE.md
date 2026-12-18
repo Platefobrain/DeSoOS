@@ -710,10 +710,16 @@ I/O APIC + MSI: device interrupts     IPI: resched, TLB shootdown, halt (panic)
   compare-exchange before the kind's bit, the bit set by `fetch_or(AcqRel)` on one word, so the CPU that sets the
   second bit sees the other site. Not checked: `RwSpinLock`, `KMutex` / `KRwLock`, the BKL itself – and only the paths
   a run takes; **N = 0 does not prove every kernel lock safe**. One report per lock name (instances of one lock –
-  each channel, pipe, device – share it); `pipe` is a known, not fixed case (`[LOCK] known, not fixed`, counted
-  apart, not failing): copying up to 64 KiB with interrupts off needs its own decision, so a pipe can still deadlock
-  this way. Fixed in v0.92.14: `iommu units`, `iommu domain ids`, `iommu seen ids`, `channel`, `channel watch`,
-  `dcp-audit`, `block list`, `dma-buffers` (its buffer made and zeroed outside the lock).
+  each channel, pipe, device – share it). A list of known, not fixed locks (`[LOCK] known, not fixed`, counted
+  apart, not failing) exists for a case that needs a decision of its own – empty since v0.92.16. Fixed in v0.92.14:
+  `iommu units`, `iommu domain ids`, `iommu seen ids`, `channel`, `channel watch`, `dcp-audit`, `block list`,
+  `dma-buffers` (its buffer made and zeroed outside the lock); in v0.92.16 `pipe`: its bytes are a fixed ring of 18
+  fixed 4 KiB chunks (`Box<[u8; 4096]>` with start / end indices – written only at the end of the last, read only
+  from the start of the first; the only chunk, once read empty, is used again); chunks are made and freed outside the
+  lock, under it at most 4 KiB is copied and nothing can grow – fixed-size types, not assertions. A write takes the
+  `kbuf` budget for exactly the bytes it copies, under the lock before the ring changes (a refusal changes nothing);
+  a read gives it back per chunk. Two readers of one pipe can interleave per chunk (no order between two readers,
+  as before).
 - *RwSpinLock* – read often, µs sections (ramfs tree, task table).
 - *KMutex / KRwLock* – sleeping locks (VFS, disks); a short spin (`SPIN_ITERS` = 200) before sleeping, waking
   one waiter.

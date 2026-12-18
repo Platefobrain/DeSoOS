@@ -19,10 +19,8 @@ timings move by ±15% from run to run on the same build).
   bigger need shows up as a failed run; the heap is first-fit and fragments (no multi-MiB blocks in the kernel);
   details and what is not covered: [SECURITY](SECURITY.md)
 - splitting a 2 MiB direct-map page (map_mmio) is one-way – 4 KiB pages are not merged back later
-- a pipe's lock is taken with and without the BKL: a device interrupt on the CPU holding it can wait for the BKL
-  while the BKL holder waits for the pipe – a deadlock, rarely (the same as `iommu units` in v0.92.13); left for a
-  decision of its own (copying up to 64 KiB with interrupts off); the self-test check reports it as known. The check
-  covers plain spinlocks only, on the paths a run takes – no report does not prove every lock safe
+- the self-test check of the BKL rule covers plain spinlocks only (not `RwSpinLock`, `KMutex` / `KRwLock`), on the
+  paths a run takes – no report does not prove every lock safe
 - the heap shrinks only from the end; large blocks (> 2 KiB) still under a single heap lock (address-ordered list, first-fit)
 - core TSCs are not synchronized (test laptop) – times measured on a single CPU (statistics, profile); no TSC synchronization
 - frame allocator: `alloc_frames(n)` is linear; no "below 4 GiB" zone for 32-bit DMA
@@ -328,6 +326,24 @@ timings move by ±15% from run to run on the same build).
 - soak leak checks compare kernel counters and handle counts at checkpoints (with tolerances: free frames 1 MiB,
   kernel heap 512 KiB, the console scrollback counted apart) – no per-allocation tracking like kmemleak; a slow leak
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
+
+---
+
+## v0.92.16 — 2026-12-18
+
+**Status: the pipe's lock follows the BKL rule (`IrqSpinLock`; at most 4 KiB copied under it, nothing allocated) –
+the last known spinlock taken with and without the BKL.**
+
+### Tests
+
+- TCG (2026-12-18, mains power): 771 s – **52/52 suites, 438 tests PASS**; short soak PASS (5 kills, leaks 0).
+- KVM (2026-12-18, mains power): 660 s – **52/52 suites, 438 tests PASS**; short soak PASS (5 kills, leaks 0);
+  `[LOCK] mixed BKL locks: 0 (kernel), 0 (known), 5 (tests)`.
+- KVM pipetest: 27 checks OK, `pipe_kbs` 292 571 (8 MiB to a sink – the first measurement, the reference from now
+  on); the two writers' race happened: a prepared chunk unused 129 times, a round repeated 67 times; the `kbuf`
+  budget back.
+- KVM `fact_user_ns` 94 161 on mains power (v0.92.13: 106 – 124 thousand) – v0.92.14's 1 063 157 was a single
+  high sample.
 
 ---
 

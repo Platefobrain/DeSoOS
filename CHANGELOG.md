@@ -2,6 +2,32 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.92.16 — 2026-12-18 (the pipe's lock follows the BKL rule)
+
+- **`pipe`** was the last plain spinlock taken with and without the BKL (v0.92.14 left it as a known risk: the same
+  deadlock as `iommu units`, rarely). Now an `IrqSpinLock`, and so that interrupts are off only briefly:
+  - the bytes are a fixed ring of 18 chunks of 4 KiB (`Box<[u8; 4096]>`, data `[start..end]`): written only at the
+    end of the last chunk, read only from the start of the first; 16 full + a partly read first + a partly written
+    last = 18 for 64 KiB; space freed at the start of a partly read chunk is used again only when the chunk is empty;
+    the only chunk, once read empty, stays and is written again;
+  - chunks are made (`try_reserve_exact`) and freed outside the lock; under it at most 4 KiB is copied and a chunk
+    put in or taken out of a fixed slot – nothing allocated, freed or grown, by the types (fixed-size arrays), not by
+    assertions;
+  - `write`: a chunk prepared outside the lock if the last one looks full; under the lock the state is looked at
+    again – into the last chunk's room, or the prepared chunk into a free slot; if another writer filled the last
+    chunk meanwhile, the round is repeated with a new chunk; a prepared chunk not needed is freed outside the lock.
+    The `kbuf` budget is taken for exactly the bytes copied, under the lock before the ring changes; a refusal changes
+    nothing;
+  - `read`: chunk by chunk (at most 4 KiB under the lock each time), copied only into room the result already has;
+    the result grows (`try_reserve_exact`, saturating sizes) outside the lock; returns all there is up to `max`, as
+    before; two readers of one pipe can now interleave per chunk (there is no order between two readers, as before).
+- The check's list of known locks is empty – a pipe breaking the rule fails the run.
+- pipetest: one 64 KiB write and one read of all of it; writes of 1 / 100 / 5000 B between 3000 B reads (chunk
+  edges); a full pipe in 77 B writes takes exactly 64 KiB; the only chunk used again; two writers on one pipe (1 MiB
+  each, first in 1 – 100 B writes on the same last chunk, then 1 – 6000 B with a slow reader – each writer's bytes
+  whole and in order); 8 MiB to a sink – `pipe_kbs` (informational). FILE TEST 2/9 checks the `kbuf` budget comes
+  back and shows how often a prepared chunk went unused and a round was repeated (the two writers' race).
+
 ## v0.92.15 — 2026-12-15 (LOCK TEST diagnosis: only judged windows recorded)
 
 After the review of the v0.92.14 commit. Diagnosis only (self-test builds) – no verdict changes.
