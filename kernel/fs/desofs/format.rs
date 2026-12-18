@@ -91,9 +91,9 @@ fn has_partition_table(index: usize) -> Result<bool, String> {
 pub fn format(index: usize, p: &Params) -> Result<u64, String> {
     // A partition of a USB disk: only "DeSo system", only inside a format session –
     // the session is the only thing that lets these writes through.
-    if let Some(r) = crate::user::usbdisk::format_session(index, || format_inner(index, p)) {
+    if let Some(r) = crate::block::usbdisk::format_session(index, || format_inner(index, p)) {
         // A new DeSoFS may be a /disk candidate now.
-        crate::user::usbdisk::changed();
+        crate::block::usbdisk::changed();
         return r;
     }
     format_inner(index, p)

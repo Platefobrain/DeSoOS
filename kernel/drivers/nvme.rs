@@ -802,7 +802,7 @@ pub fn self_test() {
     serial_println!("[NVME TEST] 7/9 write protection: block layer + driver + mkfs refuse, reads work PASS");
 
     // 8. GPT: EFI System partition -> disk nvme0n1p1 -> FAT32 -> /esp.
-    let (first, len) = match crate::gpt::write_test_gpt(disk, crate::gpt::ESP, "DESO ESP") {
+    let (first, len) = match crate::block::gpt::write_test_gpt(disk, crate::block::gpt::ESP, "DESO ESP") {
         Ok(v) => v,
         Err(e) => {
             check!(false, "write GPT: {}", e);

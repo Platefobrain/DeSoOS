@@ -419,7 +419,7 @@ mod b1 {
         entries("/disk/pkg/gen").iter().filter_map(|n| n.parse::<u64>().ok()).max().unwrap_or(0)
     }
 
-    /// The shell checks between segments are the kernel's (kernel/user/test_pkgb.rs): only a
+    /// The shell checks between segments are the kernel's (kernel/tests/pkgb.rs): only a
     /// process the kernel starts can feed the shell's keyboard input.
     fn segment(seg: &str) -> Result<String, ()> {
         net_ready()?;
@@ -915,7 +915,7 @@ mod b1 {
                 put_generation(m + 1, &pkgfmt::make_generation(m + 1, "install", &cur.generation.packages))?;
                 check!(gen_now() == m + 1, "a valid generation written by hand must count (got {})", gen_now());
             }
-            // 14. The shell paused before exec (kernel/user/test_pkgb.rs drives it).
+            // 14. The shell paused before exec (kernel/tests/pkgb.rs drives it).
             "pa" => {
                 check!(version_of("witaj") == "1.1.0", "witaj 1.1.0 expected, got {:?}", version_of("witaj"));
                 let d = dir_of("witaj");

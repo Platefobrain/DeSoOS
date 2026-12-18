@@ -62,7 +62,7 @@ pub struct BlkInfo {
 
 /// Registers a USB disk (read-only as a whole) – number (0 = sda) or -errno.
 /// The kernel sends 48 B requests over the channel (id, op, lba u64, blocks u32, slot u32,
-/// gen u64, session u64, len u64 – ops READ 1, WRITE 2, FLUSH 3, REG 4; kernel/user/ublk.rs),
+/// gen u64, session u64, len u64 – ops READ 1, WRITE 2, FLUSH 3, REG 4; kernel/block/ublk.rs),
 /// reply ≥ 12 B (id, status, blocks); data goes through the buffer slot.
 pub fn blk_attach(h: u64, chan: u64, buf: u64, info: &BlkInfo) -> i64 {
     let mut raw = [0u8; 64];

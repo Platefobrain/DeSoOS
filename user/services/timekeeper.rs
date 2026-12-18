@@ -500,7 +500,7 @@ mod test_list {
     const fn e(j: u16, operator: &'static str) -> Entry {
         Entry { host: "tls.deso", port: 58600 + j, operator }
     }
-    /// The cases of NTS TEST (kernel/user/test_nts.rs).  The test CAs (tests/tls/ca.pem and
+    /// The cases of NTS TEST (kernel/tests/nts.rs).  The test CAs (tests/tls/ca.pem and
     /// nts-root.pem) are the only anchors.
     pub fn get(name: &str) -> Option<([Entry; MAX], usize)> {
         let none = e(0, "-");

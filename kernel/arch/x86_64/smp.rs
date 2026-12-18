@@ -606,7 +606,7 @@ extern "sysv64" fn ap_entry(c: u64) -> ! {
     super::gdt::load_cpu(c);
     super::idt::load();
     crate::memory::paging_init_ap_cpu();
-    crate::user::init_ap_cpu(c);
+    crate::userspace::init_ap_cpu(c);
     if !lapic::init_ap() {
         serial_println!("[SMP] CPU {}: Local APIC in a different mode than the BSP - stopping it", c);
         crate::sched::bkl::release();

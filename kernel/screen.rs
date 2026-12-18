@@ -263,7 +263,7 @@ pub fn info(end: &ScreenEnd) -> Option<[u8; INFO_BYTES]> {
 /// copy that presents, reads or waits).  ERROR_NOT_PERMITTED – the root; ERROR_BUSY – another
 /// copy owns it.
 pub fn claim(end: &ScreenEnd) -> Result<(), i64> {
-    use crate::user::syscalls::{ERROR_BUSY, ERROR_NOT_PERMITTED};
+    use crate::userspace::syscalls::{ERROR_BUSY, ERROR_NOT_PERMITTED};
     if end.root {
         return Err(ERROR_NOT_PERMITTED);
     }
@@ -290,8 +290,8 @@ pub fn event(end: &ScreenEnd) -> Result<Option<[u8; crate::guiinput::EVENT_LEN]>
 /// ERROR_NOT_PERMITTED – the root; ERROR_ACCESS_DENIED – a DMA buffer; ERROR_BUSY – another
 /// copy owns the screen; ERROR_INVALID_ARGUMENT – the buffer smaller than the screen, a
 /// rectangle past 2^32; ERROR_NO_DEVICE – no framebuffer.
-pub fn present(end: &ScreenEnd, buf: &alloc::sync::Arc<crate::user::shm::ShmObj>, xy: u64, wh: u64) -> Result<u64, i64> {
-    use crate::user::syscalls::{ERROR_ACCESS_DENIED, ERROR_INVALID_ARGUMENT, ERROR_NOT_PERMITTED, ERROR_NO_DEVICE};
+pub fn present(end: &ScreenEnd, buf: &alloc::sync::Arc<crate::userspace::shm::ShmObj>, xy: u64, wh: u64) -> Result<u64, i64> {
+    use crate::userspace::syscalls::{ERROR_ACCESS_DENIED, ERROR_INVALID_ARGUMENT, ERROR_NOT_PERMITTED, ERROR_NO_DEVICE};
     if end.root {
         return Err(ERROR_NOT_PERMITTED);
     }

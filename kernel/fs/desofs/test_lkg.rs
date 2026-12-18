@@ -1,4 +1,4 @@
-// LKG TEST helpers on DeSoFS volumes in RAM (kernel/user/test_time.rs – LKG TEST – runs them):
+// LKG TEST helpers on DeSoFS volumes in RAM (kernel/tests/time.rs – LKG TEST – runs them):
 //
 //   file_cases  – the LKG record on a volume: no file, a good one, a second save, a
 //                 temporary file left by an interrupted save, every kind of bad record
@@ -24,7 +24,7 @@ use super::test_write::{formatted, mount, read_all};
 use super::vol::Volume;
 use crate::block::{self, BlockError};
 use crate::fs::{DirEntry, FileSystem, FsError, FsStats, Metadata};
-use crate::time_lkg::{self as lkg, Bad, Source};
+use crate::time::lkg::{self as lkg, Bad, Source};
 
 macro_rules! ensure {
     ($cond:expr, $($msg:tt)*) => {

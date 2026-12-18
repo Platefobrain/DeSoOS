@@ -155,7 +155,7 @@ const _: () = {
         i += 1;
     }
 };
-/// ublk requests (kernel/user/ublk.rs): ops and registration kinds.
+/// ublk requests (kernel/block/ublk.rs): ops and registration kinds.
 const OP_READ: u32 = 1;
 const OP_WRITE: u32 = 2;
 const OP_FLUSH: u32 = 3;

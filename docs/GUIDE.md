@@ -161,7 +161,7 @@ Yes. On real hardware DeSo OS **does not write to any disk**:
 1. **NVMe driver**: only QEMU's emulated controller (PCI `1b36:0010`) is writable. Every real
    SSD is read-only: a write fails before anything reaches the device. Only read and queue
    setup commands are ever sent (no Write, TRIM, Format, Sanitize or firmware update).
-2. **Block layer** (`kernel/block.rs`) independently rejects every write to a read-only disk,
+2. **Block layer** (`kernel/block/mod.rs`) independently rejects every write to a read-only disk,
    including `desofs format`, `disk write` and writing files on `/esp`.
 3. **USB sticks are read-only**: the USB disk is read-only in the block layer and FAT32 / `open`
    refuse writes (`ERROR_READ_ONLY`). The only exception (v0.80) is a GPT partition of

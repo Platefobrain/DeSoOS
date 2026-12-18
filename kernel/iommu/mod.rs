@@ -311,7 +311,7 @@ static LOOKUP_OVERRIDE: SpinLock<Vec<(pci::Address, ivrs::Lookup)>> = SpinLock::
 /// An `IrqSpinLock`: claims take it with the BKL, `DevClaim::drop` → `release_device` without.
 static SEEN_IN_USE: IrqSpinLock<Vec<(usize, u16)>> = IrqSpinLock::new("iommu seen ids", level::IOMMU, Vec::new());
 /// Buffers of devices whose stop was not confirmed – never freed.
-static QUARANTINE: SpinLock<Vec<alloc::sync::Arc<crate::user::shm::ShmObj>>> = SpinLock::new("iommu quarantine", level::IOMMU, Vec::new());
+static QUARANTINE: SpinLock<Vec<alloc::sync::Arc<crate::userspace::shm::ShmObj>>> = SpinLock::new("iommu quarantine", level::IOMMU, Vec::new());
 static QUARANTINED_FRAMES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// Frames kept in quarantine (buffers and page tables).
@@ -461,7 +461,7 @@ pub fn release_device(a: pci::Address, d: amdvi::Domain) -> Result<(), amdvi::Do
 
 /// Buffers and page tables of a device whose stop the unit did not confirm: kept for good,
 /// counted, the device marked failed by the caller.  Only a restart gives them back.
-pub fn quarantine(a: pci::Address, d: amdvi::Domain, buffers: Vec<alloc::sync::Arc<crate::user::shm::ShmObj>>) {
+pub fn quarantine(a: pci::Address, d: amdvi::Domain, buffers: Vec<alloc::sync::Arc<crate::userspace::shm::ShmObj>>) {
     let frames = buffers.iter().map(|b| b.frames().len() as u64).sum::<u64>() + d.table_frames() as u64;
     QUARANTINED_FRAMES.fetch_add(frames, core::sync::atomic::Ordering::SeqCst);
     amdvi::keep_forever(d);
@@ -818,14 +818,14 @@ pub fn self_test() {
 }
 
 #[cfg(selftest)]
-fn edu_regs(claim: &crate::user::device::DevClaim) -> Result<Edu, String> {
+fn edu_regs(claim: &crate::userspace::device::DevClaim) -> Result<Edu, String> {
     let Some(&pci::Bar::Memory { base, .. }) = claim.dev().bars.first() else { return Err(String::from("edu without BAR0")) };
     crate::memory::map_mmio(base, 0x1000).map(|regs| Edu { regs }).ok_or_else(|| String::from("cannot map edu's registers"))
 }
 
 #[cfg(selftest)]
-fn claim_edu(a: pci::Address) -> Result<(crate::user::device::DevClaim, Edu, alloc::sync::Arc<crate::user::shm::ShmObj>, u64), String> {
-    let claim = crate::user::device::DevClaim::claim(a).map_err(|e| alloc::format!("cannot claim {}: {:?}", a, e))?;
+fn claim_edu(a: pci::Address) -> Result<(crate::userspace::device::DevClaim, Edu, alloc::sync::Arc<crate::userspace::shm::ShmObj>, u64), String> {
+    let claim = crate::userspace::device::DevClaim::claim(a).map_err(|e| alloc::format!("cannot claim {}: {:?}", a, e))?;
     if !claim.isolated() {
         return Err(alloc::format!("{} claimed without a domain", a));
     }
@@ -942,7 +942,7 @@ fn stop_check(a: pci::Address, id: u16) -> Result<(), String> {
     if pci::owner(i) != pci::OWNER_FREE {
         return Err(String::from("edu not free after the claim ended"));
     }
-    let again = crate::user::device::DevClaim::claim(a).map_err(|e| alloc::format!("edu not claimable again: {:?}", e))?;
+    let again = crate::userspace::device::DevClaim::claim(a).map_err(|e| alloc::format!("edu not claimable again: {:?}", e))?;
     drop(again);
     Ok(())
 }
@@ -976,7 +976,7 @@ fn two_domains_check(a: pci::Address, b_addr: pci::Address) -> Result<(), String
 
 #[cfg(selftest)]
 fn alias_check(a: pci::Address, b: pci::Address, id: u16) -> Result<(), String> {
-    use crate::user::device::DevClaim;
+    use crate::userspace::device::DevClaim;
     LOOKUP_OVERRIDE.lock().push((a, ivrs::Lookup::Ambiguous));
     let r = DevClaim::claim(a);
     LOOKUP_OVERRIDE.lock().clear();
@@ -1030,11 +1030,11 @@ fn p9_task(_: usize) {
     use core::sync::atomic::Ordering::SeqCst;
     crate::sched::bkl::unlocked(|| {
         // SAFETY: the test keeps the claim alive until P9_DONE (it waits for it).
-        let claim = unsafe { &*(P9_CLAIM.load(SeqCst) as *const crate::user::device::DevClaim) };
+        let claim = unsafe { &*(P9_CLAIM.load(SeqCst) as *const crate::userspace::device::DevClaim) };
         while P9_RUN.load(SeqCst) && P9_COUNT[0].load(SeqCst) < P9_MAX {
             match claim.dma_alloc(4096, 28) {
                 Ok(_) => P9_COUNT[0].fetch_add(1, SeqCst),
-                Err(crate::user::syscalls::ERROR_OUT_OF_MEMORY) => P9_COUNT[1].fetch_add(1, SeqCst),
+                Err(crate::userspace::syscalls::ERROR_OUT_OF_MEMORY) => P9_COUNT[1].fetch_add(1, SeqCst),
                 Err(_) => P9_COUNT[2].fetch_add(1, SeqCst),
             };
             core::hint::spin_loop();
@@ -1048,7 +1048,7 @@ fn partial_map_check(a: pci::Address) -> Result<String, String> {
     use core::sync::atomic::Ordering::SeqCst;
     let before = amdvi::domain_stats();
     amdvi::FREED_WHILE_MAPPED.store(false, SeqCst);
-    let claim = crate::user::device::DevClaim::claim(a).map_err(|e| alloc::format!("cannot claim {}: {:?}", a, e))?;
+    let claim = crate::userspace::device::DevClaim::claim(a).map_err(|e| alloc::format!("cannot claim {}: {:?}", a, e))?;
     let r = (|| -> Result<String, String> {
         if !claim.isolated() {
             return Err(alloc::format!("{} claimed without a domain", a));
@@ -1090,7 +1090,7 @@ fn partial_map_check(a: pci::Address) -> Result<String, String> {
         if !P9_DONE.swap(false, SeqCst) {
             return Err(String::from("the second dma_alloc task did not end"));
         }
-        if bad.as_ref().err() != Some(&crate::user::syscalls::ERROR_OUT_OF_MEMORY) {
+        if bad.as_ref().err() != Some(&crate::userspace::syscalls::ERROR_OUT_OF_MEMORY) {
             return Err(alloc::format!("a buffer whose mapping failed must be ERROR_OUT_OF_MEMORY, got {:?}", bad.as_ref().map(|b| b.dma_phys())));
         }
         let (ok, oom, other) = (P9_COUNT[0].load(SeqCst), P9_COUNT[1].load(SeqCst), P9_COUNT[2].load(SeqCst));
@@ -1099,8 +1099,8 @@ fn partial_map_check(a: pci::Address) -> Result<String, String> {
         }
         let (n, sum, counter) = claim.dma_counts();
         let want = 4 * 4096 + ok * 4096;
-        if counter != sum || sum != want || n as u64 != 1 + ok || counter > crate::user::device::DMA_DEV_MAX {
-            return Err(alloc::format!("the claim's buffers: {} on the list, {} B summed, the limit counter {} B; expected {} buffers, {} B (limit {} B)", n, sum, counter, 1 + ok, want, crate::user::device::DMA_DEV_MAX));
+        if counter != sum || sum != want || n as u64 != 1 + ok || counter > crate::userspace::device::DMA_DEV_MAX {
+            return Err(alloc::format!("the claim's buffers: {} on the list, {} B summed, the limit counter {} B; expected {} buffers, {} B (limit {} B)", n, sum, counter, 1 + ok, want, crate::userspace::device::DMA_DEV_MAX));
         }
         let mid = amdvi::domain_stats();
         if mid.0 != before.0 + 1 || mid.2 != before.2 + 2 + ok {
@@ -1140,7 +1140,7 @@ fn attach_fail_check(a: pci::Address) -> Result<(), String> {
     let i = pci::index_of(a).ok_or("no index")?;
     let q = quarantined_frames();
     NO_COMPLETION.store(true, SeqCst);
-    let r = crate::user::device::DevClaim::claim(a);
+    let r = crate::userspace::device::DevClaim::claim(a);
     NO_COMPLETION.store(false, SeqCst);
     match r {
         Err(pci::ClaimError::Forbidden) => {}
@@ -1161,7 +1161,7 @@ fn attach_fail_check(a: pci::Address) -> Result<(), String> {
     if dte & 1 == 0 || dte >> 9 & 7 != 1 || dte >> 61 & 3 != 0 {
         return Err(alloc::format!("{}'s entry is not blocked after the unconfirmed switch: {:#x}", a, dte));
     }
-    if !matches!(crate::user::device::DevClaim::claim(a), Err(pci::ClaimError::Forbidden)) {
+    if !matches!(crate::userspace::device::DevClaim::claim(a), Err(pci::ClaimError::Forbidden)) {
         return Err(alloc::format!("{} handed out again after it failed", a));
     }
     if !dma_report().contains(&alloc::format!("{}", a)) || !dma_report().contains("failed - the IOMMU did not confirm") {
@@ -1187,7 +1187,7 @@ pub fn failed_still_refused() -> Result<String, String> {
         if pci::owner(i) != pci::OWNER_FAILED {
             return Err(alloc::format!("{} no longer failed after init ended (owner {})", a, pci::owner(i)));
         }
-        if !matches!(crate::user::device::DevClaim::claim(a), Err(pci::ClaimError::Forbidden)) {
+        if !matches!(crate::userspace::device::DevClaim::claim(a), Err(pci::ClaimError::Forbidden)) {
             return Err(alloc::format!("{} handed out after init ended", a));
         }
     }
@@ -1210,7 +1210,7 @@ fn quarantine_check(a: pci::Address) -> Result<(), String> {
     if pci::owner(i) != pci::OWNER_FAILED {
         return Err(String::from("the device is not marked failed"));
     }
-    match crate::user::device::DevClaim::claim(a) {
+    match crate::userspace::device::DevClaim::claim(a) {
         Err(pci::ClaimError::Forbidden) => {}
         Err(e) => return Err(alloc::format!("a failed device must be refused as forbidden, got {:?}", e)),
         Ok(_) => return Err(String::from("a failed device was handed out again")),
@@ -1238,7 +1238,7 @@ macro_rules! mcheck {
 /// never fall back to unprotected DMA, while the rest of the system keeps working.
 #[cfg(selftest)]
 pub fn modes_test(case: &str) {
-    use crate::user::device::DevClaim;
+    use crate::userspace::device::DevClaim;
     serial_println!("[IOMMU MODES TEST] Starting case {}...", case);
     crate::selftest::begin();
 
@@ -1284,7 +1284,7 @@ pub fn modes_test(case: &str) {
         mcheck!(there && e.dma(b, true) && all_bytes(b, 0x5A), "mode off: edu's DMA through its buffer did not work");
         mcheck!(report.contains("NOT isolated - IOMMU disabled by build") && report.contains("00:06.0") && report.contains("DMA unprotected"), "'dma': {:?}", report);
     } else {
-        mcheck!(buf.as_ref().err() == Some(&crate::user::syscalls::ERROR_ACCESS_DENIED), "mode require without a working IOMMU: dma_alloc must be ERROR_ACCESS_DENIED, got {:?}", buf.as_ref().map(|b| b.dma_phys()));
+        mcheck!(buf.as_ref().err() == Some(&crate::userspace::syscalls::ERROR_ACCESS_DENIED), "mode require without a working IOMMU: dma_alloc must be ERROR_ACCESS_DENIED, got {:?}", buf.as_ref().map(|b| b.dma_phys()));
         mcheck!(claim.dev().command() & pci::CMD_BUS_MASTER == 0, "bus mastering switched on for a denied device");
         mcheck!(report.contains("denied - no working IOMMU") && report.contains("00:06.0") && report.contains("DMA denied"), "'dma': {:?}", report);
     }
@@ -1302,9 +1302,9 @@ pub fn modes_test(case: &str) {
     mcheck!(r.is_some(), "dmatest did not finish");
     let (kind, out) = r.unwrap();
     if mode == Mode::Off {
-        mcheck!(kind == crate::user::ExitKind::Exit(0) && out.contains("checks OK"), "dmatest: {:?} {:?}", kind, out.trim());
+        mcheck!(kind == crate::userspace::ExitKind::Exit(0) && out.contains("checks OK"), "dmatest: {:?} {:?}", kind, out.trim());
     } else {
-        mcheck!(kind == crate::user::ExitKind::Exit(1) && out.contains("dma_alloc: access denied"), "dmatest: {:?} {:?}", kind, out.trim());
+        mcheck!(kind == crate::userspace::ExitKind::Exit(1) && out.contains("dma_alloc: access denied"), "dmatest: {:?} {:?}", kind, out.trim());
     }
     mcheck!(pci::owner(i) == pci::OWNER_FREE, "edu still claimed after dmatest");
     serial_println!("[IOMMU MODES TEST] 3/3 /bin/dmatest: {} PASS", if mode == Mode::Off { "passes" } else { "refused at its first buffer (access denied), edu free again" });
@@ -1314,9 +1314,9 @@ pub fn modes_test(case: &str) {
 
 /// Runs a program with the HW_ROOT handle; (how it ended, its output).
 #[cfg(selftest)]
-fn run_bin(path: &str, ms: u64) -> Option<(crate::user::ExitKind, String)> {
-    let opts = crate::user::SpawnOptions { stdin: Some(Vec::new()), capture: true, hw_root: true, ..crate::user::SpawnOptions::default() };
-    let id = crate::user::exec(path, &[path.rsplit('/').next().unwrap_or(path)], "/", &opts).ok()?;
+fn run_bin(path: &str, ms: u64) -> Option<(crate::userspace::ExitKind, String)> {
+    let opts = crate::userspace::SpawnOptions { stdin: Some(Vec::new()), capture: true, hw_root: true, ..crate::userspace::SpawnOptions::default() };
+    let id = crate::userspace::exec(path, &[path.rsplit('/').next().unwrap_or(path)], "/", &opts).ok()?;
     let end = crate::time::ticks() + ms;
     while crate::sched::task_info(id).is_some() {
         if crate::time::ticks() > end {
@@ -1325,8 +1325,8 @@ fn run_bin(path: &str, ms: u64) -> Option<(crate::user::ExitKind, String)> {
         }
         crate::time::sleep_ms(5);
     }
-    let kind = crate::user::exit_info(id)?.kind;
-    Some((kind, String::from_utf8_lossy(&crate::user::captured_output(id).unwrap_or_default()).into_owned()))
+    let kind = crate::userspace::exit_info(id)?.kind;
+    Some((kind, String::from_utf8_lossy(&crate::userspace::captured_output(id).unwrap_or_default()).into_owned()))
 }
 
 /// tests/iommu-mutants.sh: only IOMMU TEST.

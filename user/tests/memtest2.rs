@@ -1,4 +1,4 @@
-// memtest2 – the program side of MEM TEST (kernel/user/test_mem.rs).  The kernel starts it in one
+// memtest2 – the program side of MEM TEST (kernel/tests/mem.rs).  The kernel starts it in one
 // of these modes; at a full kernel heap it must not allocate itself (its own heap grows with brk,
 // which is gated), so everything it needs is made before and the results go into a fixed buffer.
 //
@@ -112,7 +112,7 @@ fn main(args: Args) -> i32 {
         Some("alive") => alive(args.get(2).unwrap_or("/mt-mem/alive")),
         Some("w1") => w1(args.get(2).unwrap_or("")),
         _ => {
-            eprintln!("usage: memtest2 gated|writer|killme|waiter|alive|w1 … (MEM TEST, kernel/user/test_mem.rs)");
+            eprintln!("usage: memtest2 gated|writer|killme|waiter|alive|w1 … (MEM TEST, kernel/tests/mem.rs)");
             2
         }
     }

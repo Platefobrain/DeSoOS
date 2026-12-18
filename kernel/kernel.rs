@@ -16,7 +16,6 @@ mod iommu;
 #[macro_use]
 mod drivers;
 mod fs;
-mod gpt;
 mod input;
 #[path = "../common/desocrypto/mod.rs"]
 pub mod desocrypto;
@@ -29,8 +28,9 @@ mod guiinput;
 mod selftest;
 mod shell;
 mod time;
-mod time_lkg;
-mod user;
+#[cfg(selftest)]
+mod tests;
+mod userspace;
 
 use bootinfo::BootInfo;
 use core::arch::{asm, global_asm};
@@ -167,14 +167,14 @@ pub extern "sysv64" fn kernel_main(
     }
 
     // Ring 3 (FPU/SSE, SMEP, SMAP, SYSCALL); process, FPU and syscall tests.
-    user::init();
+    userspace::init();
     #[cfg(selftest)]
     if !selftest::skip_boot() {
-        user::self_test();
+        tests::self_test();
     }
     #[cfg(selftest)]
     if !selftest::skip_boot() {
-        user::fpu_self_test();
+        tests::fpu_self_test();
     }
 
     // PS/2 controller + keyboard (IRQ1) -> input (event queue).
@@ -221,8 +221,8 @@ pub extern "sysv64" fn kernel_main(
     fs::init();
     // The last known good time from the system volume (/disk/.deso/lkg) – read again here
     // so that "no system volume" is known too; the clock's verdict uses it from now on.
-    time_lkg::load();
-    serial_println!("[TIME] {}", time_lkg::describe());
+    time::lkg::load();
+    serial_println!("[TIME] {}", time::lkg::describe());
     #[cfg(selftest)]
     if !selftest::skip_boot() {
         fs::self_test();
@@ -246,16 +246,16 @@ pub extern "sysv64" fn kernel_main(
     // Syscalls (they need the VFS – file test); ELF programs from /bin.
     #[cfg(selftest)]
     if !selftest::skip_boot() {
-        user::syscall_self_test();
+        tests::syscall_self_test();
     }
     #[cfg(selftest)]
     if !selftest::skip_boot() {
-        user::elf_self_test();
+        tests::elf_self_test();
     }
     // spawn/wait/parent, user-space shell, init.
     #[cfg(selftest)]
     if !selftest::skip_boot() {
-        user::init_self_test();
+        tests::init_self_test();
     }
 
     // Remaining cores (INIT-SIPI-SIPI); from now on processes run
@@ -272,7 +272,7 @@ pub extern "sysv64" fn kernel_main(
     // tests/sdk-test.sh: a program built with the SDK outside the repository, onto /disk/bin.
     #[cfg(selftest)]
     if let Some(name) = selftest::sdk() {
-        user::sdk_test(name);
+        tests::sdk_test(name);
         let ok = selftest::finish();
         selftest::exit_if_autotest(ok);
     }
@@ -291,8 +291,8 @@ pub extern "sysv64" fn kernel_main(
     if selftest::audio() {
         // usbd registers the boot stick: the usb-disks task frees its disk when usbd ends.
         input::start_repeat_task();
-        user::ublk::start_monitor();
-        user::audio_self_test();
+        block::ublk::start_monitor();
+        tests::audio_self_test();
         let ok = selftest::finish();
         selftest::exit_if_autotest(ok);
     }
@@ -300,7 +300,7 @@ pub extern "sysv64" fn kernel_main(
     #[cfg(selftest)]
     if selftest::mem() {
         memory::large::self_test();
-        user::mem_self_test();
+        tests::mem_self_test();
         memory::heapacct::report();
         let ok = selftest::finish();
         selftest::exit_if_autotest(ok);
@@ -308,7 +308,7 @@ pub extern "sysv64" fn kernel_main(
     // tests/pkg-test.sh: desopkg against the test repository (every core: TLS and SHA-256).
     #[cfg(selftest)]
     if let Some(part) = selftest::pkg() {
-        user::pkg_b_test(part);
+        tests::pkg_b_test(part);
         let ok = selftest::finish();
         selftest::exit_if_autotest(ok);
     }
@@ -318,8 +318,8 @@ pub extern "sysv64" fn kernel_main(
     #[cfg(selftest)]
     if selftest::usb_restart() {
         input::start_repeat_task();
-        user::ublk::start_monitor();
-        user::usb_restart_test();
+        block::ublk::start_monitor();
+        tests::usb_restart_test();
         let ok = selftest::finish();
         selftest::exit_if_autotest(ok);
     }
@@ -327,8 +327,8 @@ pub extern "sysv64" fn kernel_main(
     #[cfg(selftest)]
     if let Some((part, tag)) = selftest::one_stick() {
         input::start_repeat_task();
-        user::ublk::start_monitor();
-        user::one_stick_test(part, tag);
+        block::ublk::start_monitor();
+        tests::one_stick_test(part, tag);
         let ok = selftest::finish();
         selftest::exit_if_autotest(ok);
     }
@@ -336,8 +336,8 @@ pub extern "sysv64" fn kernel_main(
     #[cfg(selftest)]
     if let Some(bad) = selftest::memcal() {
         input::start_repeat_task();
-        user::ublk::start_monitor();
-        let ok = !bad && user::memcal_run();
+        block::ublk::start_monitor();
+        let ok = !bad && tests::memcal_run();
         memory::heapacct::report();
         let ok = selftest::finish() && ok;
         selftest::exit_if_autotest(ok);
@@ -345,133 +345,133 @@ pub extern "sysv64" fn kernel_main(
     #[cfg(selftest)]
     if let Some((secs, seed, ram)) = selftest::soak() {
         input::start_repeat_task();
-        user::ublk::start_monitor();
-        let ok = user::soak_run(secs, seed, ram);
+        block::ublk::start_monitor();
+        let ok = tests::soak_run(secs, seed, ram);
         // Heap measurement of the soak – the [RESULT-MEM] line.
         memory::heapacct::report();
         let ok = selftest::finish() && ok;
         selftest::exit_if_autotest(ok);
     }
     #[cfg(selftest)]
-    selftest::suite("smp", user::smp_self_test);
+    selftest::suite("smp", tests::smp_self_test);
     // Spinlocks and the SMP stress test.
     #[cfg(selftest)]
-    selftest::suite("lock", user::lock_self_test);
+    selftest::suite("lock", tests::lock_self_test);
     // TLB shootdown.
     #[cfg(selftest)]
-    selftest::suite("tlb", user::tlb_self_test);
+    selftest::suite("tlb", tests::tlb_self_test);
     // Heap and frame allocator without the BKL.
     #[cfg(selftest)]
-    selftest::suite("alloc", user::alloc_self_test);
+    selftest::suite("alloc", tests::alloc_self_test);
     // Large blocks: their own area, guard pages, shootdown before the frames go back.
     #[cfg(selftest)]
     selftest::suite("large", memory::large::self_test);
     // Syscalls without the BKL.
     #[cfg(selftest)]
-    selftest::suite("nobkl", user::nobkl_self_test);
+    selftest::suite("nobkl", tests::nobkl_self_test);
     // File objects, pipes, process memory.
     #[cfg(selftest)]
-    selftest::suite("files", user::files_self_test);
+    selftest::suite("files", tests::files_self_test);
     // IPC – handles with rights, channels, shared memory.
     #[cfg(selftest)]
-    selftest::suite("ipc", user::ipc_self_test);
+    selftest::suite("ipc", tests::ipc_self_test);
     // The syscall rights table – every right taken away in turn.
     #[cfg(selftest)]
-    selftest::suite("rights", user::rights_self_test);
+    selftest::suite("rights", tests::rights_self_test);
     // The ABI description (abi/abi.toml) – the kernel and /bin/abiprobe against it.
     #[cfg(selftest)]
-    selftest::suite("abi", user::abi_self_test);
+    selftest::suite("abi", tests::abi_self_test);
     // The start contract (docs/abi/STARTUP.md) – a libdeso program and plain machine code.
     #[cfg(selftest)]
-    selftest::suite("startup", user::startup_self_test);
+    selftest::suite("startup", tests::startup_self_test);
     // DeSoCrypto – SHA-256, HMAC, HKDF, ChaCha20 in the kernel and in user space.
     #[cfg(selftest)]
-    selftest::suite("crypto", user::crypto_self_test);
+    selftest::suite("crypto", tests::crypto_self_test);
     // The random number generator (random.rs) and getrandom.
     #[cfg(selftest)]
-    selftest::suite("rng", user::rng_self_test);
+    selftest::suite("rng", tests::rng_self_test);
     // DeSoTLS – certificates, the sealed CA store, the clock (syscall 59), certcheck.
     #[cfg(selftest)]
-    selftest::suite("certs", user::certs_self_test);
+    selftest::suite("certs", tests::certs_self_test);
     // desopkg's formats – the Python tool's vectors judged by pkgfmt.rs, /etc/desopkg.
     #[cfg(selftest)]
-    selftest::suite("pkg", user::pkg_self_test);
+    selftest::suite("pkg", tests::pkg_self_test);
     // DeSoFS – read-only check of a volume (format 1, stage 1).
     #[cfg(selftest)]
     selftest::suite("desofs", fs::desofs::test::self_test);
     // User-space services.
     #[cfg(selftest)]
     if !selftest::looping() {
-        user::svc_self_test();
+        tests::svc_self_test();
     }
     // USB keyboard autorepeat (kernel task; before the USB self-tests).
     input::start_repeat_task();
     // usb-disks task (mounting USB disks) – from boot, before the self-tests.
-    user::ublk::start_monitor();
+    block::ublk::start_monitor();
     // USB – xHCI controller and usbd in user space.
     #[cfg(selftest)]
     if !selftest::looping() {
-        user::usb_self_test();
+        tests::usb_self_test();
     }
     // Writing to a USB stick – registrations, the three locks, usbd, hot-plug.
     #[cfg(selftest)]
     if !selftest::looping() {
-        user::usbw_self_test();
+        tests::usbw_self_test();
     }
     // A USB stick's "DeSo system" partition as /disk – rules D2 / E / D / F.
     #[cfg(selftest)]
     if !selftest::looping() {
-        user::usbdisk_self_test();
+        tests::usbdisk_self_test();
     }
     // Network card – netd in user space.
     #[cfg(selftest)]
     if !selftest::looping() {
-        user::net_self_test();
+        tests::net_self_test();
     }
     // Sound – audiod on the HD Audio controller.
     #[cfg(selftest)]
     if !selftest::looping() {
-        user::audio_self_test();
+        tests::audio_self_test();
     }
     // The service protocols' versions (docs/abi/SERVICES.md) – init's manager and netd.
     #[cfg(selftest)]
     if !selftest::looping() {
-        user::services_self_test();
+        tests::services_self_test();
     }
     // The screen for the GUI – SCREEN, screen_present, Ctrl+Alt+F1 / F2 (/bin/screentest).
     #[cfg(selftest)]
-    selftest::suite("screen", user::screen_self_test);
+    selftest::suite("screen", tests::screen_self_test);
     // The window service – windowd with a program, through `init testgui` (/bin/guitest).
     #[cfg(selftest)]
-    selftest::suite("gui", user::gui_self_test);
+    selftest::suite("gui", tests::gui_self_test);
     // HTTPS – DeSoTLS handshake and records, netget https:// against tests/tls-stub.py.
     #[cfg(selftest)]
     if !selftest::looping() {
-        user::tls_self_test();
+        tests::tls_self_test();
     }
     // NTP – user/lib/ntp.rs and /bin/nettime against tests/ntp-stub.py.
     #[cfg(selftest)]
     if !selftest::looping() {
-        user::ntp_self_test();
+        tests::ntp_self_test();
     }
-    // The last known good time – time_lkg.rs, /.deso protected, power loss.
+    // The last known good time – time/lkg.rs, /.deso protected, power loss.
     #[cfg(selftest)]
     if !selftest::looping() {
-        user::time_self_test();
+        tests::time_self_test();
     }
     // The time service – timekeeper against tests/nts-server, SYS_TIME_SET / SYS_TIME_BOUND.
     #[cfg(selftest)]
     if !selftest::looping() {
-        user::nts_self_test();
+        tests::nts_self_test();
     }
     #[cfg(selftest)]
     if !selftest::looping() {
-        user::stress_self_test();
+        tests::stress_self_test();
     }
     // The kernel heap gate – last of the suites: control C sees the whole run.
     #[cfg(selftest)]
     if !selftest::looping() {
-        user::mem_self_test();
+        tests::mem_self_test();
     }
 
     #[cfg(selftest)]
@@ -500,15 +500,15 @@ pub extern "sysv64" fn kernel_main(
 
     // Automatic stress test after boot (build with DESO_AUTOSTRESS=s,
     // e.g. on a laptop without a working keyboard) – result on screen.
-    user::stress::start_auto_from_build();
+    userspace::stress::start_auto_from_build();
 
     // Automatic soak test (build with DESO_AUTOSOAK=s, real hardware): it runs before
     // init on a RAM disk, the result stays on screen, then the system starts as usual.
-    user::soak::run_auto_from_build();
+    userspace::soak::run_auto_from_build();
 
     // The kernel starts only /bin/init (user space manages the rest)
     // and watches it; without /bin/init or when init keeps crashing – kernel shell.
-    user::run_init()
+    userspace::run_init()
 }
 
 unsafe fn clear_bss() {

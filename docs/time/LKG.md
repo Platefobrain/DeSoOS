@@ -1,6 +1,6 @@
 # The last known good time (LKG)
 
-A lower bound for the wall clock that survives a restart (v0.79, `kernel/time_lkg.rs`). The clock is the RTC
+A lower bound for the wall clock that survives a restart (v0.79, `kernel/time/lkg.rs`). The clock is the RTC
 read at boot plus the uptime (`README.md` in this folder); anyone with the firmware set-up can set the RTC to any date,
 and a dead battery resets it. The build date is a weak lower bound. The LKG is a better one: a time the system once
 knew to be true. A clock earlier than the LKG is not plausible, and TLS (https, NTS-KE) refuses to connect.

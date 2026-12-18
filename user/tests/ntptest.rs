@@ -1,4 +1,4 @@
-// NTP TEST's program (kernel/user/test_ntp.rs).
+// NTP TEST's program (kernel/tests/ntp.rs).
 //
 // `ntptest` – the library user/lib/ntp.rs without a network: the query's bytes, every
 // refusal of an answer and the order of the checks (a Kiss-o'-Death is recognised before

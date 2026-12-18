@@ -4,7 +4,7 @@
 # the locks.  Python 3 standard library only (no tomllib – Linux Mint 21 has Python 3.10).
 #
 #   python3 tools/abigen.py              generate docs/abi/SYSCALLS.md, sdk/libdeso/src/abi.rs and
-#                                        kernel/user/abi_generated.rs from abi/abi.toml
+#                                        kernel/userspace/abi_generated.rs from abi/abi.toml
 #   python3 tools/abigen.py --check      the description, the locks, the generated files and the code
 #                                        against the description; nothing written (exit 1 on any FAIL)
 #   python3 tools/abigen.py --test       --check (tests 1-4) + the mutations (test 5)
@@ -48,7 +48,7 @@ HEAP_SPLIT = ("SYS_SYSCTL", "SYS_UNLINK", "SYS_UNLINKAT")
 HEAP_REFUSE_UNCHANGED = ("SYS_BRK",)
 # The sum of what `bounded` calls may hold at once must stay within half of the kernel reserve (8 MiB): on the CPU
 # MAX_CPUS x the largest heap_max, off the CPU (blocked or preempted) MAX_PROCS x HEAP_SWITCH_KIB.  The `split`
-# branches that are bounded are at most HEAP_SPLIT_BOUNDED_KIB (the kernel's table, kernel/user/syscalls.rs).
+# branches that are bounded are at most HEAP_SPLIT_BOUNDED_KIB (the kernel's table, kernel/userspace/syscalls.rs).
 HEAP_MAX_CPUS = 16
 HEAP_MAX_PROCS = 1024
 HEAP_SWITCH_KIB = 1
@@ -88,9 +88,9 @@ REGS = ("rdi", "rsi", "rdx", "r10", "r8", "r9")
 TOML = "abi/abi.toml"
 DOC = "docs/abi/SYSCALLS.md"
 LIB = "sdk/libdeso/src/abi.rs"
-KERN = "kernel/user/abi_generated.rs"
+KERN = "kernel/userspace/abi_generated.rs"
 LIBDIR = "sdk/libdeso/src"
-SYSCALLS_RS = "kernel/user/syscalls.rs"
+SYSCALLS_RS = "kernel/userspace/syscalls.rs"
 
 
 class Fail(Exception):
@@ -429,7 +429,7 @@ def rights_mask(m, names):
 
 
 def rights_text(m):
-    """What kernel/user/sysrights.rs text() prints for this description."""
+    """What kernel/userspace/sysrights.rs text() prints for this description."""
     out = []
     for s in m["syscalls"]:
         if s["status"] == "reserved":
@@ -500,11 +500,11 @@ def gen_lib(m):
 
 def gen_kernel(m):
     maj, mnr = m["version"]
-    o = [HEADER, "// The kernel side of ABI TEST (kernel/user/test_abi.rs): the rights table and the constants\n"
+    o = [HEADER, "// The kernel side of ABI TEST (kernel/tests/abi.rs): the rights table and the constants\n"
                  "// the description promises.\n#![allow(dead_code)]\n\n"]
     o.append("pub const ABI_MAJOR: u16 = %d;\npub const ABI_MINOR: u16 = %d;\n" % (maj, mnr))
     o.append("pub const SYSCALL_COUNT: usize = %d;\n" % (m["syscalls"][-1]["number"] + 1))
-    o.append("/// kernel/user/sysrights.rs text() as the description gives it.\npub const RIGHTS_TEXT: &str = concat!(\n")
+    o.append("/// kernel/userspace/sysrights.rs text() as the description gives it.\npub const RIGHTS_TEXT: &str = concat!(\n")
     for line in rights_text(m).splitlines(True):
         o.append("    %s,\n" % rust_str(line))
     o.append(");\n\n")
@@ -515,7 +515,7 @@ def gen_kernel(m):
     for s in m["syscalls"]:
         if s["status"] in ("reserved", "unstable"):
             continue
-        o.append("    c!(crate::user::syscalls::%s, %d, %s);\n" % (s["name"], s["number"], rust_str(s["name"])))
+        o.append("    c!(crate::userspace::syscalls::%s, %d, %s);\n" % (s["name"], s["number"], rust_str(s["name"])))
     for c in m["consts"]:
         if c["kernel"]:
             o.append("    c!(%s, %d, %s);\n" % (c["kernel"], c["value"], rust_str(c["name"])))
@@ -910,7 +910,7 @@ def regs_used(src, text, depth=0):
 
 
 def check_kernel_src(root, m):
-    """Syscall numbers in kernel/user/syscalls.rs = the description; the registers each dispatch arm
+    """Syscall numbers in kernel/userspace/syscalls.rs = the description; the registers each dispatch arm
     reads = the number of arguments the description gives (an argument added, removed or moved past
     the end is caught here; the rights rows and the values in ABI TEST in the kernel)."""
     with open(os.path.join(root, SYSCALLS_RS), encoding="utf-8") as f:
@@ -1097,7 +1097,7 @@ MUTATIONS = [
     ("right changed", TOML, 'handles = [{ reg = 0, kinds = ["CONSOLE", "FILE", "PIPE"], need = ["WRITE"] }]', 'handles = [{ reg = 0, kinds = ["CONSOLE", "FILE", "PIPE"], need = ["READ"] }]',
      "ABI BREAK: SYS_WRITE rights", True),
     ("error value changed", TOML, 'name = "ERROR_INVALID_HANDLE"\ntype = "i64"\nvalue = -9', 'name = "ERROR_INVALID_HANDLE"\ntype = "i64"\nvalue = -6', "ABI BREAK: ERROR_INVALID_HANDLE value: lock '-9', now '-6'", True),
-    ("entry removed", TOML, '[[const]]\ngroup = "seek"\nname = "SEEK_END"\ntype = "u64"\nvalue = 2\nkernel = "crate::user::syscalls::SEEK_END"\nlib = true\nmeaning = "seek whence"\nsince = "1.0"\nstatus = "stable"\n', '',
+    ("entry removed", TOML, '[[const]]\ngroup = "seek"\nname = "SEEK_END"\ntype = "u64"\nvalue = 2\nkernel = "crate::userspace::syscalls::SEEK_END"\nlib = true\nmeaning = "seek whence"\nsince = "1.0"\nstatus = "stable"\n', '',
      "ABI BREAK: SEEK_END removed", True),
     ("added without a new minor", TOML, '[[const]]\ngroup = "seek"', '[[const]]\ngroup = "seek"\nname = "SEEK_DATA"\ntype = "u64"\nvalue = 3\nkernel = ""\nlib = false\nmeaning = "x"\nsince = "1.0"\nstatus = "stable"\n\n[[const]]\ngroup = "seek"',
      "ABI ADD WITHOUT VERSION: SEEK_DATA", True),

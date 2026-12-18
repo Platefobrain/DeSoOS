@@ -377,8 +377,8 @@ fn cmd_ver(_: &str, out: &mut dyn Write, _: &mut Context) {
         out,
         "DeSo OS v{} (x86_64, UEFI, ABI {}.{}){}",
         VERSION,
-        crate::user::elf_loader::ABI_MAJOR,
-        crate::user::elf_loader::ABI_MINOR,
+        crate::userspace::elf_loader::ABI_MAJOR,
+        crate::userspace::elf_loader::ABI_MINOR,
         BUILD_TAG.filter(|t| !t.is_empty()).map(|t| alloc::format!(", build {}", t)).unwrap_or_default()
     );
 }
@@ -422,12 +422,12 @@ fn cmd_counters(_: &str, out: &mut dyn Write, _: &mut Context) {
     let _ = writeln!(out, "rng_trust_bootloader {}", rs.policy.trust_bootloader as u8);
     let _ = writeln!(out, "tasks {}", tasks.len());
     let _ = writeln!(out, "tasks_dead {}", dead);
-    let _ = writeln!(out, "processes {}", crate::user::process::LIVE_PROCS.load(core::sync::atomic::Ordering::Relaxed));
-    let _ = writeln!(out, "zombies {}", crate::user::procs::zombies().len());
-    let _ = writeln!(out, "ipc_bytes {}", crate::user::kbuf::stats().0);
+    let _ = writeln!(out, "processes {}", crate::userspace::process::LIVE_PROCS.load(core::sync::atomic::Ordering::Relaxed));
+    let _ = writeln!(out, "zombies {}", crate::userspace::procs::zombies().len());
+    let _ = writeln!(out, "ipc_bytes {}", crate::userspace::kbuf::stats().0);
     // Self-test builds: every message waiting in a channel queue (soak: whose bytes these are).
     #[cfg(selftest)]
-    for l in crate::user::channel::watch::report() {
+    for l in crate::userspace::channel::watch::report() {
         let _ = writeln!(out, "{}", l);
     }
     let _ = writeln!(out, "ramfs_bytes {}", crate::fs::ramfs::bytes_used());
@@ -735,16 +735,16 @@ pub fn cpus_report(out: &mut dyn Write) {
     );
     // Limits – processes, kernel memory reserve, IPC buffers, ramfs.
     let (res, denied) = crate::memory::user_reserve_stats();
-    let (kb, kb_denied) = crate::user::kbuf::stats();
+    let (kb, kb_denied) = crate::userspace::kbuf::stats();
     let _ = writeln!(
         out,
         "limits: {} of {} processes, kernel memory reserve {} MiB ({} user frame(s) refused), IPC buffers {} of {} KiB ({} refused), ramfs {} of {} KiB",
-        crate::user::process::LIVE_PROCS.load(core::sync::atomic::Ordering::Relaxed),
-        crate::user::process::MAX_PROCS,
+        crate::userspace::process::LIVE_PROCS.load(core::sync::atomic::Ordering::Relaxed),
+        crate::userspace::process::MAX_PROCS,
         res * 4096 / (1024 * 1024),
         denied,
         kb / 1024,
-        crate::user::kbuf::KBUF_MAX / 1024,
+        crate::userspace::kbuf::KBUF_MAX / 1024,
         kb_denied,
         crate::fs::ramfs::bytes_used() / 1024,
         crate::fs::ramfs::RAMFS_MAX / 1024
@@ -756,7 +756,7 @@ pub fn cpus_report(out: &mut dyn Write) {
         sw_n, ow_n, ow_us
     );
     // Process memory – lazy pages.
-    let (traps, pf_pages, copy_pages, calls) = crate::user::vm::stats();
+    let (traps, pf_pages, copy_pages, calls) = crate::userspace::vm::stats();
     let _ = writeln!(
         out,
         "process memory: {} page faults -> {} pages ({}.{} per fault), {} pages via kernel copy, {} brk/mmap",
@@ -768,7 +768,7 @@ pub fn cpus_report(out: &mut dyn Write) {
         calls
     );
     // Syscalls without the BKL.
-    let (fast, slow) = crate::user::syscalls::syscall_stats();
+    let (fast, slow) = crate::userspace::syscalls::syscall_stats();
     let fast_all: u64 = fast.iter().sum();
     let _ = writeln!(
         out,
@@ -821,12 +821,12 @@ pub fn cpus_report(out: &mut dyn Write) {
 
 /// Permissions (DCP, user/dcp.rs) – the emergency shell sees every process.
 fn cmd_dcp(args: &str, out: &mut dyn Write, _: &mut Context) {
-    match crate::user::dcp::dcp(args, None) {
+    match crate::userspace::dcp::dcp(args, None) {
         Some(text) => {
             let _ = write!(out, "{}", text);
         }
         None => {
-            let _ = writeln!(out, "{}", crate::user::dcp::USAGE);
+            let _ = writeln!(out, "{}", crate::userspace::dcp::USAGE);
         }
     }
 }
@@ -844,7 +844,7 @@ fn cmd_stress(args: &str, out: &mut dyn Write, _: &mut Context) {
         },
     };
     crate::serial_println!("[STRESS] {} s on {} CPU(s)...", secs, crate::arch::x86_64::smp::online_count());
-    match crate::user::stress::run(secs * 1000) {
+    match crate::userspace::stress::run(secs * 1000) {
         Ok(r) => {
             for (i, l) in r.lines().iter().enumerate() {
                 let _ = writeln!(out, "{}{}", if i == 0 { "stress PASS: " } else { "" }, l);
@@ -916,7 +916,7 @@ fn cmd_kill(args: &str, out: &mut dyn Write, _: &mut Context) {
 /// (1..16); in the foreground the shell waits for all of them to finish (Ctrl+C =
 /// kill), with `&` they run in the background.
 fn cmd_run(args: &str, out: &mut dyn Write, ctx: &mut Context) {
-    use crate::user;
+    use crate::userspace;
     let first = args.split_whitespace().next().unwrap_or("").trim_end_matches('&');
     // ELF program – a path (with '/') or /bin/<name>; then the built-in
     // programs (asm).
@@ -951,10 +951,10 @@ fn cmd_run(args: &str, out: &mut dyn Write, ctx: &mut Context) {
             }
         }
     }
-    let Some(code) = user::programs::code(name) else {
+    let Some(code) = userspace::programs::code(name) else {
         let bin = bin_programs();
         if !name.is_empty() {
-            let programs = user::programs::LIST
+            let programs = userspace::programs::LIST
                 .iter()
                 .map(|(n, _)| *n)
                 .filter(|n| *n != "ret")
@@ -973,7 +973,7 @@ fn cmd_run(args: &str, out: &mut dyn Write, ctx: &mut Context) {
         let _ = writeln!(out, "ELF programs in /bin (run <name> [args...] [&]):");
         let _ = writeln!(out, "  {}", if bin.is_empty() { String::from("(none)") } else { bin.join("  ") });
         let _ = writeln!(out, "built-in test programs (run <name> [n] [&], n = 1..16 copies):");
-        for (n, about) in user::programs::LIST {
+        for (n, about) in userspace::programs::LIST {
             // Names taken by /bin (hello, cat) – the ELF program wins.
             if *n != "ret" && !bin.iter().any(|b| b == n) {
                 let _ = writeln!(out, "  {:<10} {}", n, about);
@@ -986,7 +986,7 @@ fn cmd_run(args: &str, out: &mut dyn Write, ctx: &mut Context) {
     let base = crate::time::ticks() << 20;
     let mut ids = Vec::new();
     for i in 0..count {
-        match user::spawn_process(name, code, base + ((i as u64) << 40)) {
+        match userspace::spawn_process(name, code, base + ((i as u64) << 40)) {
             Ok(id) => ids.push(id),
             Err(e) => {
                 let _ = writeln!(out, "run: {}", e);
@@ -1005,7 +1005,7 @@ fn cmd_run(args: &str, out: &mut dyn Write, ctx: &mut Context) {
     if ids.len() > 1 {
         let ok = ids
             .iter()
-            .filter(|id| matches!(user::exit_info(**id), Some(e) if e.kind == user::ExitKind::Breakpoint))
+            .filter(|id| matches!(userspace::exit_info(**id), Some(e) if e.kind == userspace::ExitKind::Breakpoint))
             .count();
         let _ = writeln!(out, "{} processes ended, {} with int3", ids.len(), ok);
     }
@@ -1034,7 +1034,7 @@ fn bin_programs() -> Vec<String> {
 
 /// `run <path|name> [args...] [&]` for an ELF program.
 fn run_elf(path: &str, args: &str, out: &mut dyn Write, ctx: &mut Context) {
-    use crate::user;
+    use crate::userspace;
     let mut words: Vec<&str> = args.split_whitespace().collect();
     let mut background = false;
     if let Some(last) = words.last_mut() {
@@ -1048,8 +1048,8 @@ fn run_elf(path: &str, args: &str, out: &mut dyn Write, ctx: &mut Context) {
     }
     // argv[0] = the name as it was typed.
     let name = path.rsplit('/').next().unwrap_or(path);
-    let opts = user::SpawnOptions { foreground: !background, ..user::SpawnOptions::default() };
-    let id = match user::exec(path, &words, ctx.cwd, &opts) {
+    let opts = userspace::SpawnOptions { foreground: !background, ..userspace::SpawnOptions::default() };
+    let id = match userspace::exec(path, &words, ctx.cwd, &opts) {
         Ok(id) => id,
         Err(e) => {
             let _ = writeln!(out, "run: {}: {}", path, e);
@@ -1776,7 +1776,7 @@ fn cmd_desofs(args: &str, out: &mut dyn Write, ctx: &mut Context) {
                     Ok(()) => {
                         // A USB stick's partition: its write registration goes now, and it
                         // is not mounted again by itself until the stick is replugged.
-                        crate::user::usbdisk::unmounted_by_user(&p);
+                        crate::block::usbdisk::unmounted_by_user(&p);
                         if under(ctx.cwd, &p) {
                             *ctx.cwd = String::from("/");
                         }
@@ -1855,8 +1855,8 @@ fn cmd_date(_: &str, out: &mut dyn Write, _: &mut Context) {
             let _ = writeln!(out, "clock NOT plausible: {} (build date {} UTC, from {}) - TLS refuses to connect", e.as_str(), build, rtc::BUILD_EPOCH_SOURCE);
         }
     }
-    let _ = writeln!(out, "{}", crate::time_lkg::describe());
-    let _ = writeln!(out, "clock {}", crate::time_lkg::describe_sync());
+    let _ = writeln!(out, "{}", crate::time::lkg::describe());
+    let _ = writeln!(out, "clock {}", crate::time::lkg::describe_sync());
 }
 
 fn cmd_reboot(_: &str, out: &mut dyn Write, _: &mut Context) {

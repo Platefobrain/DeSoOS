@@ -162,7 +162,7 @@ pub extern "sysv64" fn exception_dispatch(frame: &mut ExceptionFrame) {
     // Kernel entry – the Big Kernel Lock (coming from ring 3 or from `hlt`
     // the processor does not hold it).  Interrupt gates have cleared IF.
     // Hang watchdog – before the BKL (the BKL itself may be what is stuck).
-    // Probe of a long gap between PIT interrupts (time.rs) – before everything.
+    // Probe of a long gap between PIT interrupts (time/mod.rs) – before everything.
     if frame.vector == 2 && crate::time::gap_nmi(frame.rip, frame.cs, frame.rflags, frame.rsp) {
         return;
     }
@@ -208,7 +208,7 @@ pub extern "sysv64" fn exception_dispatch(frame: &mut ExceptionFrame) {
         };
         // Timer tick (PIT, LAPIC) and the switch IPI without the BKL – their
         // work is atomics, the scheduler lock, the watchdog and the tick hook
-        // (keyboard polling takes the BKL only when it is free – time.rs).
+        // (keyboard polling takes the BKL only when it is free – time/mod.rs).
         // On real hardware most of the BKL waiting time came from these interrupts.
         // Process #PF (lazy pages) – also without the BKL.
         let no_bkl = v == IRQ_BASE as u64
@@ -257,7 +257,7 @@ fn dispatch_inner(frame: &mut ExceptionFrame) {
         && !matches!(frame.vector, 2 | 8 | 18)
     {
         let cr2 = if frame.vector == 14 { read_cr2() } else { 0 };
-        crate::user::handle_exception(frame, cr2);
+        crate::userspace::handle_exception(frame, cr2);
         return;
     }
     match frame.vector {
@@ -272,17 +272,17 @@ fn dispatch_inner(frame: &mut ExceptionFrame) {
         0xFF => {}
         // AP processor LAPIC timer and the "switch task" IPI.
         v if v == super::lapic::TIMER_VECTOR as u64 => {
-            let t0 = crate::user::prof::start();
+            let t0 = crate::userspace::prof::start();
             super::lapic::eoi();
             super::smp::on_ap_timer();
-            crate::user::prof::stop(crate::user::prof::IRQ_TIMER, t0);
+            crate::userspace::prof::stop(crate::userspace::prof::IRQ_TIMER, t0);
             super::irq::after_interrupt(frame);
         }
         v if v == super::lapic::RESCHED_VECTOR as u64 => {
-            let t0 = crate::user::prof::start();
+            let t0 = crate::userspace::prof::start();
             super::lapic::eoi();
             super::smp::on_resched_ipi();
-            crate::user::prof::stop(crate::user::prof::IRQ_RESCHED, t0);
+            crate::userspace::prof::stop(crate::userspace::prof::IRQ_RESCHED, t0);
             super::irq::after_interrupt(frame);
         }
         3 => {

@@ -244,7 +244,7 @@ pub trait ConcurrentFs {
 /// reading only.  Why: a read from a USB stick may wait for usbd up to 5 s (ublk
 /// timeout); under FS_LOCK for writing the WHOLE VFS (ramfs, /bin,
 /// spawn) would be stuck meanwhile.  Now only this one file system waits.  Used for USB
-/// disks (ublk.rs); /disk and /esp – unchanged.
+/// disks (block/ublk.rs); /disk and /esp – unchanged.
 pub struct Locked<F: FileSystem> {
     fs: crate::sched::sync::Mutex<F>,
     /// Copies taken at mount time – `mount` and `open` do not wait for the disk lock.
@@ -520,7 +520,7 @@ static mut MOUNTS: Vec<Mount> = Vec::new();
 
 /// The VFS is shared by all tasks – every operation takes
 /// FS_LOCK (reentrant: write_file -> stat etc. in the same task).
-/// Lock order: FS_LOCK, then the disk locks (block.rs).
+/// Lock order: FS_LOCK, then the disk locks (block/mod.rs).
 ///
 /// A readers–writer lock.  stat / read / read_dir / read_file
 /// on a file system that supports it (ramfs: `*_shared`) take it for
@@ -643,7 +643,7 @@ fn protects_locked(path: &str) -> bool {
 }
 
 /// The system's own directory on a DeSoFS volume: `/.deso` and everything under it (the
-/// last known good time, time_lkg.rs).  Decided on the resolved object – the volume the
+/// last known good time, time/lkg.rs).  Decided on the resolved object – the volume the
 /// normalized path lands on and the node's path inside it – never on the text a program
 /// gave: "..", ".", relative paths and directory handles all end here, and DeSoFS has no
 /// links and compares names exactly, so no other path reaches the same node.  The kernel
@@ -816,7 +816,7 @@ pub fn with_mounted_desofs(disk: usize, f: &mut dyn FnMut(&mut desofs::vol::Volu
 }
 
 /// Runs `f` on the DeSoFS volume mounted exactly at `path` (not a snapshot view), under
-/// FS_LOCK for writing.  The kernel's own way to /.deso (time_lkg.rs).  false – no such
+/// FS_LOCK for writing.  The kernel's own way to /.deso (time/lkg.rs).  false – no such
 /// mount.
 pub fn with_desofs_at(path: &str, f: &mut dyn FnMut(&mut desofs::vol::Volume)) -> bool {
     let _g = FsWrite::lock();
@@ -1267,8 +1267,8 @@ pub fn mount_disk(disk: usize, path: &str) -> DiskMount {
                 match mount(path, Box::new(Locked::new(v))) {
                     Ok(()) => {
                         // The system volume: its last known good time.
-                        if path == crate::time_lkg::SYSTEM_MOUNT {
-                            crate::time_lkg::load();
+                        if path == crate::time::lkg::SYSTEM_MOUNT {
+                            crate::time::lkg::load();
                         }
                         DiskMount::DeSoFs(ro)
                     }

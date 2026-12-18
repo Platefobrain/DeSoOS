@@ -41,7 +41,7 @@ calls whose need depends on their arguments.
   the window, up to 16 KiB; a call that frees other tasks' blocks before it allocates). The protection itself is the
   reservation before the call and the reserve.
 
-**How it is tested.** MEM TEST (5 parts, `kernel/user/test_mem.rs` + `/bin/memtest2`): the gate closes at its line;
+**How it is tested.** MEM TEST (5 parts, `kernel/tests/mem.rs` + `/bin/memtest2`): the gate closes at its line;
 every gated call and branch is refused at a full heap; the bounded calls work there; 32 writers at once with room
 for two – some refused, the heap never closer than 4 MiB to its maximum, no grant above the line; writers killed in
 the middle – nothing stays promised or is given back twice; up to 1000 waiters hold no reservation while others

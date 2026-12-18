@@ -248,7 +248,7 @@ part. Protection: NX, SMEP, SMAP, CR0.WP, W^X for programs.
   other tasks' blocks before it allocates), so it finds quotas set too low, it does not prove them; the protection is
   the reservation and the reserve. MEM TEST 3/5 runs one lone write first, so `write` always has a clean-window peak to
   check.
-- **MEM TEST** (group 51, `user/test_mem.rs` + `/bin/memtest2`, the last suite): the gate closes at its line; every
+- **MEM TEST** (group 51, `kernel/tests/mem.rs` + `/bin/memtest2`, the last suite): the gate closes at its line; every
   gated call (from the generated table, with handles of the kinds its rights row asks for) and every gated branch of
   `sysctl` / `unlink` is refused at a full heap; the bounded calls work there; 32 writers with room for two – no grant
   ever above the line, the heap never closer than 4 MiB to its maximum; killed writers leave nothing promised; up to
@@ -306,7 +306,7 @@ always allocate (see "Resource limits").
 64 KiB with a guard page. The stack of a finished task stays mapped and is reused by the next spawn (no
 zeroing and no TLB shootdown).
 
-### Process memory (`kernel/user/vm.rs`)
+### Process memory (`kernel/userspace/vm.rs`)
 
 - A list of regions (heap, mmap, stack, shared), sorted by address; at most **4096 regions** per process (96 KiB of
   kernel heap) – one more is `ERROR_OUT_OF_MEMORY`, and so is a full kernel heap (the list grows with fallible
@@ -442,7 +442,7 @@ The syscall profiler (`prof.rs`) tracks all 62 numbers (0–61). Error numbers a
 
 ### Errors
 
-One set of error names for the kernel and for programs (`kernel/user/syscalls.rs`, `libdeso` from `abi/abi.toml`;
+One set of error names for the kernel and for programs (`kernel/userspace/syscalls.rs`, `libdeso` from `abi/abi.toml`;
 `strerror` gives the text, `error_name` the name). A syscall returns the negative number. The numbers are the
 Unix ones, so a future Linux compatibility layer needs no translation; the names are DeSo OS's – readable, with
 one prefix, `ERROR_`.
@@ -510,7 +510,7 @@ Objects are reference-counted with `Arc` – they live as long as someone can se
 
 **Rights can only be reduced** (`handle_dup(h, mask)`); no operation adds them.
 
-**The rights table** (`kernel/user/sysrights.rs`): one row per syscall – which arguments are handles, of which
+**The rights table** (`kernel/userspace/sysrights.rs`): one row per syscall – which arguments are handles, of which
 kinds, and which rights each needs – some only when the call asks for them (a mapping needs `MAP_WRITE` only
 when it asks for writing; `openat` needs the directory's `READ` / `WRITE` according to its flags). `syscall_dispatch`
 asks the table before the call is decoded – one gate for every syscall; the syscall functions only use the
@@ -576,7 +576,7 @@ written only on the error path of a syscall.
 
 Processes talk through **channels** (small messages, control) and **shared memory** (data).
 
-### Channels (`kernel/user/channel.rs`)
+### Channels (`kernel/userspace/channel.rs`)
 
 A pair of ends, bidirectional; each end has its own queue.
 
@@ -603,7 +603,7 @@ A pair of ends, bidirectional; each end has its own queue.
   summaries every process publishes (`dcp`), `nobody` for an end no process holds. The soak prints them when
   `ipc_bytes` is not back. Not in a normal kernel.
 
-### Shared memory (`kernel/user/shm.rs`)
+### Shared memory (`kernel/userspace/shm.rs`)
 
 An object of up to 16 MiB; frames are allocated eagerly and zeroed.
 
@@ -769,7 +769,7 @@ execute `hlt`.
   the HPET; wall clock = RTC at boot + uptime.
 - **Clock gaps:** the PIT interrupt goes to CPU 0 only. A gap > 2 ms is recorded (`cpus`: start, length, other
   interrupts CPU 0 took meanwhile); after 6 ms another CPU sends CPU 0 an NMI that records RIP, IF and return
-  addresses (`gap_probe` / `gap_nmi` in time.rs). On the test laptop the only long gaps (33–40 ms) start exactly
+  addresses (`gap_probe` / `gap_nmi` in time/mod.rs). On the test laptop the only long gaps (33–40 ms) start exactly
   when `usbd` asks the firmware to hand over an xHCI controller: firmware SMM work (SMI), not the kernel – the NMI
   lands only after the machine resumes, inside the interrupted MSI handler. Linux sees the same. The ticks are
   caught up from the HPET.
@@ -804,7 +804,7 @@ execute `hlt`.
   verdict): the waiter keeps its last 8 **judged** windows (v0.92.15: only a window the verdict was made on, the same first
   holder at its start and end – no restart, holder change or stretched window) with that holder's two parts of `activity` apart (timer ticks,
   spin rounds); every CPU keeps its last spin round – the lock it waits **for** (not one it holds) and when, under a
-  sequence number (a record that changed while read is marked inconsistent); `time.rs` records the largest single
+  sequence number (a record that changed while read is marked inconsistent); `time/mod.rs` records the largest single
   step of the tick count (the HPET catch-up) while LOCK TEST arms it for one case. A wrong verdict prints all three.
   The record is written with interrupts off (`without_interrupts`, the previous state restored; once per 1024 rounds,
   atomics only, no lock): an interrupt handler spinning on a lock would otherwise write the same record in the middle
@@ -930,7 +930,7 @@ own lock. `wait_many` registers the task with each object, checks the conditions
 `WaitQueue` channel (the task number); a state change wakes the observers. After waking it unregisters from all
 of them. No scan of all tasks, no global lock. A wake-up is never lost, because registration happens before the
 condition check (as in `KMutex`). The observer count is atomic, so an object with no waiters does not take the
-list lock. Code: `kernel/user/waitset.rs` (`Observers`, `IrqSpinLock` at level `WAITERS` = 45), `syscalls.rs`
+list lock. Code: `kernel/userspace/waitset.rs` (`Observers`, `IrqSpinLock` at level `WAITERS` = 45), `syscalls.rs`
 (`sys_wait_many`).
 
 ### Device claims
@@ -958,7 +958,7 @@ list lock. Code: `kernel/user/waitset.rs` (`Observers`, `IrqSpinLock` at level `
 - A mapping keeps the claim alive. Process exit removes shared mappings already in `exit_current`, so the device
   is free before the parent (the service manager) gets the status from `wait`. `dev_*` syscalls run under the
   BKL (PCI configuration via ports). `lspci` shows the device owner.
-- Code: `kernel/user/device.rs` (`DevClaim`, BAR pages), `drivers/pci.rs` (`OWNERS`, `claim_user`,
+- Code: `kernel/userspace/device.rs` (`DevClaim`, BAR pages), `drivers/pci.rs` (`OWNERS`, `claim_user`,
   `msix_regions`), `vm.rs` (`map_mmio`, `SharedRef`).
 
 ### Interrupts
@@ -1214,7 +1214,7 @@ woken 32.6 µs kernel / 31.9 µs service; factorial 53.1 / 55.5 µs (in-process)
 `PING` via the service 22.6 µs; service restart 1.2 ms. Conclusion: a user-space driver adds no measurable cost
 to interrupt handling – under KVM the time is dominated by the host waking a halted virtual CPU (~3 µs under TCG,
 where the CPU does not sleep). An intermediary (client → service) costs about 2 process switches. Benchmarks:
-`kernel_edu_bench` in `test_svc.rs`, `/bin/svcbench`.
+`kernel_edu_bench` in `kernel/tests/svc.rs`, `/bin/svcbench`.
 
 ## USB
 
@@ -1395,7 +1395,7 @@ then the old or the new version (USB WRITE TEST 3/3).
 
 ### A USB stick as /disk (v0.80)
 
-`kernel/user/usbdisk.rs`, run by the `usb-disks` task after every change of the USB disks, once they were quiet for
+`kernel/block/usbdisk.rs`, run by the `usb-disks` task after every change of the USB disks, once they were quiet for
 1.5 s (two sticks plugged in at boot are both seen before anything is decided); each change is decided once.
 
 **Who gets /disk** (a *candidate* = a USB disk instance + a "DeSo system" partition with a DeSoFS marker in either
@@ -1428,7 +1428,7 @@ Any step that fails: /disk read-only, the reason in the log, no registration lef
 (`desofs repair <disk> yes`).
 
 **The stick removed**: /disk unmounted, the file state of the last known good time back to "no volume"
-(`time_lkg::volume_gone`); the time stays in memory. **Rule D**: when a volume is mounted whose LKG file is missing or
+(`time::lkg::volume_gone`); the time stays in memory. **Rule D**: when a volume is mounted whose LKG file is missing or
 older than the time in memory, the save is marked pending (`DIRTY`) – the next accepted time writes max(memory, its
 own); a stick lost during the save reports nothing saved and is written once it is back.
 
@@ -1988,7 +1988,7 @@ query byte for byte and counts packets and repeated Transmit values – and `net
 
 ### The last known good time (v0.79 stage C)
 
-`kernel/time_lkg.rs`: a lower bound for the wall clock that survives a restart – `/.deso/lkg` on the system volume
+`kernel/time/lkg.rs`: a lower bound for the wall clock that survives a restart – `/.deso/lkg` on the system volume
 (the DeSoFS volume mounted read-write at `/disk`; none – in memory only, from the build date). A 56-byte record
 (`DESOLKG1`, version, source, time, SHA-256), written atomically (a temporary file, read back, `rename` – each DeSoFS
 operation is one transaction, so after a power loss there is the old record or the new one) and read at boot and at
@@ -2594,7 +2594,7 @@ Limits are global (there are no users yet). Test: `/bin/limtest`.
   8 bytes per 4 KiB), named `ramN`, registered like any disk. 1–1024 MiB, at most 4, refused when less than a
   quarter of the free memory (and at least 64 MiB) would stay free. Not removable – its frames come back at the next
   start. Meant for real hardware, where every disk is read-only: DeSoFS and the soak test run there.
-- **Soak on real hardware** (v0.68.0, `kernel/user/soak.rs`): a build with `DESO_AUTOSOAK=S` runs the soak before
+- **Soak on real hardware** (v0.68.0, `kernel/userspace/soak.rs`): a build with `DESO_AUTOSOAK=S` runs the soak before
   init with `<S>:<seed>:hw` – a RAM disk (256 MiB with ≥ 1.5 GiB free, else 96 MiB), the services killed are those
   init runs (network cards, USB controllers, `echo`; not `edu`), the network check is a ping of netd's gateway (a
   download only when QEMU's test server answers), a service may take 60 s to come back (real DHCP), the USB check
@@ -2604,7 +2604,7 @@ Limits are global (there are no users yet). Test: `/bin/limtest`.
   soak in `tests/test.sh` runs.
 - **Soak test** (v0.67.0): `tests/soak.sh` (default 1 hour with KVM, `DURATION=8h`, `SEED=`) starts QEMU with the
   fw_cfg phase `soak <seconds> <seed>`; the boot tests are skipped and the kernel runs `init test /bin/soak
-  <seconds>:<seed>` with the handles the real init gets (`kernel/user/test_soak.rs`), so everything goes through the
+  <seconds>:<seed>` with the handles the real init gets (`kernel/tests/soak_run.rs`), so everything goes through the
   real paths – syscalls, init restarting services, `desofs` through `sysctl`, the network through netd. `/bin/soak`
   is a controller with three worker processes (the same program; a control channel each, all randomness from the
   seed):
@@ -2729,7 +2729,7 @@ Full description: [`gui/README.md`](gui/README.md) (in plain words) and [`gui/PR
 - **Programs** use **desogui**, the SDK's window library (`sdk/desogui`; connect, create, damage, events; drawing: fill, pixel, line, rect, circle, text
   and scaled text in the DeSo Console font). The first one is `/bin/clock` (a clock in a window).
 
-Tests: SCREEN TEST (`kernel/user/test_screen.rs`, `/bin/screentest`) and GUI TEST (`kernel/user/test_gui.rs`,
+Tests: SCREEN TEST (`kernel/tests/screen.rs`, `/bin/screentest`) and GUI TEST (`kernel/tests/gui.rs`,
 `/bin/guitest` through `init testgui`, checked on the real framebuffer).
 
 ## Sound (`user/drivers/audiod.rs`, v0.88)
@@ -2764,7 +2764,7 @@ byte by byte). In short:
   8 periods of 512 frames in the DMA buffer; finished periods are counted and refilled. Volume goes onto the
   converters' output amplifiers, 100 = their 0 dB, never above. `tone` and `play` use `user/lib/sound.rs`.
 
-Tests: AUDIO TEST (`kernel/user/test_audio.rs`, `/bin/audiotest` through the real init; QEMU `intel-hda` +
+Tests: AUDIO TEST (`kernel/tests/audio.rs`, `/bin/audiotest` through the real init; QEMU `intel-hda` +
 `hda-output`, once more with `msi=off` – audiod polling), AUDIO WAV TEST (`tests/audio-wav.py` – the tone in QEMU's recording), `tests/audio-mutants.sh`.
 
 ## Future: graphics

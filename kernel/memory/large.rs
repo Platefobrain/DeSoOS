@@ -783,7 +783,7 @@ mod test {
             check!(f.iter().all(|e| e & user == 0 && e & rw == rw), "9/11 flags PML4 {:#x} PDPT {:#x} PD {:#x} PT {:#x}: user bit or not present / writable", f[0], f[1], f[2], f[3]);
             check!(f[3] & nx == nx, "9/11 the page is executable (PT {:#x})", f[3]);
             let i4 = ((LARGE_START >> 39) & 511) as usize;
-            let space = crate::user::AddressSpace::new();
+            let space = crate::userspace::AddressSpace::new();
             check!(space.is_some(), "9/11 a new address space");
             let shared = space.as_ref().map(|s| s.pml4_entry(i4)) == Some(crate::memory::paging_pml4_entry(i4));
             drop(space);

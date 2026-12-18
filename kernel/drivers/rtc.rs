@@ -52,7 +52,7 @@ fn raw() -> [u8; 6] {
 // ~1 µs), and every file change calls it – also under the ramfs tree lock.
 // We read the RTC once (at boot); afterwards time = boot reading + uptime.
 //
-// The time service corrects the wall clock (SYS_TIME_SET, time_lkg.rs `set_time`): one atomic
+// The time service corrects the wall clock (SYS_TIME_SET, time/lkg.rs `set_time`): one atomic
 // i64, WALL_ADJ – the milliseconds added to "boot reading + uptime".  A reader on any CPU sees
 // the old correction or the new one, never a mix.  Only the wall clock moves: the uptime,
 // timeouts, sleep, timers and the scheduler count from the uptime and never see the step.
@@ -148,7 +148,7 @@ pub fn now_ms() -> u64 {
     raw.saturating_add(adj).max(0) as u64
 }
 
-/// Sets the wall clock to `ms` (Unix milliseconds) – only time_lkg::set_time (the time
+/// Sets the wall clock to `ms` (Unix milliseconds) – only time::lkg::set_time (the time
 /// service, after the kernel's checks).  One store: every CPU sees the old or the new clock.
 pub fn set_wall_ms(ms: u64) {
     let base = BASE_SECS.load(Ordering::Acquire);
@@ -234,7 +234,7 @@ fn read_hw_checked() -> (DateTime, bool) {
 //
 // `time_status` is a heuristic, not a guarantee: it refuses a lost battery, a broken
 // reading, dates before the image was built and dates before the last known good time
-// (time_lkg.rs – a lower bound kept on the system volume), but anyone with access to the
+// (time/lkg.rs – a lower bound kept on the system volume), but anyone with access to the
 // firmware can set any date above those bounds – only an authenticated time (NTS, the
 // time service) can do better.
 
@@ -275,9 +275,9 @@ pub enum Implausible {
     BeforeBuild = 5,
     /// Later than 2099-12-31.
     TooLate = 6,
-    /// Earlier than the last known good time (time_lkg.rs – margin 0 s).
+    /// Earlier than the last known good time (time/lkg.rs – margin 0 s).
     BeforeLkg = 7,
-    /// The last known good time on the system volume cannot be read (time_lkg.rs).
+    /// The last known good time on the system volume cannot be read (time/lkg.rs).
     LkgUnreadable = 8,
 }
 
@@ -361,6 +361,6 @@ pub fn time_status() -> (u64, Result<(), Implausible>) {
         None => Ok(()),
         Some(e) => Err(e),
     };
-    // With the last known good time (time_lkg.rs): reasons 8 and 7, in their order.
-    (secs, crate::time_lkg::verdict(reading, secs, crate::time_lkg::file_bad(), crate::time_lkg::bound()))
+    // With the last known good time (time/lkg.rs): reasons 8 and 7, in their order.
+    (secs, crate::time::lkg::verdict(reading, secs, crate::time::lkg::file_bad(), crate::time::lkg::bound()))
 }

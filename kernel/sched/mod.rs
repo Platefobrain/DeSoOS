@@ -79,7 +79,7 @@ struct Task {
     exit_requested: bool,
     /// User process (address space, file
     /// descriptors); None = kernel task (kernel CR3).
-    process: Option<Box<crate::user::Process>>,
+    process: Option<Box<crate::userspace::Process>>,
     /// The process's x87/SSE registers while it is not running (FXSAVE).
     fpu: FxState,
     /// Idle task of the processor with this number (pinned to it).
@@ -342,11 +342,11 @@ fn current_task_unlocked() -> Option<&'static Task> {
 /// (id, process) of the current task without the BKL – for BKL-free syscalls.
 /// A process is single-threaded: its descriptors and memory are changed only by itself
 /// (in syscalls), so its own process may be read without a lock.  With IF = 0.
-pub fn current_unlocked() -> Option<(TaskId, &'static mut crate::user::Process)> {
+pub fn current_unlocked() -> Option<(TaskId, &'static mut crate::userspace::Process)> {
     let t = current_task_unlocked()?;
     let id = t.id;
-    let p: *const crate::user::Process = t.process.as_deref()?;
-    Some((id, unsafe { &mut *(p as *mut crate::user::Process) }))
+    let p: *const crate::userspace::Process = t.process.as_deref()?;
+    Some((id, unsafe { &mut *(p as *mut crate::userspace::Process) }))
 }
 
 /// `kill` / Ctrl+C for the current task – without the BKL (reads a flag
@@ -1120,7 +1120,7 @@ fn schedule() {
         if since != 0 && now > since {
             cur.run_tsc.fetch_add(now - since, Ordering::Relaxed);
         }
-        crate::user::prof::add(crate::user::prof::CTX_SWITCH, now.saturating_sub(t_prof));
+        crate::userspace::prof::add(crate::userspace::prof::CTX_SWITCH, now.saturating_sub(t_prof));
     }
     unsafe { sched_switch(old, new) };
     // We are back (possibly on a different CPU): this CPU's previous task gets
@@ -1225,7 +1225,7 @@ pub fn spawn_user(
     name: &str,
     entry: fn(usize),
     arg: usize,
-    process: Box<crate::user::Process>,
+    process: Box<crate::userspace::Process>,
     foreground: bool,
 ) -> Result<TaskId, &'static str> {
     spawn_in(name, entry, arg, Some(process), foreground)
@@ -1235,7 +1235,7 @@ fn spawn_in(
     name: &str,
     entry: fn(usize),
     arg: usize,
-    process: Option<Box<crate::user::Process>>,
+    process: Option<Box<crate::userspace::Process>>,
     foreground: bool,
 ) -> Result<TaskId, &'static str> {
     // First reap finished tasks.  Previously only idle did this
@@ -1483,7 +1483,7 @@ pub fn request_exit(id: TaskId) -> bool {
 /// (syscalls), and the structure is in a Box – its address does not change, so
 /// the reference is valid until the task ends.  Cleanup (reap) only concerns
 /// finished tasks.
-pub fn current_process() -> Option<&'static mut crate::user::Process> {
+pub fn current_process() -> Option<&'static mut crate::userspace::Process> {
     if !active() {
         return None;
     }
@@ -1494,7 +1494,7 @@ pub fn current_process() -> Option<&'static mut crate::user::Process> {
 /// `f` on the process of task `pid` (None: no such task, a kernel
 /// task or a finished one).  With interrupts disabled – only short
 /// reads of atomic / immutable fields.
-pub fn with_process<R>(pid: TaskId, f: impl FnOnce(&crate::user::Process) -> R) -> Option<R> {
+pub fn with_process<R>(pid: TaskId, f: impl FnOnce(&crate::userspace::Process) -> R) -> Option<R> {
     if !active() {
         return None;
     }
@@ -1574,7 +1574,7 @@ pub fn reparent_with(from: TaskId, to: TaskId, first: impl FnOnce()) -> usize {
 
 /// `f` for each live process (tests: zombies in all parents).
 #[allow(dead_code)]
-pub fn for_each_process(mut f: impl FnMut(TaskId, &crate::user::Process)) {
+pub fn for_each_process(mut f: impl FnMut(TaskId, &crate::userspace::Process)) {
     if !active() {
         return;
     }
@@ -1617,7 +1617,7 @@ pub fn should_exit() -> bool {
 /// (pid, ppid, name, file sandbox, summary of each slot).  Read under the scheduler lock – a
 /// process is freed only after its task is removed under the same lock, and only
 /// atomics are read (the owner changes its table without locks).
-pub fn process_caps() -> Vec<(TaskId, TaskId, String, bool, [u64; crate::user::dcp::SLOTS])> {
+pub fn process_caps() -> Vec<(TaskId, TaskId, String, bool, [u64; crate::userspace::dcp::SLOTS])> {
     if !active() {
         return Vec::new();
     }
@@ -1700,7 +1700,7 @@ pub fn user_migrations() -> u64 {
 static DEAD_TASKS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 pub fn reap() -> usize {
-    let t0 = crate::user::prof::start();
+    let t0 = crate::userspace::prof::start();
     // Space prepared before taking the scheduler lock (no allocation
     // under it; more dead tasks than space – they will wait for next time).
     let room = DEAD_TASKS.load(Ordering::Relaxed).clamp(1, 64);
@@ -1735,7 +1735,7 @@ pub fn reap() -> usize {
         crate::memory::heapacct::task_dead(&t.name, t.process.is_none(), &t.heapacct);
     }
     drop(dead); // stacks unmapped, frames returned (with interrupts enabled)
-    crate::user::prof::stop(crate::user::prof::REAP, t0);
+    crate::userspace::prof::stop(crate::userspace::prof::REAP, t0);
     n
 }
 

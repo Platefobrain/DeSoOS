@@ -93,6 +93,6 @@ blocked, the firmware never let go and the processor stalled – seen on the tes
 | `kernel/iommu/ivrs.rs` | the ACPI IVRS table: units, devices, aliases, groups (pure parsing, also compiled for the host) |
 | `kernel/iommu/amdvi.rs` | an AMD-Vi unit: device table, command buffer, event log, invalidations, domains and their page tables |
 | `kernel/iommu/mod.rs` | the mode and state, a domain per claimed device, the stop and the quarantine, the firmware's USB, `iommu`, `dma`, IOMMU TEST |
-| `kernel/user/device.rs` | `dev_claim`, `dma_alloc` (the one place deciding isolated / unprotected / denied), the end of a claim |
+| `kernel/userspace/device.rs` | `dev_claim`, `dma_alloc` (the one place deciding isolated / unprotected / denied), the end of a claim |
 | `tests/iommu/` | IVRS HOST TEST; `qemu-phase.sh` for the short starts below |
 | `tests/iommu-modes.sh`, `tests/iommu-mutants.sh` | the modes `test.sh` never builds; the rules switched off one at a time |

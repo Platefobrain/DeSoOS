@@ -2,6 +2,53 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.93.0 — 2026-12-18 (kernel directories by subsystem)
+
+Files moved and paths changed – nothing else: no logic, ABI numbers / arguments / rights / constants, program names,
+messages or test count changed.
+
+| old path | new path |
+|---|---|
+| `kernel/user/` (processes, syscalls, IPC – 22 files incl. `stress.rs`, `soak.rs`) | `kernel/userspace/` |
+| `kernel/user/test.rs` | `kernel/tests/user.rs` |
+| `kernel/user/test_<name>.rs` (33 files) | `kernel/tests/<name>.rs` |
+| `kernel/user/test_soak.rs` | `kernel/tests/soak_run.rs` |
+| `kernel/block.rs` | `kernel/block/mod.rs` |
+| `kernel/gpt.rs` | `kernel/block/gpt.rs` |
+| `kernel/user/ublk.rs`, `kernel/user/usbdisk.rs` | `kernel/block/ublk.rs`, `kernel/block/usbdisk.rs` |
+| `kernel/time.rs` | `kernel/time/mod.rs` |
+| `kernel/time_lkg.rs` | `kernel/time/lkg.rs` |
+
+In code: `crate::user::` → `crate::userspace::`, `crate::time_lkg::` → `crate::time::lkg::`, `crate::gpt::` →
+`crate::block::gpt::`, `crate::user::{ublk, usbdisk}` → `crate::block::…`; the test suites are re-exported from
+`kernel/tests/mod.rs` under their old names (`crate::tests::files_self_test` …).
+- **`kernel/tests/`** – whole-system self-tests only (`#[cfg(selftest)] mod tests;`). A test of one subsystem stays
+  next to its code (`fs/desofs/test_*.rs`, `sched/test.rs`, LARGE TEST, the IOMMU tests) – `kernel/README.md`.
+- **`kernel/block/`** – everything the kernel sees as a disk or a partition; the USB protocol stays in usbd.
+- The tests were child modules of `user` and got its private imports through `use super::*`; each now imports what it
+  uses directly (`crate::serial_println`, `crate::sched` …). `without_interrupts` is no longer imported in
+  `userspace/mod.rs` (it was there only for the tests).
+- Visibility: 6 items from `pub(super)` to `pub(crate)`, each for one test, nothing else:
+
+  | item | file | needed by |
+  |---|---|---|
+  | `sys_kill` | `userspace/syscalls.rs` | `tests/init.rs` – `kill(init)` refused |
+  | `exec_error` | `userspace/syscalls.rs` | `tests/abi.rs` – the error code of a program built for a newer ABI |
+  | `free_mount_point` | `block/ublk.rs` | `tests/usbdisk.rs` – filling every free `/usbN` |
+  | `Shared::note_ro_fail` | `block/ublk.rs` | `tests/usbdisk.rs` – counted mount failures |
+  | `Shared::ro_mounts` | `block/ublk.rs` | `tests/usbdisk.rs` – the user's `desofs unmount` |
+  | `Shared::ro_mount_of` | `block/ublk.rs` | `tests/usbdisk.rs` – the record after an unmount |
+- `abi/abi.toml`: only the `kernel = "…"` fields (96, the Rust path of each entry – not part of any lock) and two
+  header comments; `tools/abigen.py` the same paths. `abigen.py --check`: locks 1.0 and 1.1 OK, generated files =
+  the tree (`docs/abi/SYSCALLS.md`, `sdk/libdeso/src/abi.rs` byte for byte unchanged); `--test` 34/34 mutations
+  caught. `sdk/compat/abi-1.0` unchanged (its comments keep the old paths).
+- Paths in comments and current docs updated; older CHANGELOG / RELEASE entries keep the paths of their time.
+  `[LOCK]` / panic lines show the new file paths (`file!()`); the `[LKG TEST] Starting …` text is unchanged.
+- LOCK TEST (`try_lock_for`) checks the holder's file by its new name (`tests/lock.rs`, was `test_lock`) – the one
+  test that compared a file path.
+- Checked before delivery: both builds and the 40 mutant builds compile; every function of the test files (326) and
+  every suite call are the same before and after.
+
 ## v0.92.16 — 2026-12-18 (the pipe's lock follows the BKL rule)
 
 - **`pipe`** was the last plain spinlock taken with and without the BKL (v0.92.14 left it as a known risk: the same

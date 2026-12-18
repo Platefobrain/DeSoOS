@@ -209,7 +209,7 @@ pub fn parse_with(len: usize, read: &mut dyn FnMut(usize, &mut [u8]) -> bool) ->
 
 /// The load range of ABI 1.0: from 1 MiB (the first 1 MiB stays empty – null pointer) to below
 /// the heap's largest reach plus a 1 GiB gap before the mmap area.  The kernel checks at
-/// compile time that this is MMAP_BASE - BRK_MAX - 1 GiB (kernel/user/elf_loader.rs).
+/// compile time that this is MMAP_BASE - BRK_MAX - 1 GiB (kernel/userspace/elf_loader.rs).
 pub const PROGRAM_MIN: u64 = 0x10_0000;
 pub const PROGRAM_MAX: u64 = 0x0000_1000_0000_0000 - (1 << 30) - (1 << 30);
 /// The whole image (lowest to highest address) at most 64 MiB.
@@ -369,7 +369,7 @@ pub fn abi_of_with(len: usize, read: &mut dyn FnMut(usize, &mut [u8]) -> bool, s
     Ok((major, minor))
 }
 
-/// Every rule the kernel checks before it maps a program (kernel/user/elf_loader.rs `load`):
+/// Every rule the kernel checks before it maps a program (kernel/userspace/elf_loader.rs `load`):
 /// the ELF header (`parse_with`), the ABI note (`abi_of_with` against `system`), segments
 /// that do not overlap, inside [PROGRAM_MIN, PROGRAM_MAX), W^X, the image at most 64 MiB,
 /// the entry point in an executable segment.  Returns the parsed header and the ABI.

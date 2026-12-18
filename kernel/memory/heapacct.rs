@@ -234,8 +234,8 @@ fn reserve_note(size: u64, now: u64) {
     } else if let Some(t) = crate::sched::heapacct_current() {
         if t.in_call.load(Relaxed) {
             let nr = t.nr.load(Relaxed) as u64;
-            let (class, quota) = crate::user::syscalls::heapacct_class(nr);
-            if class == crate::user::abi_generated::HEAP_GATED {
+            let (class, quota) = crate::userspace::syscalls::heapacct_class(nr);
+            if class == crate::userspace::abi_generated::HEAP_GATED {
                 RES_GATED.fetch_add(size, Relaxed);
                 if t.call.get().run.max(0) as u64 > quota {
                     RES_GATED_OVER.fetch_add(1, Relaxed);
@@ -440,7 +440,7 @@ fn cal_note(size: u64, now: Option<u64>) {
 /// Calls that do not take the window: they never return (exit) or mostly wait – holding it they
 /// would only keep others from being measured.
 fn cal_skips(nr: u64) -> bool {
-    use crate::user::syscalls::*;
+    use crate::userspace::syscalls::*;
     matches!(nr, SYS_EXIT | SYS_WAIT | SYS_SLEEP | SYS_YIELD | SYS_READKEY | SYS_WAIT_MANY | SYS_IRQ_READ)
 }
 
@@ -560,7 +560,7 @@ pub fn life_read() -> (Acc, u64) {
 // ------------------------------------------------------------
 
 /// Syscall numbers 0..ROWS-1, the last row is "other".
-const ROWS: usize = crate::user::prof::SYSCALLS + 1;
+const ROWS: usize = crate::userspace::prof::SYSCALLS + 1;
 /// Sub-rows after them: `sysctl:<action>` for actions 1..=16, then `unlink:<file system>`.
 const SYSCTL_ACTIONS: [&str; 16] = [
     "reboot",
@@ -707,7 +707,7 @@ pub fn call_begin(nr: usize, a1: u64) {
             t.call.set(Acc::default());
             t.in_call.store(true, Relaxed);
             t.nr.store(nr as u32, Relaxed);
-            let sub = if nr as u64 == crate::user::syscalls::SYS_SYSCTL && (1..=SYSCTL_ACTIONS.len() as u64).contains(&a1) {
+            let sub = if nr as u64 == crate::userspace::syscalls::SYS_SYSCTL && (1..=SYSCTL_ACTIONS.len() as u64).contains(&a1) {
                 SUB_SYSCTL + a1 as usize - 1
             } else {
                 0
@@ -726,7 +726,7 @@ pub fn note_fs(kind: &str) {
     crate::arch::x86_64::interrupts::without_interrupts(|| {
         if let Some(t) = crate::sched::heapacct_current() {
             let nr = t.nr.load(Relaxed) as u64;
-            if t.in_call.load(Relaxed) && (nr == crate::user::syscalls::SYS_UNLINK || nr == crate::user::syscalls::SYS_UNLINKAT) {
+            if t.in_call.load(Relaxed) && (nr == crate::userspace::syscalls::SYS_UNLINK || nr == crate::userspace::syscalls::SYS_UNLINKAT) {
                 let k = UNLINK_FS.iter().position(|&f| f == kind).unwrap_or(UNLINK_FS.len() - 1);
                 t.sub.store((SUB_UNLINK + k) as u32, Relaxed);
             }
@@ -885,8 +885,8 @@ enum Class {
 /// (a split call's main row – its branches have their own rows; `sysctl:ramdisk` – its quota
 /// depends on the size; the row for numbers past the table).
 fn row_quota(i: usize) -> Option<(Class, u64)> {
-    use crate::user::abi_generated::{HEAP_BOUNDED, HEAP_CLASS, HEAP_GATED, HEAP_NONE};
-    use crate::user::heapgate::{self as g, Need};
+    use crate::userspace::abi_generated::{HEAP_BOUNDED, HEAP_CLASS, HEAP_GATED, HEAP_NONE};
+    use crate::userspace::heapgate::{self as g, Need};
     if i < ROWS - 1 {
         let q = g::quota_kib(i as u64) as u64 * 1024;
         return match HEAP_CLASS.get(i).copied() {
@@ -950,7 +950,7 @@ impl QuotaCheck {
         self.quota_over == 0
             && self.none_alloc == 0
             && self.switch_over == 0
-            && self.bounded_sum_kib <= crate::user::abi_generated::HEAP_SUM.4 as u64
+            && self.bounded_sum_kib <= crate::userspace::abi_generated::HEAP_SUM.4 as u64
             && self.task_over == 0
             && self.irq_over == 0
             && self.reserve_over == 0
@@ -996,10 +996,10 @@ pub fn quota_check() -> QuotaCheck {
             }
         }
     }
-    let (cpus, procs, ..) = crate::user::abi_generated::HEAP_SUM;
+    let (cpus, procs, ..) = crate::userspace::abi_generated::HEAP_SUM;
     c.bounded_sum_kib = (cpus as u64 * b_held + procs as u64 * b_switch).div_ceil(1024);
-    if c.bounded_sum_kib > crate::user::abi_generated::HEAP_SUM.4 as u64 {
-        c.lines.push(alloc::format!("[MEM] bounded sum: {} KiB measured ({} CPUs x {} B + {} processes x {} B) - over {} KiB", c.bounded_sum_kib, cpus, b_held, procs, b_switch, crate::user::abi_generated::HEAP_SUM.4));
+    if c.bounded_sum_kib > crate::userspace::abi_generated::HEAP_SUM.4 as u64 {
+        c.lines.push(alloc::format!("[MEM] bounded sum: {} KiB measured ({} CPUs x {} B + {} processes x {} B) - over {} KiB", c.bounded_sum_kib, cpus, b_held, procs, b_switch, crate::userspace::abi_generated::HEAP_SUM.4));
     }
     let mut tasks: Vec<(String, u64)> = crate::sched::heapacct_tasks().into_iter().filter(|t| t.1).map(|t| (t.0, t.2.rise)).collect();
     for e in DEAD_TOP.lock().iter().filter(|e| e.len != 0) {
@@ -1040,7 +1040,7 @@ pub fn report() {
         if calls == 0 {
             continue;
         }
-        let class = if nr < ROWS - 1 { crate::user::syscalls::heapacct_class(nr as u64).0 } else { 0 };
+        let class = if nr < ROWS - 1 { crate::userspace::syscalls::heapacct_class(nr as u64).0 } else { 0 };
         if amax > best || best_nr == usize::MAX {
             (best_nr, best) = (nr, amax);
         }
@@ -1052,9 +1052,9 @@ pub fn report() {
             kib(rmax),
             sum / calls.max(1),
             match class {
-                crate::user::abi_generated::HEAP_GATED => "yes",
-                crate::user::abi_generated::HEAP_BOUNDED => "bounded",
-                crate::user::abi_generated::HEAP_SPLIT => "split",
+                crate::userspace::abi_generated::HEAP_GATED => "yes",
+                crate::userspace::abi_generated::HEAP_BOUNDED => "bounded",
+                crate::userspace::abi_generated::HEAP_SPLIT => "split",
                 _ => "no",
             }
         );
@@ -1145,7 +1145,7 @@ pub fn report() {
     let (res_now, res_under) = crate::memory::heap::reserved();
     serial_println!("[MEM] reserve: now_kib={} underflow={}", kib(res_now as u64), res_under);
     {
-        use crate::user::heapgate as g;
+        use crate::userspace::heapgate as g;
         serial_println!(
             "[MEM] gate: refused={} wait_nosleep={} wait_last={} wait_given={} wait_again={} wait_refused={} cleaned={}",
             g::REFUSED.load(Relaxed),
@@ -1275,7 +1275,7 @@ pub fn report() {
         kib(PEAK_USED.load(Relaxed)),
         free_min_kib(heap_max, peak),
         margin_kib(heap_max, peak, reserve),
-        crate::user::syscalls::heapacct_refused(),
+        crate::userspace::syscalls::heapacct_refused(),
         if best_nr == usize::MAX { alloc::borrow::Cow::Borrowed("none") } else { name(best_nr) },
         kib(best),
         q.quota_over,
@@ -1315,6 +1315,6 @@ fn name(i: usize) -> alloc::borrow::Cow<'static, str> {
     } else if i >= ROWS - 1 {
         Cow::Borrowed("other")
     } else {
-        Cow::Borrowed(crate::user::prof::label(i))
+        Cow::Borrowed(crate::userspace::prof::label(i))
     }
 }

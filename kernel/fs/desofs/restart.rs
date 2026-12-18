@@ -156,7 +156,7 @@ fn write_set() -> T {
 /// Part 1's LKG: saved, damaged, recovered by /bin/timekeeper (init test, SETTIME).
 fn recover_lkg() -> T {
     use crate::drivers::rtc::{self, Implausible};
-    use crate::time_lkg::{self as lkg, FileState, Source};
+    use crate::time::lkg::{self as lkg, FileState, Source};
     let ahead = rtc::time_status().0 + 2 * 86_400;
     let r = lkg::raise_for_test(ahead);
     ensure!(r == lkg::Raised::Saved, "the LKG was not saved: {:?}", r);
@@ -170,14 +170,14 @@ fn recover_lkg() -> T {
     lkg::reset_for_test();
     lkg::load();
     ensure!(matches!(lkg::file_state(), FileState::Unreadable(_)) && rtc::time_status().1 == Err(Implausible::LkgUnreadable), "not reason 8: {:?} {:?}", lkg::file_state(), rtc::time_status().1);
-    let opts = crate::user::SpawnOptions { stdin: Some(Vec::new()), capture: true, hw_root: true, sysctl: true, input: true, blk: true, settime: true, screen: true, ..crate::user::SpawnOptions::default() };
-    let id = crate::user::exec("/bin/init", &["init", "test", "/bin/timekeeper", "test:three"], "/", &opts).map_err(|x| format!("init test timekeeper: {:?}", x))?;
+    let opts = crate::userspace::SpawnOptions { stdin: Some(Vec::new()), capture: true, hw_root: true, sysctl: true, input: true, blk: true, settime: true, screen: true, ..crate::userspace::SpawnOptions::default() };
+    let id = crate::userspace::exec("/bin/init", &["init", "test", "/bin/timekeeper", "test:three"], "/", &opts).map_err(|x| format!("init test timekeeper: {:?}", x))?;
     let end = crate::time::ticks() + 120_000;
     while crate::sched::task_info(id).is_some() && crate::time::ticks() < end {
         crate::time::sleep_ms(5);
     }
     ensure!(crate::sched::task_info(id).is_none(), "timekeeper did not finish");
-    let out = String::from_utf8_lossy(&crate::user::captured_output(id).unwrap_or_default()).into_owned();
+    let out = String::from_utf8_lossy(&crate::userspace::captured_output(id).unwrap_or_default()).into_owned();
     let result = out.lines().find(|l| l.starts_with("timekeeper: result:")).unwrap_or("").trim();
     ensure!(out.contains("timekeeper: recovery: last known good time unreadable") && result.contains("set from 2 operators") && result.contains("unreadable LKG file written anew"), "the recovery: {:?}", out.trim());
     ensure!(lkg::file_state() == FileState::Good && lkg::source() == Source::Nts && rtc::time_status().1.is_ok(), "after the recovery: {:?} {:?} {:?}", lkg::file_state(), lkg::source(), rtc::time_status().1);
@@ -262,14 +262,14 @@ fn compare(what: &str) -> Result<(), String> {
 
 /// Runs a program and returns its output (or why it failed).
 fn run(path: &str, args: &[&str]) -> Result<String, String> {
-    let opts = crate::user::SpawnOptions { stdin: Some(Vec::new()), capture: true, ..crate::user::SpawnOptions::default() };
-    let id = crate::user::exec(path, args, "/", &opts).map_err(|_| format!("exec {}", path))?;
+    let opts = crate::userspace::SpawnOptions { stdin: Some(Vec::new()), capture: true, ..crate::userspace::SpawnOptions::default() };
+    let id = crate::userspace::exec(path, args, "/", &opts).map_err(|_| format!("exec {}", path))?;
     let end = crate::time::ticks() + 60_000;
     while crate::sched::task_info(id).is_some() && crate::time::ticks() < end {
         crate::time::sleep_ms(2);
     }
     ensure!(crate::sched::task_info(id).is_none(), "{} did not finish", path);
-    Ok(String::from_utf8_lossy(&crate::user::captured_output(id).unwrap_or_default()).into_owned())
+    Ok(String::from_utf8_lossy(&crate::userspace::captured_output(id).unwrap_or_default()).into_owned())
 }
 
 /// The LKG part 1 recovered: read back at boot from /disk/.deso/lkg – good, from NTS, no
@@ -277,7 +277,7 @@ fn run(path: &str, args: &[&str]) -> Result<String, String> {
 /// of the clock: reason 7, and netget https refuses before sending.
 fn last_known_good() -> T {
     use crate::drivers::rtc::{self, Implausible};
-    use crate::time_lkg::{self as lkg, FileState, Source};
+    use crate::time::lkg::{self as lkg, FileState, Source};
     let (now, verdict) = rtc::time_status();
     ensure!(lkg::file_state() == FileState::Good && lkg::source() == Source::Nts, "the recovered LKG was not read back: {:?} {:?}", lkg::file_state(), lkg::source());
     let b = lkg::bound();

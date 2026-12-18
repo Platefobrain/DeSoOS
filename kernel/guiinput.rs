@@ -38,7 +38,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::sched::spin::{level, IrqSpinLock};
-use crate::user::waitset::Observers;
+use crate::userspace::waitset::Observers;
 
 pub const EVENT_LEN: usize = 16;
 pub const KEY: u8 = 1;

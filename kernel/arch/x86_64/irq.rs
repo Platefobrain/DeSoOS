@@ -99,7 +99,7 @@ pub fn dispatch(frame: &mut ExceptionFrame) {
 
     COUNTS[irq as usize].fetch_add(1, Ordering::Relaxed);
     crate::random::irq_event(frame.vector as u8);
-    let t0 = crate::user::prof::start();
+    let t0 = crate::userspace::prof::start();
 
     let handler = HANDLERS[irq as usize].load(Ordering::Acquire);
     if handler != 0 {
@@ -119,7 +119,7 @@ pub fn dispatch(frame: &mut ExceptionFrame) {
         pic::send_eoi(irq);
     }
     if irq == 0 {
-        crate::user::prof::stop(crate::user::prof::IRQ_PIT, t0);
+        crate::userspace::prof::stop(crate::userspace::prof::IRQ_PIT, t0);
     }
 
     // Task switch only AFTER EOI – otherwise the PIC would wait for
@@ -161,6 +161,6 @@ pub fn after_interrupt(frame: &mut ExceptionFrame) {
     // frame, so should_exit() and redirect_to_exit() refer to the same
     // task.
     if frame.cs & 3 == 3 && crate::sched::should_exit() {
-        crate::user::kill_from_interrupt(frame);
+        crate::userspace::kill_from_interrupt(frame);
     }
 }

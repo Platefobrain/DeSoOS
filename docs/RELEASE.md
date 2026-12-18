@@ -329,6 +329,23 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.93.0 — 2026-12-18
+
+**Status: kernel directories by subsystem (`kernel/userspace/`, `kernel/tests/`, `kernel/block/`, `kernel/time/`) –
+files moved and paths changed only.**
+
+### Tests
+
+- TCG (2026-12-18, mains power): 773 s – **52/52 suites, 438 tests PASS**; short soak PASS (5 kills, leaks 0).
+- KVM (2026-12-18, mains power): 666 s – **52/52 suites, 438 tests PASS**; short soak PASS (6 kills, leaks 0).
+- `iommu-mutants.sh` 7/7 and `mem-mutants.sh` 19/19 caught (KVM); `abigen.py --test` 34/34 mutations caught, locks
+  1.0 and 1.1 OK; the normal build (`./build.sh`) builds.
+- The first run failed one check: LOCK TEST `try_lock_for` compared the holder's file with the old name
+  (`test_lock`) – the lock itself reported the right CPU and `kernel/tests/lock.rs:85`; the check now uses the new
+  name. Everything else passed in that run too.
+
+---
+
 ## v0.92.16 — 2026-12-18
 
 **Status: the pipe's lock follows the BKL rule (`IrqSpinLock`; at most 4 KiB copied under it, nothing allocated) –

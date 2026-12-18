@@ -566,13 +566,13 @@ pub fn t_vfs() -> T {
         let names: Vec<String> = crate::fs::read_dir("/dsfs-test").map_err(|e| format!("{}", e))?.into_iter().map(|e| e.name).collect();
         ensure!(names == ["moved.bin"], "listing {:?}", names);
         // A program (ring 3, syscalls) reads the file from DeSoFS.
-        let opts = crate::user::SpawnOptions { stdin: Some(Vec::new()), capture: true, ..crate::user::SpawnOptions::default() };
-        let id = crate::user::exec("/bin/sha256sum", &["sha256sum", "/dsfs-test/moved.bin"], "/", &opts).map_err(|_| String::from("exec sha256sum"))?;
+        let opts = crate::userspace::SpawnOptions { stdin: Some(Vec::new()), capture: true, ..crate::userspace::SpawnOptions::default() };
+        let id = crate::userspace::exec("/bin/sha256sum", &["sha256sum", "/dsfs-test/moved.bin"], "/", &opts).map_err(|_| String::from("exec sha256sum"))?;
         let end = crate::time::ticks() + 30_000;
         while crate::sched::task_info(id).is_some() && crate::time::ticks() < end {
             crate::time::sleep_ms(2);
         }
-        let out = String::from_utf8_lossy(&crate::user::captured_output(id).unwrap_or_default()).into_owned();
+        let out = String::from_utf8_lossy(&crate::userspace::captured_output(id).unwrap_or_default()).into_owned();
         let mut s = String::new();
         for b in sha256(&data) {
             s.push_str(&format!("{:02x}", b));
