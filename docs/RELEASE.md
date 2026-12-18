@@ -331,6 +331,21 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.92.15 — 2026-12-15
+
+**Status: LOCK TEST 7's diagnosis records only judged windows (self-test builds; no verdict changes).**
+
+### Tests
+
+- `LOOP=lock:20` (KVM, 2026-12-18): **20/20 rounds PASS**, 13.0 – 13.8 s a round.
+- TCG (2026-12-18): 796 s – **52/52 suites, 438 tests PASS**; short soak PASS (5 kills, leaks 0).
+- KVM (2026-12-18): 671 s – **52/52 suites, 438 tests PASS**; short soak PASS (6 kills, leaks 0).
+- All three on battery with power saving (low charge): the performance numbers are lower (KVM `sha256_kernel_kbs`
+  119 040 against 177 920 in v0.92.14) and not comparable with other runs; correctness not affected. KVM
+  `fact_user_ns` 157 728 (v0.92.14: 1 063 157, v0.92.13: 106 – 124 thousand) – to check again on mains power.
+
+---
+
 ## v0.92.14 — 2026-12-15
 
 **Status: the deadlock between the BKL and `iommu units` fixed (`IrqSpinLock`); the rule "a spinlock taken with and

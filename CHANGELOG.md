@@ -2,6 +2,17 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.92.15 — 2026-12-15 (LOCK TEST diagnosis: only judged windows recorded)
+
+After the review of the v0.92.14 commit. Diagnosis only (self-test builds) – no verdict changes.
+- `spin::wait_windows` (v0.92.12) recorded an entry whenever the window's start changed – also after a restart, a
+  change of holder or a stretched window: the tick and spin increases could then belong to two CPUs and the verdict
+  to the window before. `Watch::step` now says whether it judged a window; an entry is written only then, with the
+  same first holder at the window's start and end, its increases taken from that window's own start.
+- The review's other point – the `[LOCK] taken with and without the BKL` line printed from inside `SpinLock::lock` –
+  stays: the console is a leaf (level 255, nothing taken under it), the same CPU may take it again, and it waits at
+  most 20 ms (`OUT_WAIT_US`) before writing anyway; the deadlock reports have always printed from the wait loop.
+
 ## v0.92.14 — 2026-12-15 (deadlock BKL ↔ `iommu units`; the BKL rule for spinlocks checked)
 
 - v0.92.13 tests: TCG 770 s – **52/52 suites, 437 tests PASS**, short soak PASS; `mem-mutants.sh` (KVM) 19/19;

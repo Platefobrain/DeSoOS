@@ -343,7 +343,7 @@ impl Watch {
 
     /// One check of a wait: a new holder starts over; a window that is over gets its verdict
     /// (only when the holder stayed the same to its end) and the next window starts.
-    fn step(&mut self, now: u64, mask: impl Fn() -> u64, act: impl Fn(usize) -> u64) {
+    fn step(&mut self, now: u64, mask: impl Fn() -> u64, act: impl Fn(usize) -> u64) -> bool {
         let gap = now.saturating_sub(self.last);
         self.last = now;
         if gap > self.max_gap {
@@ -351,16 +351,16 @@ impl Watch {
         }
         if !self.fresh {
             self.restart(now, &mask, &act);
-            return;
+            return false;
         }
         let m = mask();
         if m != self.mask {
             self.restart(now, &mask, &act);
-            return;
+            return false;
         }
         let len = now.saturating_sub(self.since);
         if len < self.window {
-            return;
+            return false;
         }
         if len > STRETCHED * self.window {
             // Too long to say what the holder did at its end: the verdict stays, a new window
@@ -370,7 +370,7 @@ impl Watch {
                 self.verdict = Verdict::Pending;
                 self.measured = 0;
             }
-            return;
+            return false;
         }
         if m == 0 {
             self.verdict = Verdict::NoHolder;
@@ -378,7 +378,7 @@ impl Watch {
             let ran = (0..MAX_CPUS).any(|c| m & (1 << c) != 0 && act(c) != self.base[c]);
             if mask() != m {
                 self.restart(now, &mask, &act);
-                return;
+                return false;
             }
             self.verdict = if ran { Verdict::Ran } else { Verdict::Stopped };
         }
@@ -388,38 +388,49 @@ impl Watch {
         if !self.snap(now, &mask, &act) || self.mask != m {
             self.verdict = Verdict::Pending;
             self.measured = 0;
+            return false;
         }
+        true
     }
 
     /// One look of a real wait: the HPET wait time, the CPUs' real work.
     fn step_live(&mut self, now: u64, mask: impl Fn() -> u64) {
         #[cfg(selftest)]
         let (first_look, since0) = (self.last == 0 && !self.fresh, self.since);
-        self.step(now, mask, activity);
-        // Diagnostics: a window ended (a new snapshot) – what each part of the first holder's
-        // work did in it.  Only read here; the verdict above is untouched.
+        #[cfg(selftest)]
+        let (start_mask, start_parts) = (self.mask, self.parts);
+        #[cfg(selftest)]
+        let judged = self.step(now, mask, activity);
+        #[cfg(not(selftest))]
+        let _ = self.step(now, mask, activity);
+        // Record only a window for which `step` actually made a verdict. Restarts, holder
+        // changes, and stretched windows are deliberately absent from this history.
         #[cfg(selftest)]
         {
             let me = cpu::id() % MAX_CPUS;
             if first_look {
                 WIN_N[me].store(0, Ordering::Relaxed);
             }
+            if judged && start_mask != 0 && start_mask == self.mask {
+                let c = start_mask.trailing_zeros() as usize;
+                let end_parts = activity_parts(c);
+                let i = WIN_N[me].fetch_add(1, Ordering::Relaxed) as usize % 8;
+                let v = match self.verdict {
+                    Verdict::Ran => 1,
+                    Verdict::Stopped => 2,
+                    _ => 0,
+                };
+                let (dt, ds) = (
+                    end_parts.0.wrapping_sub(start_parts.0).min(0xFFFF_FFFF),
+                    end_parts.1.wrapping_sub(start_parts.1).min(0xFFFF_FFFF),
+                );
+                WIN[me][i][0].store((since0 / 1000) << 32 | (now / 1000).min(0xFFFF_FFFF), Ordering::Relaxed);
+                WIN[me][i][1].store(dt << 32 | ds, Ordering::Relaxed);
+                WIN[me][i][2].store(v, Ordering::Relaxed);
+            }
             if self.since != since0 && self.fresh {
                 let c = if self.mask == 0 { 0 } else { self.mask.trailing_zeros() as usize };
-                let p = activity_parts(c);
-                if !first_look && since0 != 0 {
-                    let i = WIN_N[me].fetch_add(1, Ordering::Relaxed) as usize % 8;
-                    let v = match self.verdict {
-                        Verdict::Ran => 1,
-                        Verdict::Stopped => 2,
-                        _ => 0,
-                    };
-                    let (dt, ds) = (p.0.wrapping_sub(self.parts.0).min(0xFFFF_FFFF), p.1.wrapping_sub(self.parts.1).min(0xFFFF_FFFF));
-                    WIN[me][i][0].store((since0 / 1000) << 32 | (now / 1000).min(0xFFFF_FFFF), Ordering::Relaxed);
-                    WIN[me][i][1].store(dt << 32 | ds, Ordering::Relaxed);
-                    WIN[me][i][2].store(v, Ordering::Relaxed);
-                }
-                self.parts = p;
+                self.parts = activity_parts(c);
             }
         }
         if now >= self.window {
