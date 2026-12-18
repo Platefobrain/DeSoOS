@@ -1,14 +1,14 @@
 // A program with a window for DeSo OS – the SDK's window template (sdk/deso-build.sh new DIR
 // --window copies it).  Build: deso-build.sh build main.rs; run on DeSo OS: copy build/<name> to
 // /disk/bin, type `<name> &`, then Ctrl+Alt+F2 shows the desktop (Ctrl+Alt+F1 the console).
-// The libraries: libdeso (the system) and desogui (windows – docs/gui/README.md,
+// The libraries: desolib (the system) and desogui (windows – docs/gui/README.md,
 // docs/gui/PROTOCOL.md).  `<name> --once` ends after the first frame is on the screen.
 #![no_std]
 #![no_main]
 
 #[macro_use]
-extern crate libdeso;
-use libdeso as deso;
+extern crate desolib;
+use desolib as deso;
 
 use desogui::{theme, Event, Gui, Window};
 

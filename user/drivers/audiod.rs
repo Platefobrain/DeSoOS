@@ -50,9 +50,9 @@
 
 #[macro_use]
 #[allow(unused_imports)]
-extern crate libdeso;
+extern crate desolib;
 #[allow(unused_imports)]
-use libdeso as deso;
+use desolib as deso;
 
 #[path = "../lib/audio_proto.rs"]
 #[allow(dead_code)]
@@ -1788,7 +1788,7 @@ fn end_client(hda: &mut Hda, play: &mut Play) {
 }
 
 /// Serves programs until the connection channel closes and no program is left, or until "stop"
-/// from init (then at once).  The heartbeat from init is answered by libdeso's listen_recv.
+/// from init (then at once).  The heartbeat from init is answered by desolib's listen_recv.
 fn serve(hda: &mut Hda, name: &str) {
     let mut play = Play::new();
     // The program's channel.  Handle 0 is a handle like any other (without MSI nothing else

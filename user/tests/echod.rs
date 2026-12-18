@@ -12,16 +12,16 @@
 // manifest must get ERROR_ACCESS_DENIED).  A message the kernel refused to deliver (it
 // carried a file or directory handle – a sandboxed service may not receive them) is
 // answered with "refused".
-// The heartbeat is answered by libdeso's listen_recv; "stop" from init ends the service at once.
+// The heartbeat is answered by desolib's listen_recv; "stop" from init ends the service at once.
 // Exit: "stop", or the connection channel closed and no clients left -> code 0.
 #![no_std]
 #![no_main]
 
 #[macro_use]
 #[allow(unused_imports)]
-extern crate libdeso;
+extern crate desolib;
 #[allow(unused_imports)]
-use libdeso as deso;
+use desolib as deso;
 
 use deso::*;
 

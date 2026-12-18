@@ -8,7 +8,7 @@
 // Supervision (svc 1.1, the heartbeat): `services start` of a broken echo; a hung echo (alive,
 // deaf) restarted by itself, a slow one (3 s) not; a late answer and an answer with a handle do
 // not count and break nothing; stop (echo ends by itself) and stop of a hung echo (killed after
-// 3 s); stop and start at once never give a second instance; libdeso's listen_recv against a
+// 3 s); stop and start at once never give a second instance; desolib's listen_recv against a
 // copy of echod of our own (good and bad pulses, no handle left behind); 5 hang cycles (the 5th
 // -> broken); a client gone before the answer to its stop; start / stop refused on the program
 // channel; a hung netd comes back by itself and answers again.
@@ -18,9 +18,9 @@
 
 #[macro_use]
 #[allow(unused_imports)]
-extern crate libdeso;
+extern crate desolib;
 #[allow(unused_imports)]
-use libdeso as deso;
+use desolib as deso;
 #[path = "../lib/edu_proto.rs"]
 mod edu_proto;
 

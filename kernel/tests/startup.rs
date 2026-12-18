@@ -1,9 +1,9 @@
 // STARTUP TEST – the start contract of ABI 1.0 (docs/abi/STARTUP.md), from the program's side.
-//   1/3 /bin/starttest (libdeso): the start stack it finds (RSP % 16 == 0 at argc, argv[],
+//   1/3 /bin/starttest (desolib): the start stack it finds (RSP % 16 == 0 at argc, argv[],
 //       argv[argc] = NULL, envp NULL, auxv AT_NULL 0, the strings), slots 0-2 open, slot 3 a
 //       channel or empty, 4-15 empty, the stack grown to 7 MiB; main's result is the exit code;
 //       a panic is "panic: ..." on slot 2 and exit code 101
-//   2/3 a program in plain machine code (no libdeso, no ABI note = 1.0) checking the same
+//   2/3 a program in plain machine code (no desolib, no ABI note = 1.0) checking the same
 //       stack and DF = 0 itself, loaded at the bottom of the load range (0x100000), at 0x400000
 //       and ending exactly at its top (USER_LOAD_MAX); one page below / past the range refused
 //   3/3 the limits: 32 arguments and 4096 bytes of them start, 33 / 4097 refused; a file of
@@ -101,7 +101,7 @@ pub fn self_test() {
     serial_println!("[STARTUP TEST] Starting tests of the start contract (docs/abi/STARTUP.md)...");
     crate::selftest::begin();
 
-    // 1. The libdeso program.
+    // 1. The desolib program.
     let (a, _peer) = channel::new();
     let r = run("/bin/starttest", &["/bin/starttest", "svc", "first", "zażółć", "x y"], alloc::vec![(3, a)]);
     check!(r.is_ok(), "exec /bin/starttest: {:?}", r.as_ref().err().map(|e| alloc::format!("{}", e)));
@@ -117,7 +117,7 @@ pub fn self_test() {
     let (kind, out) = r.unwrap_or((ExitKind::Killed, String::new()));
     check!(kind == ExitKind::Exit(101) && out.contains("panic: ") && out.contains("starttest asked to panic"), "a panic must be exit 101 with \"panic: ...\": {:?} {:?}", kind, out.trim());
     check!(crate::userspace::procs::status_of(kind) == 101, "wait status of a panic: {:#x}", crate::userspace::procs::status_of(kind));
-    serial_println!("[STARTUP TEST] 1/3 libdeso program: {}; slot 3 empty without a channel; main's 42 = exit code 42; a panic = \"panic: ...\" + exit code 101 PASS", line);
+    serial_println!("[STARTUP TEST] 1/3 desolib program: {}; slot 3 empty without a channel; main's 42 = exit code 42; a panic = \"panic: ...\" + exit code 101 PASS", line);
 
     // 2. Plain machine code at the edges of the load range.
     let page = 0x1000u64;
@@ -131,7 +131,7 @@ pub fn self_test() {
     let r = run_asm(&asm_elf(USER_MAX - page, 2 * page, 0x2000), &[]);
     check!(matches!(r, Err(ExecError::Load(LoadError::OutsideUserSpace))), "a segment one page past USER_LOAD_MAX must be refused: {:?}", r);
     serial_println!(
-        "[STARTUP TEST] 2/3 plain machine code (no libdeso, no note): RSP % 16, argc, argv[], argv[argc] = NULL, envp NULL, auxv AT_NULL, DF = 0 at {:#x}, 0x400000 and {:#x} (ending at USER_LOAD_MAX); a page outside refused PASS",
+        "[STARTUP TEST] 2/3 plain machine code (no desolib, no note): RSP % 16, argc, argv[], argv[argc] = NULL, envp NULL, auxv AT_NULL, DF = 0 at {:#x}, 0x400000 and {:#x} (ending at USER_LOAD_MAX); a page outside refused PASS",
         USER_MIN,
         USER_MAX - page
     );

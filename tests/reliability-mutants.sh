@@ -7,7 +7,7 @@
 #
 # For each mutant (DESO_RELIAB_MUTANT, build.sh) a self-test build and a full tests/test.sh run;
 # the run must FAIL, and in the expected suite:
-#   nolimit     libdeso waits for init practically without a limit  -> SERVICES TEST
+#   nolimit     desolib waits for init practically without a limit  -> SERVICES TEST
 #   noservices  the reset before a new init skips ending the services -> USB DISK TEST 3/4
 #   nocheck     the reset skips its final check of what is left      -> USB DISK TEST 3/4
 #   noheartbeat init never sends a heartbeat question (a hung service is never found)

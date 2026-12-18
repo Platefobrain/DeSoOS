@@ -215,7 +215,7 @@ pub const PROGRAM_MAX: u64 = 0x0000_1000_0000_0000 - (1 << 30) - (1 << 30);
 /// The whole image (lowest to highest address) at most 64 MiB.
 pub const PROGRAM_MAX_IMAGE: u64 = 64 * 1024 * 1024;
 
-/// The ABI note's owner and type (libdeso sys.rs, sdk/libdeso/link.ld).
+/// The ABI note's owner and type (desolib sys.rs, sdk/desolib/link.ld).
 pub const NOTE_NAME: &[u8; 5] = b"DeSo\0";
 pub const NT_DESO_ABI: u32 = 1;
 pub const PT_NOTE: u32 = 4;

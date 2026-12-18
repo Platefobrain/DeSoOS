@@ -389,7 +389,7 @@ pub const O_TRUNC: u64 = 8;
 pub const O_APPEND: u64 = 16;
 
 // DeSo OS errors – negative syscall results, the same names and numbers in
-// programs (libdeso, generated from abi/abi.toml).  The numbers are the Unix ones (a future Linux
+// programs (desolib, generated from abi/abi.toml).  The numbers are the Unix ones (a future Linux
 // compatibility layer needs no translation); the names are DeSo OS's.
 pub const ERROR_NOT_PERMITTED: i64 = -1;
 pub const ERROR_NOT_FOUND: i64 = -2;

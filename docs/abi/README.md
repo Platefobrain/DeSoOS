@@ -8,7 +8,7 @@ later systems without being rebuilt (programs live on `/disk/bin` since v0.80; p
 | [`abi/abi.toml`](../../abi/abi.toml) | **the one source of truth** – every system call (number, arguments in order with types, result, errors, rights, status, since, how it is tested) and every constant (errors, handle kinds and rights, flags, slots, loader limits) |
 | [`abi/abi-1.0.lock`](../../abi/abi-1.0.lock), [`abi/abi-1.1.lock`](../../abi/abi-1.1.lock) | the frozen ABI 1.0 and 1.1 – one readable line per entry with its SHA-256, and a total; written once, never edited (1.1's lock holds 1.0's entries unchanged plus the new ones) |
 | [`SYSCALLS.md`](SYSCALLS.md) | the system calls and constants for people – generated |
-| `sdk/libdeso/src/abi.rs` | the constants of the program library `libdeso` – generated; the library defines no other public constant |
+| `sdk/desolib/src/abi.rs` | the constants of the program library `desolib` – generated; the library defines no other public constant |
 | `kernel/userspace/abi_generated.rs` | the kernel's half of ABI TEST: the rights table as text and every constant with its kernel path – generated |
 | [`STARTUP.md`](STARTUP.md) | how a program starts and ends: the file, the first instruction, the stack, the slots, exit codes |
 | [`SERVICES.md`](SERVICES.md) | the service protocols with their own versions: `svc` (init), `net` (netd), `time` |
@@ -29,9 +29,9 @@ ABI 1.1 = ABI 1.0 with additions only – every 1.0 entry is the same, a 1.0 pro
 - the constants `SCREEN_*` (the screen record, its flags, the present result) and `GUI_*` (the input event: its length,
   kinds, flags); the slots `SCREEN` (8 – init's root) and `GUI_SCREEN` (9 – the window service's copy);
 - `input_inject` takes a third kind of event, mouse movement (`[3, buttons, 0, 0, dx (i16), dy (i16)]`; a 1.0 system
-  refuses it with `ERROR_INVALID_ARGUMENT`) – `libdeso::motion_event`.
+  refuses it with `ERROR_INVALID_ARGUMENT`) – `desolib::motion_event`.
 
-Programs built with today's `libdeso` carry the note 1.1 – a 1.0 system refuses them with `ERROR_ABI` ("needs DeSo OS
+Programs built with today's `desolib` carry the note 1.1 – a 1.0 system refuses them with `ERROR_ABI` ("needs DeSo OS
 ABI 1.1, this system 1.0"); programs built for 1.0 (and the frozen SDK of 1.0) run on 1.1.
 
 ## What ABI 1.0 is
@@ -61,14 +61,14 @@ and the same rule – only additions within a major ([SERVICES.md](SERVICES.md))
 
 ## The program library and the ABI note
 
-Every program links to **`libdeso`** (`sdk/libdeso`, one crate): modules `sys` (the raw system call, start and end,
+Every program links to **`desolib`** (`sdk/desolib`, one crate): modules `sys` (the raw system call, start and end,
 processes, memory, keys, the heap, output), `errors`, `handles`, `fs`, `chan`, `svc`, `net`, `time`, `dev`, `screen`
 (ABI 1.1), and
 `abi` – the constants, generated from `abi/abi.toml`; everything is also at the crate root (`deso::open`,
 `deso::ERROR_NOT_FOUND`). The library defines no constant of its own (the host test refuses one). `unstable`
 (`--cfg feature="unstable"`) promises nothing and is empty in 1.0 and 1.1.
 
-The library puts **an ABI note** into every program, and `sdk/libdeso/link.ld` gives it its own `PT_NOTE` header (in
+The library puts **an ABI note** into every program, and `sdk/desolib/link.ld` gives it its own `PT_NOTE` header (in
 the read-only segment; `strip` keeps it):
 
 | Field | Value |
@@ -148,7 +148,7 @@ ABI 1.0 lock: FAILED (1 changes)
    `test_class`, `test`, `order` and `heap` (+ `heap_max` – measured: `tests/memcal.sh`, `[MEM-CAL]` held × 1.5);
    `[abi] version = "1.1"`.
 3. `python3 tools/abigen.py` (the generated files), `python3 tools/abigen.py --new-lock` (`abi/abi-1.1.lock`).
-4. The library wrapper in the fitting module of `sdk/libdeso/src/` and a probe in `user/tests/abiprobe.rs` (with an
+4. The library wrapper in the fitting module of `sdk/desolib/src/` and a probe in `user/tests/abiprobe.rs` (with an
    argument-order case `p.order("SYS_...", ...)` for 2 or more arguments).
 5. `tests/test.sh` – the host checks and ABI TEST must pass.
 
@@ -161,7 +161,7 @@ ABI 1.0 lock: FAILED (1 changes)
 | 1 locks | every `abi/abi-*.lock` is intact (each line's SHA-256 and the total) and matches the description – the human diff above on any difference; every frozen SDK `sdk/compat/abi-X.Y` equals its `sdk/compat/abi-X.Y.lock` file by file (`COMPAT CHANGED / ADDED / REMOVED: …`) |
 | 2 description | `abi.toml` is complete: no holes in the numbers, every argument typed, handle arguments match the rights rows, errors are `ERROR_*` constants, every stable entry has a test, every call with 2 or more arguments says where its argument order is tested, no value outside its type; every call has a heap class by rule 6 and the `bounded` sum is at most 4 MiB |
 | 3 generator | two runs give the same bytes, and they are the files in the tree |
-| 4 code = description | the syscall numbers in `kernel/userspace/syscalls.rs`; the argument registers each dispatch arm reads = the number of arguments; `libdeso` defines no constant by hand (only the generated `abi.rs`) and re-exports `abi`; every test and order reference points at something that exists (probe label, suite, a program the suite runs that calls the function, a `p.order` case) |
+| 4 code = description | the syscall numbers in `kernel/userspace/syscalls.rs`; the argument registers each dispatch arm reads = the number of arguments; `desolib` defines no constant by hand (only the generated `abi.rs`) and re-exports `abi`; every test and order reference points at something that exists (probe label, suite, a program the suite runs that calls the function, a `p.order` case) |
 | 5 mutations | 34 changes, each must be caught: renumbered call, arguments swapped, argument type changed / added, right changed, error value changed, entry removed, added without a new minor, added as the next minor (1.2) without its lock, a line of the 1.1 lock edited, an entry of 1.1 renumbered, a hole in the numbers, an entry without a test, a test that does not exist, a suite that does not exist, a suite that does not run the program, a program that does not call the function, a 2-argument call without `order`, an order case missing in abiprobe, a lock line edited / removed, a generated file edited, a constant copied by hand into the library, a library constant not described, the library not re-exporting `abi`, the kernel renumbered, the kernel reading another argument, a file of the frozen SDK or its program edited, its lock edited, a `gated` call without `ERROR_OUT_OF_MEMORY`, a call without `heap`, a `none` call with `heap_max`, a `bounded` quota that puts the sum over 4 MiB |
 
 ABI TEST in QEMU is the kernel's half: `1/3` the kernel's rights table (`sysinfo rights`) byte for byte, the table's size,

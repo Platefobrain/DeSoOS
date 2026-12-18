@@ -50,7 +50,7 @@
 //     an end init did not ask for – an exit, a kill from outside, or a kill by init after the
 //     heartbeat.  No device (ERROR_NO_DEVICE) -> "no device", no restarts.
 //   * Heartbeat: every limit/3 of supervision time init sends "ping N" (with one handle, a
-//     reply channel of its own for each question) on the service's connection channel; libdeso
+//     reply channel of its own for each question) on the service's connection channel; desolib
 //     `listen_recv` answers "pong N".  Only "pong N" with the current N and no handle, on that
 //     channel, is an answer; anything else is a miss.  3 misses in a row -> "not answering":
 //     init kills the service and it is restarted by the rules above.  The supervision clock
@@ -100,9 +100,9 @@
 
 #[macro_use]
 #[allow(unused_imports)]
-extern crate libdeso;
+extern crate desolib;
 #[allow(unused_imports)]
-use libdeso as deso;
+use desolib as deso;
 
 use deso::*;
 

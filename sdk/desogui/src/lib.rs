@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // desogui – windows for DeSo OS programs: the library of the SDK for the window service
-// windowd (docs/gui/README.md, the protocol docs/gui/PROTOCOL.md).  Built next to libdeso by
+// windowd (docs/gui/README.md, the protocol docs/gui/PROTOCOL.md).  Built next to desolib by
 // sdk/deso-build.sh (and by build.sh for the system's own programs); a program uses it with
 //
 //     use desogui::{Event, Gui, Window};
@@ -27,10 +27,10 @@
 //
 // desogui 0.x may still change between DeSo OS versions (a program built with one is rebuilt
 // for the next); the protocol underneath is versioned on its own ("gui 1.0") and checked when
-// connecting.  It uses only libdeso's stable calls (svc, channels, shared memory, time).
+// connecting.  It uses only desolib's stable calls (svc, channels, shared memory, time).
 #![no_std]
 
-extern crate libdeso;
+extern crate desolib;
 
 pub mod font;
 pub mod proto;

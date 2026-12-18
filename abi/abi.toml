@@ -1,5 +1,5 @@
 # DeSo OS ABI – the one source of truth for what a program may rely on.
-# Edited by hand; tools/abigen.py checks it and generates docs/abi/SYSCALLS.md, sdk/libdeso/src/abi.rs and
+# Edited by hand; tools/abigen.py checks it and generates docs/abi/SYSCALLS.md, sdk/desolib/src/abi.rs and
 # kernel/userspace/abi_generated.rs from it.  Rules (docs/abi/README.md): within one major version only ADD – never renumber,
 # change or remove; a new entry gets since = the next minor, and that minor its own abi/abi-X.Y.lock.
 #

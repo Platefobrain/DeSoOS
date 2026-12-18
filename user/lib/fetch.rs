@@ -6,7 +6,7 @@
 // `expect_len` (the answer must have exactly this Content-Length – checked as soon as the head
 // is parsed, the connection ends otherwise) and a sink that refuses bytes past its buffer.
 //
-// The crate root declares `desocrypto`, `desotls` and `http` (#[path]) and links libdeso.
+// The crate root declares `desocrypto`, `desotls` and `http` (#[path]) and links desolib.
 
 #![allow(dead_code)]
 
@@ -15,7 +15,7 @@ use crate::desotls::record::Suite;
 use crate::desotls::roots::Anchors;
 use crate::desotls::x509;
 use crate::http;
-use libdeso::*;
+use desolib::*;
 
 /// How long a whole answer waits for the connection's end.
 pub const LINGER_MS: u64 = 2000;

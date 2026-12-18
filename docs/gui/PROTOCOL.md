@@ -7,7 +7,7 @@ Like every service protocol it has its own version ([`../abi/SERVICES.md`](../ab
 
 ## Connecting
 
-`connect gui` on the `svc` channel (`libdeso::svc_connect("gui")`) gives the program a channel to `windowd`. Every
+`connect gui` on the `svc` channel (`desolib::svc_connect("gui")`) gives the program a channel to `windowd`. Every
 request and every answer is **one channel message**; numbers are little-endian; `i16` / `u16` / `u32` as named.
 
 | Request (text) | Answer |

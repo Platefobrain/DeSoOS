@@ -1,4 +1,4 @@
-// libdeso::screen – The screen for the GUI (ABI 1.1): the SCREEN handle's calls – the screen's
+// desolib::screen – The screen for the GUI (ABI 1.1): the SCREEN handle's calls – the screen's
 // size, drawing (present) and the GUI input (events).  Only the window service holds a SCREEN
 // copy (init's `grant screen`); programs draw in windows instead.
 

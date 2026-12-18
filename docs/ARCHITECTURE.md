@@ -386,8 +386,8 @@ kernel ── starts ──> /bin/init ──> /bin/sh ──> programs (ls, pri
     `Process` onto the slow heap path. A compile-time assertion keeps `Process` ≤ 2 KiB with alignment ≤ 16.
   - A waiting parent sleeps in one of 64 wait queues; the wake condition is its own `child_gen` counter.
 - **Ctrl+C** ends the process on top of the foreground stack, not the shell.
-- **Programs** – static ELF64 written in Rust (`user/{bin,drivers,services,tests}/*.rs`, all of them `/bin/<name>`, library `libdeso` in `sdk/libdeso`, linked with
-  `sdk/libdeso/link.ld`), built into the kernel image (initrd) and unpacked into ramfs as `/bin/<name>`. Loader:
+- **Programs** – static ELF64 written in Rust (`user/{bin,drivers,services,tests}/*.rs`, all of them `/bin/<name>`, library `desolib` in `sdk/desolib`, linked with
+  `sdk/desolib/link.ld`), built into the kernel image (initrd) and unpacked into ramfs as `/bin/<name>`. Loader:
   segments only in the ABI 1.0 load range, not overlapping, W^X, a System V-style stack (argc, argv); before
   anything is mapped it reads the program's ABI note (a `DeSo` note of type 1 in its own PT_NOTE: major, minor,
   flags) – no note = 1.0, a newer minor, another major, unknown flags, a damaged or doubled note = `ERROR_ABI`
@@ -442,7 +442,7 @@ The syscall profiler (`prof.rs`) tracks all 62 numbers (0–61). Error numbers a
 
 ### Errors
 
-One set of error names for the kernel and for programs (`kernel/userspace/syscalls.rs`, `libdeso` from `abi/abi.toml`;
+One set of error names for the kernel and for programs (`kernel/userspace/syscalls.rs`, `desolib` from `abi/abi.toml`;
 `strerror` gives the text, `error_name` the name). A syscall returns the negative number. The numbers are the
 Unix ones, so a future Linux compatibility layer needs no translation; the names are DeSo OS's – readable, with
 one prefix, `ERROR_`.
@@ -1079,7 +1079,7 @@ When the last `DEVICE` handle disappears (process exit, close), the kernel, in t
     broken. `ERROR_BUSY` at start (the kernel still cleaning the old instance up) → retry in 100 ms.
   - **Heartbeat:** every limit/3 of *supervision time* init sends `ping N` on the service's connection channel, with
     one handle – a reply channel of its own for every question; `N` grows for as long as init lives (never reset at
-    a restart). libdeso's `listen_recv` – what every service reads its connection channel with – answers `pong N`
+    a restart). desolib's `listen_recv` – what every service reads its connection channel with – answers `pong N`
     and closes the handle. An answer is only exactly `pong N`, with the current `N`, no handle, on that question's
     channel before init closed it; anything else is a miss (init closes every handle that came with it). In each
     turn of its loop init first takes the answers, then looks at the times (an answer waiting when the time runs
@@ -1135,7 +1135,7 @@ When the last `DEVICE` handle disappears (process exit, close), the kernel, in t
   `svc_list(buf)`, `svc_kill("net0", buf)`, `svc_start` / `svc_stop` (45 s for the answer – a limit for the expected
   run, not a guarantee), `svc_version()`, and for services `listen_recv`; commands `services [start|stop NAME]`,
   `kill <name>` (the shell gives `/bin/services` its own channel, like `netconfig`).
-- Client limits (libdeso): a request to init that waits for an answer (`svc_list`, `svc_kill`, `svc_narrow`) gives
+- Client limits (desolib): a request to init that waits for an answer (`svc_list`, `svc_kill`, `svc_narrow`) gives
   `ERROR_TIMED_OUT` after 5 s, and every request waits for room in init's queue at most that long
   (`svc_connect` too); `udp_open_via` waits for netd's answer at most 10 s (above netd's own
   DNS + ARP path). The reply end is closed, so a late answer is dropped; the service is neither told nor killed (a

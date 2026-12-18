@@ -69,7 +69,7 @@
 // "list" – devices (usblist); "noop N" – N No-Op commands, "noop N <ns>";
 // "idle MS" – HID reports every MS ms even without changes (interrupt pipeline test in QEMU);
 // self-test image only: "hang" – never reads again (heartbeat and stop tests).
-// The heartbeat from init is answered by libdeso's listen_recv.
+// The heartbeat from init is answered by desolib's listen_recv.
 //
 // DMA without an IOMMU (docs/ARCHITECTURE.md): usbd itself writes physical addresses into the
 // controller's structures – the kernel does not check them.  Process isolation protects
@@ -85,9 +85,9 @@
 
 #[macro_use]
 #[allow(unused_imports)]
-extern crate libdeso;
+extern crate desolib;
 #[allow(unused_imports)]
-use libdeso as deso;
+use desolib as deso;
 #[path = "../lib/usb_desc.rs"]
 mod usb_desc;
 

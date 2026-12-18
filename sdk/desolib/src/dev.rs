@@ -1,4 +1,4 @@
-// libdeso::dev – Devices: PCI claims, registers, interrupts, DMA, input, USB disks (services that hold the right handles).
+// desolib::dev – Devices: PCI claims, registers, interrupts, DMA, input, USB disks (services that hold the right handles).
 
 #[allow(unused_imports)]
 use crate::*;

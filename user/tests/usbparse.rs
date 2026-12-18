@@ -12,9 +12,9 @@
 
 #[macro_use]
 #[allow(unused_imports)]
-extern crate libdeso;
+extern crate desolib;
 #[allow(unused_imports)]
-use libdeso as deso;
+use desolib as deso;
 #[path = "../lib/usb_desc.rs"]
 mod usb_desc;
 

@@ -2,6 +2,21 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.93.1 — 2026-12-18 (the program library is `desolib`)
+
+The program library is renamed `libdeso` → **`desolib`** (like `desogui`, `desocrypto`, `desotls`, `desofs`). Name and
+paths only – no function, ABI number, argument, right, constant or lock changed; the ABI note of the programs is the
+same (it holds "DeSo" and the ABI version, not the library's name).
+- `sdk/libdeso/` → `sdk/desolib/`; the crate `desolib`, built to `build/user/libdesolib.rlib` (Rust names a library
+  file `lib<crate>.rlib`; the dependency search of `desogui` finds it by that name).
+- Programs: `extern crate desolib;` and `use desolib as deso;` – the `deso` alias stays, so the rest of each program is
+  unchanged.
+- `build.sh`, `sdk/deso-build.sh` (the outside SDK builds into `.desolib/`), `tests/sdk-test.sh`, `tools/abigen.py`
+  (the generated `sdk/desolib/src/abi.rs`; `--test` 34/34), the comment in line 2 of `abi/abi.toml` (in no lock),
+  STARTUP TEST's lines 1/3 and 2/3 (they name the library), docs.
+- Unchanged on purpose: `sdk/compat/abi-1.0/` – the frozen SDK of ABI 1.0 keeps its library's name of that time,
+  `libdeso` (its lock, COMPAT TEST); older CHANGELOG / RELEASE entries keep the old name.
+
 ## v0.93.0 — 2026-12-18 (kernel directories by subsystem)
 
 Files moved and paths changed – nothing else: no logic, ABI numbers / arguments / rights / constants, program names,
@@ -40,7 +55,7 @@ In code: `crate::user::` → `crate::userspace::`, `crate::time_lkg::` → `crat
   | `Shared::ro_mount_of` | `block/ublk.rs` | `tests/usbdisk.rs` – the record after an unmount |
 - `abi/abi.toml`: only the `kernel = "…"` fields (96, the Rust path of each entry – not part of any lock) and two
   header comments; `tools/abigen.py` the same paths. `abigen.py --check`: locks 1.0 and 1.1 OK, generated files =
-  the tree (`docs/abi/SYSCALLS.md`, `sdk/libdeso/src/abi.rs` byte for byte unchanged); `--test` 34/34 mutations
+  the tree (`docs/abi/SYSCALLS.md`, `sdk/desolib/src/abi.rs` byte for byte unchanged); `--test` 34/34 mutations
   caught. `sdk/compat/abi-1.0` unchanged (its comments keep the old paths).
 - Paths in comments and current docs updated; older CHANGELOG / RELEASE entries keep the paths of their time.
   `[LOCK]` / panic lines show the new file paths (`file!()`); the `[LKG TEST] Starting …` text is unchanged.
@@ -404,7 +419,7 @@ Plan: `claude/V092-PLAN-ver8.md` (reviews 9.3 → 9.9/10).
   doubled to 5 s, 5 failures in 30 s – a service hanging every 40 s would never be broken). A failure is written in
   one place only, when `wait` gives the PID back.
 - **Heartbeat:** init sends `ping N` (a reply channel of its own per question, `N` never reset while init lives) on
-  the service's connection channel every limit/3 of supervision time; libdeso's new `listen_recv` answers `pong N`.
+  the service's connection channel every limit/3 of supervision time; desolib's new `listen_recv` answers `pong N`.
   Only `pong N` with the current `N`, no handle, on that channel is an answer (init closes every handle that came
   with anything else). 3 misses in a row → killed ("not answering"), restarted by the rules. The supervision clock
   adds at most 500 ms per turn of init's loop; misses count after the first answer or a start period of 2× limit.
@@ -413,7 +428,7 @@ Plan: `claude/V092-PLAN-ver8.md` (reviews 9.3 → 9.9/10).
 - **svc 1.1:** `start NAME` (a stopped or broken service, counters cleared) and `stop NAME` (a disk service synced
   first, `stop` on its connection channel, killed after 3 s, a PID that does not end 5 s after the kill → stop
   failed and the state stays `stopping`); new state `stopping`; a kill puts the service in `restarting` until the
-  PID is back – never two instances. libdeso `svc_start`, `svc_stop` (45 s), `listen_recv`, `Listen`;
+  PID is back – never two instances. desolib `svc_start`, `svc_stop` (45 s), `listen_recv`, `Listen`;
   `services start|stop NAME` (the shell gives `/bin/services` its own channel, like `netconfig`); `list` marks a
   service without a heartbeat (`… (PROGRAM) heartbeat off`).
 - **Stop by message, not by a closed channel** (a change against the plan): init sends `stop` and then closes the
@@ -1200,12 +1215,12 @@ Tests:
 
 ## v0.87.0 — 2026-12-05 (desogui: the window library in the SDK; a program with a window built outside the repository)
 
-- **`sdk/desogui`** – the window library, next to `libdeso` in the SDK: `Gui` (connect to `windowd`, `svc connect
+- **`sdk/desogui`** – the window library, next to `desolib` in the SDK: `Gui` (connect to `windowd`, `svc connect
   gui`), `Window` (create, damage, close; `rect`, `circle`, `line`, `pixel`, `text`, `text_scaled`), `Events` and
   `Event`, `proto` (the "gui 1.0" numbers – `windowd` uses the same), `font` (DeSo Console). The library is 0.x and may
   still change (`desogui::VERSION` = "0.1.0"); the protocol "gui 1.0" underneath is versioned on its own.
 - It replaces `user/lib/gui.rs` and `user/lib/guiproto.rs` (removed): `clock`, `guitest` and `windowd` link to
-  `desogui` like any other program (`build.sh` builds `build/user/libdesogui.rlib` after `libdeso`).
+  `desogui` like any other program (`build.sh` builds `build/user/libdesogui.rlib` after `desolib`).
 - `Window::in_memory` returns `Option`: `None` for a buffer smaller than w · h (or w · h past `usize`) – before, a
   short buffer was the caller's promise. GUI TEST 7 checks both refusals.
 - The font moved with it: `sdk/desogui/font/DeSoConsole-Regular.ttf` and the generated `sdk/desogui/src/font.rs`
@@ -1213,7 +1228,7 @@ Tests:
   (`kernel/drivers/font.rs` and the `.ttf` beside it removed).
 - `sdk/deso-build.sh new DIR --window` – the window template `sdk/template/window.rs`: a 320 × 160 window with text, a
   rectangle and a circle, counts clicks, the cross or Escape closes it, `--once` ends after the first frame;
-  `deso-build.sh` builds `desogui` next to `libdeso` (same `rustc`, offline).
+  `deso-build.sh` builds `desogui` next to `desolib` (same `rustc`, offline).
 - **SDK TEST 3/3**: `tests/sdk-test.sh` makes the window template with the SDK alone, builds it (ABI 1.1 note, no build
   path), and SDK TEST runs it from `/disk/bin` through `init testgui … --once` – a window, its first frame on the
   screen, exit 0 (13 → 15 checks).
@@ -1274,7 +1289,7 @@ Tests:
 - **ABI 1.1 – the first minor** (`abi/abi-1.1.lock`; 1.0's entries unchanged, `sdk/compat/abi-1.0` untouched): the
   handle kind `KIND_SCREEN`, `SYS_SCREEN_INFO` (62), `SYS_SCREEN_PRESENT` (63), `SYS_SCREEN_EVENT` (64), `wait_many`
   on SCREEN, the `SCREEN_*` and `GUI_*` constants, the slots `SCREEN` (8) and `GUI_SCREEN` (9), `input_inject` kind 3
-  (mouse movement). Programs built with `libdeso` now carry the note 1.1 (a 1.0 system refuses them); `desopkg`
+  (mouse movement). Programs built with `desolib` now carry the note 1.1 (a 1.0 system refuses them); `desopkg`
   takes packages up to ABI 1.1, `desopkg.py pack` writes the programs' ABI into the manifest – packages built from
   now on carry `abi=1.1` and do not install on v0.85.
 - **The screen for the GUI** (`kernel/screen.rs`): nobody maps the framebuffer – the window service draws into its own
@@ -1410,7 +1425,7 @@ isolation: no interrupt remapping yet.
 Failures of services must not hang programs, leave old services behind or damage data. ABI 1.0, the kernel's IPC
 and the frozen `sdk/compat/abi-1.0` are unchanged.
 
-- **Client limits in libdeso**: `svc_list`, `svc_kill`, `svc_narrow` (and `_via`) give `ERROR_TIMED_OUT` after
+- **Client limits in desolib**: `svc_list`, `svc_kill`, `svc_narrow` (and `_via`) give `ERROR_TIMED_OUT` after
   5 s when init does not answer – before, they waited until Ctrl+C; every request to init (also
   `svc_connect`) waits for room in init's queue at most 5 s; `udp_open_via` waits for netd at most
   10 s (above netd's own DNS + ARP path). The reply end is closed, a late answer dropped; the
@@ -1435,7 +1450,7 @@ and the frozen `sdk/compat/abi-1.0` are unchanged.
   the reset, the next init gets usbd, netd and echod once each and /disk read-write with a file written just before
   (no sync), the LKG read again; a resource left on purpose stops the restart. USB DISK TEST is now 1/3–3/3.
 - **`tests/reliability-mutants.sh`** (new): each rule switched off (`DESO_RELIAB_MUTANT` → `--cfg reliab_mutant` for the
-  kernel and libdeso, self-test builds only) must fail its suite in a full run – `nolimit` SERVICES TEST,
+  kernel and desolib, self-test builds only) must fail its suite in a full run – `nolimit` SERVICES TEST,
   `noservices`, `nocheck` USB DISK TEST 3/3. A fourth mutant (usbd ended before the stick's volumes are unmounted)
   showed that the order cannot be observed: usbd and netd end on their own as soon as init's channels close, before
   the reset starts, so /disk goes the way of a pulled stick – harmless with DeSoFS (every operation committed before
@@ -1449,7 +1464,7 @@ and the frozen `sdk/compat/abi-1.0` are unchanged.
 - `tests/test.sh`: the default QEMU timeout 600 → 720 s; the desopkg format host test runs after the build (it takes
   the reserved names from `build/user`, which an interrupted earlier build leaves empty – a false FAIL). (the new waits; TCG was at about 510 s).
 - The two limits are the library's own (not ABI constants: `abi.toml` describes the kernel's ABI, and the ABI host
-  test refuses a public constant written by hand in libdeso).
+  test refuses a public constant written by hand in desolib).
 
 ## v0.83.0 — 2026-11-28 (stabilization)
 
@@ -1616,11 +1631,11 @@ Plan: V081 ver 5 (accepted; D1–D5 = a). Stages A–D, one release. What a prog
   strings; 16 KiB growing to 8 MiB with a guard page), the slots (0–2 stdio, 3 the service channel or nothing, 4+ only
   what the starter hands over) and the end (exit codes, a panic = 101, the wait status of a kill or an exception).
   What the 1.0 loader does with a `PT_INTERP` header is left undefined (it does not read it) – the SDK refuses one.
-- **STARTUP TEST** (new suite, loopable): `/bin/starttest` (`libdeso`) checks its own start stack, slots 0–15 with and
+- **STARTUP TEST** (new suite, loopable): `/bin/starttest` (`desolib`) checks its own start stack, slots 0–15 with and
   without a channel in slot 3 and a stack grown to 7 MiB; `main`'s 42 = exit code 42, a panic = "panic: …" + 101; a
-  program in plain machine code (no `libdeso`, no note) checks the stack and DF itself at 0x100000, 0x400000 and
+  program in plain machine code (no `desolib`, no note) checks the stack and DF itself at 0x100000, 0x400000 and
   ending exactly at `USER_LOAD_MAX` (a page outside refused); 32 arguments / 4096 bytes start, one more is refused; a
-  file of exactly 8 MiB starts, one byte more is refused. `libdeso`: `Args::argv()` (the `argv` array; `argc` is the
+  file of exactly 8 MiB starts, one byte more is refused. `desolib`: `Args::argv()` (the `argv` array; `argc` is the
   word before it).
 - **`docs/abi/SERVICES.md`** – the service protocols with their own versions: `svc 1.0` (init's service manager:
   `connect`, `narrow`, `list`, `version`), `net 1.0` (netd: `status`, `resolve`, `ping`, `arp`, `tcp`, `udp`, `listen`,
@@ -1629,7 +1644,7 @@ Plan: V081 ver 5 (accepted; D1–D5 = a). Stages A–D, one release. What a prog
   `version` answers it as an unknown request = 1.0; a client never panics on an answer.
 - **`version` in init and netd**: init answers `svc 1.0`, netd `net 1.0`. init now answers an unknown request (or a
   known one with extra words) with `unknown request` before closing the reply handle – it used to close it without a
-  word (svctest updated). `libdeso`: `svc_version()`, `svc_version_via(svc, timeout_ms)`, `net_version(c,
+  word (svctest updated). `desolib`: `svc_version()`, `svc_version_via(svc, timeout_ms)`, `net_version(c,
   timeout_ms)`, `parse_version(answer, protocol)` – an old manager (the reply closed, the service channel open) or an
   old netd (`netd: unknown request`) = 1.0; garbage or an answer with a handle = `ERROR_IO` (its handles closed), a
   channel closed half-way = `ERROR_CLOSED`, no answer = `ERROR_TIMED_OUT`.
@@ -1637,7 +1652,7 @@ Plan: V081 ver 5 (accepted; D1–D5 = a). Stages A–D, one release. What a prog
   1.0`, unknown requests and fields answered with the channels alive; against fake services (prototest itself in slot-3
   mode): an old one = 1.0, newer ones (1.7, 1.3, 2.0) read as they are, garbage / `svc 01.0` / `net 1.x` / an answer
   with a handle = `ERROR_IO`, closed half-way = `ERROR_CLOSED`, silent = `ERROR_TIMED_OUT` after the client's limit.
-- **`sdk/compat/abi-1.0` – the SDK of ABI 1.0, frozen**: `deso-build.sh`, `libdeso`, the template and
+- **`sdk/compat/abi-1.0` – the SDK of ABI 1.0, frozen**: `deso-build.sh`, `desolib`, the template and
   `programs/compat10.rs` (the start, calls, handles, files, time, the service protocols). Never edited:
   `sdk/compat/abi-1.0.lock` holds the SHA-256 of every file and a total, `tools/abigen.py --check` refuses a changed,
   added or removed file (ABI HOST TEST 1/5; `--new-compat abi-X.Y` writes a lock once; 3 new mutations – 28 in all).
@@ -1692,12 +1707,12 @@ All three remarks were right, checked in the code first:
   part of it).
 
 ### Stage C – the SDK outside the repository
-- **`sdk/` is the whole SDK** – copy it anywhere: `libdeso`, `link.ld`, `template/main.rs` and `deso-build.sh`:
-  `new DIR` (a program from the template) and `build FILE.rs [-o DIR] [-n NAME]` (the library from `libdeso/` and the
+- **`sdk/` is the whole SDK** – copy it anywhere: `desolib`, `link.ld`, `template/main.rs` and `deso-build.sh`:
+  `new DIR` (a program from the template) and `build FILE.rs [-o DIR] [-n NAME]` (the library from `desolib/` and the
   program with `rustc` alone and the same options as `build.sh` – no cargo, no packages, no network; refuses a program
   that is not a static ELF or has no ABI note for the library's version; `--remap-path-prefix`, so the SDK's and the
   program's paths do not end up in the file). Needs `rustc` 1.85+ with `x86_64-unknown-none` and binutils. A change
-  against the plan: no cargo (the plan had `cargo --offline`) – `build.sh` has built `libdeso` with `rustc` alone since
+  against the plan: no cargo (the plan had `cargo --offline`) – `build.sh` has built `desolib` with `rustc` alone since
   stage B, and the library is compiled with the same `rustc` as the program, so no "same compiler as the system" rule
   is needed (the system's ABI is its system calls). `abi/abi.toml` stays the one source of the ABI – the SDK has only
   the generated `abi.rs`.
@@ -1731,15 +1746,15 @@ All three remarks were right, checked in the code first:
   cell as a stray dot) – now a ring on rows 0–2. The font is under the project's license (GPL-3.0-or-later) – the OFL exception for Terminus is
   gone from README and the file header.
 
-### Stage B – libdeso as a crate, the ABI note in every program
-- **`libdeso` (`sdk/libdeso`)**: the program library is one crate now, built once by `build.sh`
-  (`build/user/liblibdeso.rlib`), and all 82 programs link to it (`#[macro_use] extern crate libdeso; use libdeso as
+### Stage B – desolib as a crate, the ABI note in every program
+- **`desolib` (`sdk/desolib`)**: the program library is one crate now, built once by `build.sh`
+  (`build/user/libdesolib.rlib`), and all 82 programs link to it (`#[macro_use] extern crate desolib; use desolib as
   deso;` – no `#[path]` copy of the library left). Modules `sys`, `errors`, `handles`, `fs`, `chan`, `svc`, `net`,
   `time`, `dev`, everything also at the crate root; `abi.rs` – the constants, generated from `abi/abi.toml` (the
   library's hand-written copies are gone; the host test refuses a constant defined by hand); `unstable` behind
   `--cfg feature="unstable"`, empty. `user/lib/deso.rs` and `user/lib/abi_generated.rs` are gone.
-- **The ABI note**: libdeso puts a `DeSo` note of type 1 (u16 major, u16 minor, u32 flags = 1.0, 0) into every
-  program; `sdk/libdeso/link.ld` (was `user/user.ld`) gives it its own `PT_NOTE` in the read-only segment. `build.sh`
+- **The ABI note**: desolib puts a `DeSo` note of type 1 (u16 major, u16 minor, u32 flags = 1.0, 0) into every
+  program; `sdk/desolib/link.ld` (was `user/user.ld`) gives it its own `PT_NOTE` in the read-only segment. `build.sh`
   refuses a program without it.
 - **The loader reads it before mapping anything** (`elf_loader::abi_of`): no note = a program from before ABI 1.0 =
   1.0; a newer minor, another major, flags ≠ 0, the note twice, a damaged note (also another owner's), a `PT_NOTE`
@@ -1763,7 +1778,7 @@ All three remarks were right, checked in the code first:
 - **The project's name in text is "DeSo OS"** (like DeSoFS, DeSoCrypto, DeSoTLS): `ver`, kernel and program messages,
   the README, the documentation. File and folder names keep no space.
 - **Every name in the system says "deso"**: the program library `user/lib/deso.rs` (`mod deso`, `deso_main`; the
-  `libdeso` crate in stage B), the protected system directory `/.deso` and the last known good time in
+  `desolib` crate in stage B), the protected system directory `/.deso` and the last known good time in
   `/disk/.deso/lkg`, the build variables `DESO_*` (`DESO_AUTOSOAK`, `DESO_AUTOSTRESS`, `DESO_TRUST_CPU`,
   `DESO_BUILD_TAG`, …), `build/deso.efi`, the boot crate `deso-boot`, the stick's ESP label `DESO`, the partition
   name "DeSo system" (its type GUID `1A0E2E7D-DE32-4C13-9442-9FCB2649CA02` is unchanged – DeSo OS finds the partition by

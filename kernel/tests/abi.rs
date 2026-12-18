@@ -308,7 +308,7 @@ fn has_note(b: &[u8]) -> bool {
 
 fn notes() -> Result<(), String> {
     use alloc::format;
-    // Every program in /bin is built with libdeso: the note of this system's ABI.
+    // Every program in /bin is built with desolib: the note of this system's ABI.
     let (maj, min) = (crate::userspace::elf_loader::ABI_MAJOR, crate::userspace::elf_loader::ABI_MINOR);
     let bin = crate::fs::read_dir("/bin").unwrap_or_default();
     for e in &bin {

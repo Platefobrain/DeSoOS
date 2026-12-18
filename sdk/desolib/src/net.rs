@@ -1,4 +1,4 @@
-// libdeso::net – The network service (netd): UDP sockets.
+// desolib::net – The network service (netd): UDP sockets.
 
 #[allow(unused_imports)]
 use crate::*;

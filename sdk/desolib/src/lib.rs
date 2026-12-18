@@ -1,4 +1,4 @@
-// libdeso – the DeSo OS program library: the system calls, handles, files, channels, services,
+// desolib – the DeSo OS program library: the system calls, handles, files, channels, services,
 // time and output for programs (the libc counterpart).  Version = the ABI it is built for (1.1.x);
 // its constants come only from `abi` (generated from abi/abi.toml by tools/abigen.py), so a
 // program built with it uses exactly the numbers the system promises (docs/abi/README.md).
@@ -7,11 +7,11 @@
 //     #![no_std]
 //     #![no_main]
 //     #[macro_use]
-//     extern crate libdeso;
-//     use libdeso as deso;
+//     extern crate desolib;
+//     use desolib as deso;
 //     entry!(main);
 //     fn main(args: deso::Args) -> i32 { println!("..."); 0 }
-// built with `--extern libdeso=...` and linked with link.ld (static ELF at 0x400000, the ABI
+// built with `--extern desolib=...` and linked with link.ld (static ELF at 0x400000, the ABI
 // note in its own PT_NOTE – the loader refuses a program built for an ABI it does not give).
 //
 // _start (the kernel jumps there with RSP pointing at argc, argv[], NULL, envp NULL, auxv

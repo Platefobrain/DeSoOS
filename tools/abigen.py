@@ -3,7 +3,7 @@
 # program may rely on; this tool checks it, generates the files that follow from it and guards
 # the locks.  Python 3 standard library only (no tomllib – Linux Mint 21 has Python 3.10).
 #
-#   python3 tools/abigen.py              generate docs/abi/SYSCALLS.md, sdk/libdeso/src/abi.rs and
+#   python3 tools/abigen.py              generate docs/abi/SYSCALLS.md, sdk/desolib/src/abi.rs and
 #                                        kernel/userspace/abi_generated.rs from abi/abi.toml
 #   python3 tools/abigen.py --check      the description, the locks, the generated files and the code
 #                                        against the description; nothing written (exit 1 on any FAIL)
@@ -87,9 +87,9 @@ REGS = ("rdi", "rsi", "rdx", "r10", "r8", "r9")
 
 TOML = "abi/abi.toml"
 DOC = "docs/abi/SYSCALLS.md"
-LIB = "sdk/libdeso/src/abi.rs"
+LIB = "sdk/desolib/src/abi.rs"
 KERN = "kernel/userspace/abi_generated.rs"
-LIBDIR = "sdk/libdeso/src"
+LIBDIR = "sdk/desolib/src"
 SYSCALLS_RS = "kernel/userspace/syscalls.rs"
 
 
@@ -465,7 +465,7 @@ def doc(meaning):
 
 def gen_lib(m):
     maj, mnr = m["version"]
-    o = [HEADER, "// libdeso::abi – the DeSo OS ABI %d.%d as constants for programs (re-exported at the crate root).\n"
+    o = [HEADER, "// desolib::abi – the DeSo OS ABI %d.%d as constants for programs (re-exported at the crate root).\n"
                  "#![allow(dead_code)]\n\n" % (maj, mnr)]
     o.append("/// The ABI this library is built for (the program's ELF ABI note).\npub const ABI_MAJOR: u16 = %d;\npub const ABI_MINOR: u16 = %d;\n\n" % (maj, mnr))
     o.append("// System calls (number in rax; arguments rdi, rsi, rdx, r10, r8, r9; result in rax).\n")
@@ -867,7 +867,7 @@ def eval_rust_int(expr):
 
 def check_lib(root, m):
     """The program library takes its constants only from the generated abi.rs: no other file of
-    sdk/libdeso/src defines a public constant (a hand copy could drift from the description), and
+    sdk/desolib/src defines a public constant (a hand copy could drift from the description), and
     lib.rs re-exports abi.  Returns the number of library files checked."""
     d = os.path.join(root, LIBDIR)
     msgs, n = [], 0

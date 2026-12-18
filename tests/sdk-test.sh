@@ -10,7 +10,7 @@
 #    template and builds it.  The result: a static ELF, the ABI 1.1 note, no path of the
 #    repository or of the temporary directory in the file or in the build log; the refusals
 #    (an existing directory, a bad name, no such file, not a .rs file); `new … --window` and the
-#    build of the window template (desogui built next to libdeso) and of a second program from
+#    build of the window template (desogui built next to desolib) and of a second program from
 #    it; two misuses of desogui that must not build (a window's size written, a canvas in memory
 #    outliving its buffer).
 # 2. The refusal of a program with an interpreter (PT_INTERP, from a linker script that adds
@@ -92,7 +92,7 @@ done
 if [ -z "$leak" ]; then ok "no path of the repository in the program or the log, no build path in the program"; else bad "paths in:$leak"; fi
 [ ! -e "$W/home/.cargo" ] && ok "nothing written to HOME (no cargo, no downloads)" || bad "something wrote $W/home/.cargo"
 
-# A program with a window: the window template, desogui built next to libdeso.
+# A program with a window: the window template, desogui built next to desolib.
 WAPP="$W/apps/sdkwindow"
 WPROG="$WAPP/build/sdkwindow"
 if run "$W/sdk/deso-build.sh" new "$WAPP" --window > "$W/neww.log" 2>&1 && grep -q "use desogui::" "$WAPP/main.rs"; then
@@ -133,10 +133,10 @@ misuse badsize E0616 "writing a window's width" <<'RUST'
 #![no_std]
 #![no_main]
 #[macro_use]
-extern crate libdeso;
+extern crate desolib;
 use desogui::Gui;
 entry!(main);
-fn main(_args: libdeso::Args) -> i32 {
+fn main(_args: desolib::Args) -> i32 {
     let Ok(mut g) = Gui::connect() else { return 1 };
     let Ok(mut w) = g.create(64, 64, "badsize") else { return 1 };
     w.w = 100000;
@@ -148,10 +148,10 @@ misuse badlife E0597 "a canvas in memory outliving its buffer" <<'RUST'
 #![no_std]
 #![no_main]
 #[macro_use]
-extern crate libdeso;
+extern crate desolib;
 use desogui::Canvas;
 entry!(main);
-fn main(_args: libdeso::Args) -> i32 {
+fn main(_args: desolib::Args) -> i32 {
     let mut c = {
         let mut px = [0u32; 16];
         let Some(c) = Canvas::in_memory(&mut px, 4, 4) else { return 1 };
@@ -175,8 +175,8 @@ printf 'x\n' > "$W/apps/x.txt"
 MSG="not a .rs file" refuse "not a .rs file" build "$W/apps/x.txt"
 # A program with an interpreter (PT_INTERP): a copy of the SDK whose linker script adds one.
 cp -r "$W/sdk" "$W/sdk-interp"
-sed -i '/^PHDRS/{n;s/^{/{\n    interp PT_INTERP FLAGS(4);/}' "$W/sdk-interp/libdeso/link.ld"
-sed -i 's/^    \.rodata : ALIGN(4096)/    .interp : { BYTE(0x2f) BYTE(0x6c) BYTE(0) } :rodata :interp\n\n&/' "$W/sdk-interp/libdeso/link.ld"
+sed -i '/^PHDRS/{n;s/^{/{\n    interp PT_INTERP FLAGS(4);/}' "$W/sdk-interp/desolib/link.ld"
+sed -i 's/^    \.rodata : ALIGN(4096)/    .interp : { BYTE(0x2f) BYTE(0x6c) BYTE(0) } :rodata :interp\n\n&/' "$W/sdk-interp/desolib/link.ld"
 if run "$W/sdk-interp/deso-build.sh" build "$APP/main.rs" -o "$W/interp" > "$W/r.log" 2>&1; then bad "a program with PT_INTERP accepted"
 elif grep -q "has an interpreter (PT_INTERP)" "$W/r.log" && readelf -lW "$W/interp/sdkhello.full" | grep -q INTERP && [ ! -e "$W/interp/sdkhello" ]; then
   ok "a program with an interpreter refused ($(head -n 1 "$W/r.log" | cut -c1-90))"

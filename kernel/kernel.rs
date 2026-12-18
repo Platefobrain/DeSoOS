@@ -381,7 +381,7 @@ pub extern "sysv64" fn kernel_main(
     // The ABI description (abi/abi.toml) – the kernel and /bin/abiprobe against it.
     #[cfg(selftest)]
     selftest::suite("abi", tests::abi_self_test);
-    // The start contract (docs/abi/STARTUP.md) – a libdeso program and plain machine code.
+    // The start contract (docs/abi/STARTUP.md) – a desolib program and plain machine code.
     #[cfg(selftest)]
     selftest::suite("startup", tests::startup_self_test);
     // DeSoCrypto – SHA-256, HMAC, HKDF, ChaCha20 in the kernel and in user space.

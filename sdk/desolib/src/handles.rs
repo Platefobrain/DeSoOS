@@ -1,4 +1,4 @@
-// libdeso::handles – Handles: copies, pipes, shared memory, waiting on many handles.
+// desolib::handles – Handles: copies, pipes, shared memory, waiting on many handles.
 
 #[allow(unused_imports)]
 use crate::*;

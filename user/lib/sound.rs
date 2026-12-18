@@ -3,7 +3,7 @@
 // audio_proto.rs (include both: `#[path = "../lib/audio_proto.rs"] mod audio_proto;` first).
 
 use crate::audio_proto::*;
-use libdeso::*;
+use desolib::*;
 
 /// A message from audiod (POSITION has already updated the counters when it is returned).
 pub enum Reply {
@@ -54,7 +54,7 @@ pub fn version(c: u64, ms: u64) -> Result<bool, i64> {
         let code = i16::from_le_bytes([b[2], b[3]]) as i64;
         return Err(code);
     }
-    Ok(libdeso::parse_version(&b[..n], "audio").map(|(maj, _)| maj == 1).unwrap_or(false))
+    Ok(desolib::parse_version(&b[..n], "audio").map(|(maj, _)| maj == 1).unwrap_or(false))
 }
 
 /// One message within `ms` (ERROR_TIMED_OUT, ERROR_CLOSED).

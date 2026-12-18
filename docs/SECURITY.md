@@ -96,7 +96,7 @@ program tries to fake init's heartbeat or its `stop`, to keep a hung service "al
   with the number of the current question, no handle, on that question's own reply channel before init closed it;
   every handle that comes with anything else is closed by init (a service cannot make init hold handles). Numbers
   grow while init lives, so an answer of an old instance can never count for a new one.
-- **The service answers from its main loop** (libdeso `listen_recv`, called where it waits for its clients), so a
+- **The service answers from its main loop** (desolib `listen_recv`, called where it waits for its clients), so a
   service that still runs but no longer serves cannot pass – unlike a heartbeat the service sends on its own.
 - **Never two instances** of a service (a new process only after `wait` gave the old PID back), so a restart never
   races the old process for its device or its clients.

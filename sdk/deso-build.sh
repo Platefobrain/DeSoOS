@@ -11,7 +11,7 @@
 # The result is a static ELF (no interpreter) for DeSo OS ABI 1.1 with the ABI note (copy it to /disk/bin on DeSo OS);
 # NAME.full next to it keeps the symbols.  Needs rustc (edition 2024 – 1.85 or newer) with the
 # x86_64-unknown-none target, and objcopy / readelf (binutils).  No cargo, no network, nothing
-# outside this directory and the program's own: the libraries are compiled from libdeso/ (the
+# outside this directory and the program's own: the libraries are compiled from desolib/ (the
 # system) and desogui/ (windows, docs/gui/) with the same rustc as the program, so any rustc that builds it fits – the kernel's ABI is the system
 # calls, not Rust's own ABI.  The paths of this directory and of the program do not end up in the
 # file (--remap-path-prefix).
@@ -58,7 +58,7 @@ cmd_new() {
 
 # The ABI the library is built for: the bytes the note must carry (u16 major, u16 minor, u32 flags).
 abi_version() {
-  local f="$SDK/libdeso/src/abi.rs" maj min
+  local f="$SDK/desolib/src/abi.rs" maj min
   maj="$(sed -n 's/^pub const ABI_MAJOR: u16 = \([0-9]*\);/\1/p' "$f")"
   min="$(sed -n 's/^pub const ABI_MINOR: u16 = \([0-9]*\);/\1/p' "$f")"
   [ -n "$maj" ] && [ -n "$min" ] || die "$f: no ABI_MAJOR / ABI_MINOR"
@@ -88,24 +88,24 @@ cmd_build() {
   fi
   valid_name "$name" || die "'$name': a program name is 1-32 characters a-z 0-9 _ - (give one with -n)"
   [ -n "$out" ] || out="$srcdir/build"
-  mkdir -p "$out/.libdeso"
+  mkdir -p "$out/.desolib"
   out="$(cd "$out" && pwd)"
   local remap=(--remap-path-prefix "$SDK=/deso-sdk" --remap-path-prefix "$srcdir=.")
   # The library: one code-generation unit, so the ABI note travels with _start.
-  rustc --edition=2024 --target "$TARGET" --crate-type rlib --crate-name libdeso \
+  rustc --edition=2024 --target "$TARGET" --crate-type rlib --crate-name desolib \
     -C panic=abort -C relocation-model=static -C opt-level=2 -C codegen-units=1 \
     --check-cfg 'cfg(feature, values("unstable"))' "${remap[@]}" \
-    -o "$out/.libdeso/liblibdeso.rlib" "$SDK/libdeso/src/lib.rs" || die "libdeso does not build with $(rustc --version)"
-  # Windows (docs/gui/): desogui on top of libdeso; a program without `use desogui` leaves it out.
+    -o "$out/.desolib/libdesolib.rlib" "$SDK/desolib/src/lib.rs" || die "desolib does not build with $(rustc --version)"
+  # Windows (docs/gui/): desogui on top of desolib; a program without `use desogui` leaves it out.
   rustc --edition=2024 --target "$TARGET" --crate-type rlib --crate-name desogui \
     -C panic=abort -C relocation-model=static -C opt-level=2 \
-    --extern "libdeso=$out/.libdeso/liblibdeso.rlib" "${remap[@]}" \
-    -o "$out/.libdeso/libdesogui.rlib" "$SDK/desogui/src/lib.rs" || die "desogui does not build with $(rustc --version)"
+    --extern "desolib=$out/.desolib/libdesolib.rlib" "${remap[@]}" \
+    -o "$out/.desolib/libdesogui.rlib" "$SDK/desogui/src/lib.rs" || die "desogui does not build with $(rustc --version)"
   rustc --edition=2024 --target "$TARGET" \
     -C panic=abort -C relocation-model=static -C opt-level=2 \
-    -C "link-arg=-T$SDK/libdeso/link.ld" \
-    --extern "libdeso=$out/.libdeso/liblibdeso.rlib" \
-    --extern "desogui=$out/.libdeso/libdesogui.rlib" -L "dependency=$out/.libdeso" "${remap[@]}" \
+    -C "link-arg=-T$SDK/desolib/link.ld" \
+    --extern "desolib=$out/.desolib/libdesolib.rlib" \
+    --extern "desogui=$out/.desolib/libdesogui.rlib" -L "dependency=$out/.desolib" "${remap[@]}" \
     -o "$out/$name.full" "$src" || die "$src does not build"
   readelf -h "$out/$name.full" | grep -q "EXEC" || die "$name: not a static ELF (ET_EXEC) - DeSo OS would not run it"
   # No interpreter: DeSo OS has no dynamic loader (docs/abi/STARTUP.md) - a PT_INTERP header
@@ -118,7 +118,7 @@ cmd_build() {
   set -- $v
   want="$(printf '%02x %02x %02x %02x 00 00 00 00' $(( $1 & 255 )) $(( $1 >> 8 )) $(( $2 & 255 )) $(( $2 >> 8 )))"
   readelf -nW "$out/$name.full" | grep -A1 "^ *DeSo .*0x00000008" | grep -q "description data: $want" \
-    || die "$name: no DeSo OS ABI $1.$2 note (libdeso/link.ld)"
+    || die "$name: no DeSo OS ABI $1.$2 note (desolib/link.ld)"
   objcopy --strip-all "$out/$name.full" "$out/$name"
   echo "deso-build: $out/$name ($(stat -c %s "$out/$name") B, DeSo OS ABI $1.$2) - copy it to /disk/bin on DeSo OS"
 }

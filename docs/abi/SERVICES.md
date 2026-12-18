@@ -25,15 +25,15 @@ channel to netd (timekeeper), usbd / blkd, `sysctl`, edud / echod (test services
    come as new requests (the minor goes up). A changed answer is a new major.
 3. A service from before `version` answers it as any unknown request (below) – a client takes that as **1.0**.
 4. A client never panics on an answer: an answer that is not what the protocol says is an error of that request
-   (`libdeso`: `ERROR_IO`), a channel closed half-way is `ERROR_CLOSED`, no answer within its own limit is
+   (`desolib`: `ERROR_IO`), a channel closed half-way is `ERROR_CLOSED`, no answer within its own limit is
    `ERROR_TIMED_OUT`.
 
-`libdeso`: `svc_version()` / `svc_version_via(svc, timeout_ms)`, `net_version(connection, timeout_ms)`,
+`desolib`: `svc_version()` / `svc_version_via(svc, timeout_ms)`, `net_version(connection, timeout_ms)`,
 `parse_version(answer, protocol)` – each gives `(major, minor)`.
 
 ## Client limits
 
-A client never waits for a service without an end. `libdeso` (not the kernel – ABI 1.0 is unchanged):
+A client never waits for a service without an end. `desolib` (not the kernel – ABI 1.0 is unchanged):
 
 | Call | Waits for | Limit | Past the limit |
 |---|---|---|---|
@@ -94,7 +94,7 @@ by a program:
 | `stop` | 0 | init stops the service | ends now (after its own cleanup) |
 
 The channel closed (init ended) does not mean "stop": a service may end once it has no clients (usbd waits – the
-kernel unmounts its disks first). libdeso's `listen_recv(LISTEN, &mut msg)` does all of it: it answers `ping` itself
+kernel unmounts its disks first). desolib's `listen_recv(LISTEN, &mut msg)` does all of it: it answers `ping` itself
 (a heartbeat text with 0 or 2+ handles, or not exactly `ping N`: every handle closed, no answer), returns
 `Listen::Client(len, end)`, `Listen::Stop`, `Listen::Closed` or `Listen::Nothing`, and drops anything else (closing
 its handles). Init counts as an answer only exactly `pong N` with the current N and no handle on that question's

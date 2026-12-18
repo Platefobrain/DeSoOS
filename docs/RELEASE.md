@@ -35,7 +35,7 @@ timings move by ±15% from run to run on the same build).
 - `spawn` instead of `fork`/`exec`; no environment variables or signals (kill = process exit)
 - ABI 1.0 does not define what happens with a `PT_INTERP` header: the loader does not read it and starts the program at
   `e_entry` without an interpreter (`deso-build.sh` refuses such a program; `docs/abi/STARTUP.md`)
-- the SDK builds Rust programs only (`no_std` + `libdeso`); no C headers
+- the SDK builds Rust programs only (`no_std` + `desolib`); no C headers
 - system actions (`sysctl`) behind a single `SYSCTL` handle – no split into reboot / sync / stress / `desofs` (`desofs info` / `check` also need it); raw disk writes only from the kernel's emergency shell
 - `desofs check` runs inside one syscall: no progress until it ends and no Ctrl+C (64 MiB – a fraction of a second; a large disk will need progress and cancelling)
 - snapshots: no automatic ones, no snapshot of a single directory (one live file system per volume in format 1), no creation time (the format stores only the generation); `snapshot delete` / `restore` and `snapshot list` walk the volume (like a mount; one walk per snapshot for the list); a snapshot whose name came from another tool and breaks the stricter rules can be listed but not mounted or deleted through the shell
@@ -54,7 +54,7 @@ timings move by ±15% from run to run on the same build).
 - `read(0)` reads a whole line; background processes compete with the shell for the keyboard (`readkey`/`read` – first come, first served)
 
 **Services**
-- the heartbeat (v0.92) finds a hung service only if it reads its connection channel with libdeso's `listen_recv` in
+- the heartbeat (v0.92) finds a hung service only if it reads its connection channel with desolib's `listen_recv` in
   its main loop; a service with `heartbeat off` (the time service) is supervised only for ending – there "running"
   means the process lives, nothing more
 - the heartbeat limit is supervision time (init's own time, at most 500 ms per turn of its loop): a hung service is
@@ -326,6 +326,20 @@ timings move by ±15% from run to run on the same build).
 - soak leak checks compare kernel counters and handle counts at checkpoints (with tolerances: free frames 1 MiB,
   kernel heap 512 KiB, the console scrollback counted apart) – no per-allocation tracking like kmemleak; a slow leak
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
+
+---
+
+## v0.93.1 — 2026-12-18
+
+**Status: the program library is renamed `libdeso` → `desolib` – name and paths only.**
+
+### Tests
+
+- TCG (2026-12-18, mains power): 778 s – **52/52 suites, 438 tests PASS**; short soak PASS (5 kills, leaks 0).
+- KVM (2026-12-18, mains power): 666 s – **52/52 suites, 438 tests PASS**; short soak PASS (6 kills, leaks 0).
+- `tests/sdk-test.sh`: 18 checks PASS – the outside SDK with `desolib` (sdkhello, two window programs), the frozen
+  SDK of ABI 1.0 with `libdeso` (compat10, 34 checks on DeSo OS).
+- `abigen.py --test` 34/34; the normal build builds. Every program in `/bin` has the same size as in v0.93.0.
 
 ---
 
@@ -652,7 +666,7 @@ services stop in an order by role.**
   echo, audio0, usb0`, sync before usb0 1 ms, slowest answer of the other services 101–106 ms, init's handles 14 at
   the start and 9 at the end.
 - KVM (2026-12-13): 420 s, **FAIL** – the same two checks, the same lines.
-- On the build host: SVC HOST TEST 11/11 (15 broken copies each caught); init, the services, libdeso, svctest,
+- On the build host: SVC HOST TEST 11/11 (15 broken copies each caught); init, the services, desolib, svctest,
   usbtest and the kernel (with and without `--cfg selftest`) compile.
 
 ### Changes against the plan (`claude/V092-PLAN-ver8.md`)
@@ -930,7 +944,7 @@ quotas from the code; `readkey` gated.**
   0, authenticated); fixed in this version.
 - `ACCEL=kvm tests/test.sh`: **PASS** 467 s, 404 tests, `MEM host: 6/6`, NTP TEST 200 checks / 140 cases. TCG was
   not run again for this test-only change (v0.90.12 TCG PASS).
-- Before delivery: `/bin/ntptest` type-checked against libdeso (no warnings of its own); the new check tried on the
+- Before delivery: `/bin/ntptest` type-checked against desolib (no warnings of its own); the new check tried on the
   build host – "1", "3", "12" taken, "0", no number and no KoD line refused.
 
 ---
@@ -996,7 +1010,7 @@ heap gate. Two runs PASS (the second with the measurement fix).**
   the numbers the same as in v0.90.8. `tests/test.sh` was not run for this change: it does not run `/bin/memcal`,
   and the kernel change is the text of one FAIL line (v0.90.8: two runs PASS, 404).
 - Before delivery: the kernel type-checked with `--cfg selftest` (no warnings); `/bin/memcal` type-checked against
-  libdeso (no warnings).
+  desolib (no warnings).
 
 ---
 
@@ -1032,7 +1046,7 @@ only, except `munmap` and the area list. Two runs PASS (the second with two fixe
   The plan's sum for them is corrected for preemption (`V091-PLAN-ver6`): 16 CPUs × 16 KiB on the CPU + 1024
   processes × at most 1 KiB at a switch ≈ 1.3 MiB, under half the reserve.
 - Before delivery: the kernel type-checked with and without `--cfg selftest` (no warnings); `/bin/memcal` type-checked
-  against libdeso (no warnings).
+  against desolib (no warnings).
 
 ---
 
@@ -1062,7 +1076,7 @@ Self-test build only. `tests/test.sh` PASS (TCG + KVM, 404); `tests/memcal.sh` D
   windows the largest are `write` 599 KiB (soak), `unlink:desofs` 537, `open` 281, `ramdisk` 193 (soak), `read` 164,
   `mmap` 120, `munmap` 96 – the input for the v0.91 quotas.
 - Before delivery: the kernel type-checked with and without `--cfg selftest` (no warnings); `/bin/memcal` type-checked
-  against libdeso (no warnings); `tests/memhost.sh` 6/6 (caught by all 5).
+  against desolib (no warnings); `tests/memhost.sh` 6/6 (caught by all 5).
 
 ## v0.90.6 — 2026-12-09
 
@@ -1604,7 +1618,7 @@ repository. Stable on QEMU (TCG and KVM).**
 
 ### What is new (details: `CHANGELOG.md`)
 
-- `sdk/desogui`: the "gui 1.0" client, drawing and the DeSo Console font, next to `libdeso`; `clock`, `guitest` and
+- `sdk/desogui`: the "gui 1.0" client, drawing and the DeSo Console font, next to `desolib`; `clock`, `guitest` and
   `windowd` use it; `user/lib/gui.rs`, `user/lib/guiproto.rs` and the kernel's own copy of the font removed.
 - `deso-build.sh new DIR --window` (the window template); `Window::in_memory` refuses a short buffer.
 - SDK TEST 3/3: the window template built with the SDK alone runs on DeSo OS through `init testgui`.
@@ -1839,7 +1853,7 @@ damage data. ABI 1.0, the kernel's IPC and the frozen `sdk/compat/abi-1.0` are u
 
 ### What is new (details: `CHANGELOG.md`)
 
-- Client limits in libdeso: requests to init give `ERROR_TIMED_OUT` after 5 s (also a full queue), `udp_open_via` waits
+- Client limits in desolib: requests to init give `ERROR_TIMED_OUT` after 5 s (also a full queue), `udp_open_via` waits
   for netd at most 10 s; netget / desopkg: 30 s for netd's answer to a connection, at most 60 s without data.
 - init ends → a clean user space: the kernel syncs, ends programs, unmounts what is still mounted, ends the services
   and usbd, and starts a new init only when no process is left and devices, MSI vectors, USB disks and channels are
@@ -2124,7 +2138,7 @@ protocols with their own versions; 44 suites, 344 tests.**
   the host test (locks, description, generator, code = description, 28 mutations) runs before every build; ABI TEST
   checks the kernel's rights gate on every handle argument (122 cases), 143 abiprobe probes and the argument order of
   32 calls.
-- **Stage B** – the program library as the crate `sdk/libdeso` (82 programs moved), the ELF ABI note read by the
+- **Stage B** – the program library as the crate `sdk/desolib` (82 programs moved), the ELF ABI note read by the
   loader before anything is mapped (newer minor / other major / damaged / twice → `ERROR_ABI`; the owner "DeSo"
   reserved); the console font DeSo Console.
 - **Stage C** – `sdk/` is the whole SDK: `deso-build.sh new` / `build` with `rustc` alone, offline, no paths of the

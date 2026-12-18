@@ -1,4 +1,4 @@
-// libdeso::errors – Error texts and names.
+// desolib::errors – Error texts and names.
 
 #[allow(unused_imports)]
 use crate::*;

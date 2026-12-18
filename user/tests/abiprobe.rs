@@ -1,5 +1,5 @@
 // abiprobe – the ABI description against the running kernel (ABI TEST 2/3):
-// every number and every error code it uses comes from sdk/libdeso/src/abi.rs (libdeso::abi),
+// every number and every error code it uses comes from sdk/desolib/src/abi.rs (desolib::abi),
 // which tools/abigen.py generates from abi/abi.toml – the chain abi.toml -> generator ->
 // constants -> program -> kernel in one run.
 //
@@ -25,12 +25,12 @@
 
 #[macro_use]
 #[allow(unused_imports)]
-extern crate libdeso;
+extern crate desolib;
 #[allow(unused_imports)]
-use libdeso as deso;
+use desolib as deso;
 
-use libdeso::abi;
-use libdeso::abi::table;
+use desolib::abi;
+use desolib::abi::table;
 
 use deso::{syscall6, Args};
 

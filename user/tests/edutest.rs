@@ -14,9 +14,9 @@
 
 #[macro_use]
 #[allow(unused_imports)]
-extern crate libdeso;
+extern crate desolib;
 #[allow(unused_imports)]
-use libdeso as deso;
+use desolib as deso;
 #[path = "../lib/edu_proto.rs"]
 mod edu_proto;
 

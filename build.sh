@@ -49,7 +49,7 @@ if [ -n "${DESO_PKG_MUTANT:-}" ]; then
   [ "$MODE" = "selftest" ] || { echo "DESO_PKG_MUTANT only with --selftest"; exit 1; }
 fi
 # DESO_RELIAB_MUTANT (tests/reliability-mutants.sh): one reliability rule switched off – only
-# with --selftest, only a known name; the kernel, libdeso and init get it.
+# with --selftest, only a known name; the kernel, desolib and init get it.
 RELIAB_CFG=()
 if [ -n "${DESO_RELIAB_MUTANT:-}" ]; then
   case "$DESO_RELIAB_MUTANT" in
@@ -194,19 +194,19 @@ mkdir -p build/EFI/BOOT
 # User programs (ring 3) -> build/user/<name>: user/bin (programs), user/drivers, user/services,
 # user/tests – the folder is for people only, every program becomes /bin/<name>, so a name may be
 # in one folder only (tools/check-names.sh says which programs there are and stops on a broken rule).
-# Static ELFs (ET_EXEC) at 0x400000 (sdk/libdeso/link.ld), without symbols, each with the
-# ABI note of the library it was built with (libdeso – sdk/libdeso, one crate for all).
+# Static ELFs (ET_EXEC) at 0x400000 (sdk/desolib/link.ld), without symbols, each with the
+# ABI note of the library it was built with (desolib – sdk/desolib, one crate for all).
 # build/user/initrd.rs (list of name + bytes) includes them in the kernel image;
 # at boot they are loaded into /bin (kernel/initrd.rs).
 mkdir -p build/user
 rm -f build/user/*
-# The program library first: build/user/liblibdeso.rlib (one code-generation unit, so the ABI
+# The program library first: build/user/libdesolib.rlib (one code-generation unit, so the ABI
 # note travels in the same object as _start).
 rustc \
   --edition=2024 \
   --target x86_64-unknown-none \
   --crate-type rlib \
-  --crate-name libdeso \
+  --crate-name desolib \
   -C panic=abort \
   -C relocation-model=static \
   -C opt-level=2 \
@@ -214,9 +214,9 @@ rustc \
   --check-cfg 'cfg(feature, values("unstable"))' \
   --check-cfg "$RELIAB_CHECK" \
   "${RELIAB_CFG[@]}" \
-  -o build/user/liblibdeso.rlib \
-  sdk/libdeso/src/lib.rs || { echo "ERROR: sdk/libdeso does not build"; exit 1; }
-# The window library (sdk/desogui, on top of libdeso): build/user/libdesogui.rlib – every
+  -o build/user/libdesolib.rlib \
+  sdk/desolib/src/lib.rs || { echo "ERROR: sdk/desolib does not build"; exit 1; }
+# The window library (sdk/desogui, on top of desolib): build/user/libdesogui.rlib – every
 # program gets it (`use desogui::…` in the GUI programs; the others leave it out of the file).
 rustc \
   --edition=2024 \
@@ -226,7 +226,7 @@ rustc \
   -C panic=abort \
   -C relocation-model=static \
   -C opt-level=2 \
-  --extern libdeso=build/user/liblibdeso.rlib \
+  --extern desolib=build/user/libdesolib.rlib \
   -o build/user/libdesogui.rlib \
   sdk/desogui/src/lib.rs || { echo "ERROR: sdk/desogui does not build"; exit 1; }
 INITRD=build/user/initrd.rs.tmp
@@ -275,8 +275,8 @@ for entry in "${PROGRAM_LIST[@]}"; do
     -C panic=abort \
     -C relocation-model=static \
     -C opt-level=2 \
-    -C link-arg=-Tsdk/libdeso/link.ld \
-    --extern libdeso=build/user/liblibdeso.rlib \
+    -C link-arg=-Tsdk/desolib/link.ld \
+    --extern desolib=build/user/libdesolib.rlib \
     --extern desogui=build/user/libdesogui.rlib \
     -L dependency=build/user \
     --check-cfg 'cfg(selftest, desocrypto_test, desotls_test, desocrypto_no_simd)' \
@@ -292,7 +292,7 @@ for entry in "${PROGRAM_LIST[@]}"; do
     exit 1
   fi
   if ! readelf -nW "build/user/$name.full" | grep -q "DeSo .*0x00000008"; then
-    echo "ERROR: build/user/$name.full has no DeSo OS ABI note (sdk/libdeso/link.ld)."
+    echo "ERROR: build/user/$name.full has no DeSo OS ABI note (sdk/desolib/link.ld)."
     exit 1
   fi
   objcopy --strip-all "build/user/$name.full" "build/user/$name"

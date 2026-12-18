@@ -20,9 +20,9 @@
 
 #[macro_use]
 #[allow(unused_imports)]
-extern crate libdeso;
+extern crate desolib;
 #[allow(unused_imports)]
-use libdeso as deso;
+use desolib as deso;
 #[path = "../lib/audio_proto.rs"]
 #[allow(dead_code)]
 mod audio_proto;

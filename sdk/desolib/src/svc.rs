@@ -1,4 +1,4 @@
-// libdeso::svc – The service manager (init): connecting to services, narrowed channels, the service list,
+// desolib::svc – The service manager (init): connecting to services, narrowed channels, the service list,
 // starting / stopping services, and the service side of a connection channel (`listen_recv`).
 
 #[allow(unused_imports)]

@@ -1,6 +1,6 @@
 # The DeSo OS SDK – a program from zero to `/disk/bin`
 
-The directory `sdk/` is the whole SDK: the program library `libdeso`, its linker script, the window library
+The directory `sdk/` is the whole SDK: the program library `desolib`, its linker script, the window library
 `desogui`, two templates and one script, `deso-build.sh`. Copy it anywhere – it needs nothing else from the DeSo OS repository and nothing from the
 network. What a program may rely on (the system calls, handles, constants, the loader): [README.md](README.md).
 
@@ -10,8 +10,8 @@ network. What a program may rely on (the system calls, handles, constants, the l
 | `template/main.rs` | the template: prints a greeting with the ABI version and its arguments |
 | `template/window.rs` | the window template: a window with text, a rectangle and a circle, counts clicks; the cross or Escape closes it (`--once`: ends after the first frame) |
 | `desogui/src/` | the window library (v0.87, desogui 0.1): `Gui`, `Window`, `Event`, `proto` ("gui 1.0"), `font` (DeSo Console) – [docs/gui/](../gui/README.md) |
-| `libdeso/src/` | the library (`abi.rs` – the ABI constants, generated from `abi/abi.toml` in the repository; never edited by hand) |
-| `libdeso/link.ld` | the linker script: a static ELF at 0x400000, W^X segments, the ABI note in its own `PT_NOTE` |
+| `desolib/src/` | the library (`abi.rs` – the ABI constants, generated from `abi/abi.toml` in the repository; never edited by hand) |
+| `desolib/link.ld` | the linker script: a static ELF at 0x400000, W^X segments, the ABI note in its own `PT_NOTE` |
 
 ## What it needs (Linux Mint / Ubuntu)
 
@@ -22,7 +22,7 @@ sudo apt install binutils
 ```
 
 `rustc` 1.85 or newer (edition 2024), the `x86_64-unknown-none` target, `objcopy` and `readelf`. No cargo project and
-no packages: `deso-build.sh` calls `rustc` itself. The library is compiled from `libdeso/` with the same `rustc`
+no packages: `deso-build.sh` calls `rustc` itself. The library is compiled from `desolib/` with the same `rustc`
 as the program every time, so any `rustc` that builds it fits – the system's ABI is its system calls, not Rust's
 own ABI (a program built with another compiler than the system runs the same).
 
@@ -40,15 +40,15 @@ for `main.rs` (`-n NAME` gives another; 1–32 characters `a-z 0-9 _ -`; `-o DIR
 an interpreter (`PT_INTERP` – DeSo OS has no dynamic loader) or has no ABI note for the library's ABI version (1.1), and the paths of the SDK and of the program do not end up in the
 file (`--remap-path-prefix`).
 
-The program is `no_std` Rust with `libdeso`:
+The program is `no_std` Rust with `desolib`:
 
 ```rust
 #![no_std]
 #![no_main]
 
 #[macro_use]
-extern crate libdeso;
-use libdeso as deso;
+extern crate desolib;
+use desolib as deso;
 
 entry!(main);
 
@@ -70,7 +70,7 @@ whole start contract: [STARTUP.md](STARTUP.md); the services a program talks to:
 ~/deso-sdk/deso-build.sh build ~/programs/okno/main.rs
 ```
 
-`deso-build.sh` builds `desogui` next to `libdeso` every time and hands both to the program; a program that does not
+`deso-build.sh` builds `desogui` next to `desolib` every time and hands both to the program; a program that does not
 `use desogui` leaves it out of the file. On DeSo OS: `okno &` in the shell, then Ctrl+Alt+F2. The library:
 
 ```rust
@@ -135,7 +135,7 @@ nothing written to `HOME`, the refusals (an existing directory, a bad name, no s
 QEMU with a fresh DeSoFS volume and the program handed over in a fw_cfg file – SDK TEST copies it to `/disk/bin`
 through the shell, runs it by name with two arguments and finds it in `help`. The same run refuses a program with an
 interpreter, and builds `sdk/compat/abi-1.0/programs/compat10.rs` with **the SDK of ABI 1.0 frozen in
-`sdk/compat/abi-1.0`** (its own `deso-build.sh` and `libdeso`, never edited – `sdk/compat/abi-1.0.lock`); SDK TEST 2/3
+`sdk/compat/abi-1.0`** (its own `deso-build.sh` and `libdeso` – the library's name in ABI 1.0, never edited – `sdk/compat/abi-1.0.lock`); SDK TEST 2/3
 runs it from `/disk/bin` through the real init with a network card: what a program built with the 1.0 SDK relies on
 must keep working on every later system. The window template too: `new --window` twice (`sdkwindow`,
 `sdkwindow2`), built with the SDK alone, run together in QEMU under `init testgui` – the first stays in the
@@ -151,4 +151,4 @@ a canvas in memory outliving its buffer (`logs/test-sdk.log`, 18 checks).
 | Windows | Windows SDK | MSVC, a project | the subsystem version in the header |
 | macOS | Xcode SDK | Xcode / clang | the minimum system version (LC_BUILD_VERSION) |
 | Redox | relibc | cookbook (recipes, cargo) | – |
-| **DeSo OS** | `sdk/`: `libdeso` + `desogui` (windows) + templates | `deso-build.sh` – `rustc` alone, offline | the ABI note: major.minor, the loader checks it |
+| **DeSo OS** | `sdk/`: `desolib` + `desogui` (windows) + templates | `deso-build.sh` – `rustc` alone, offline | the ABI note: major.minor, the loader checks it |

@@ -3,7 +3,7 @@
 What the kernel gives a program at its first instruction and what the end of a program means. This page is part of
 ABI 1.0 ([README.md](README.md)): it changes only with a new major version. The numbers in it are the loader's
 limits from `abi/abi.toml` (`lib = false` – promised, not constants for programs). STARTUP TEST checks it in QEMU
-from the program's side – a `libdeso` program and one in plain machine code.
+from the program's side – a `desolib` program and one in plain machine code.
 
 ## The file
 
@@ -65,8 +65,8 @@ window service) gets its own copy in slot 9 (`GUI_SCREEN`).
 | How | The parent sees (`wait` status) |
 |---|---|
 | `SYS_EXIT(code)` | `code & 0xFF` – 0 = success |
-| `main` returns n (`libdeso`) | the same as `exit(n)` |
-| a panic (`libdeso`) | "panic: …" on slot 2, then `exit(101)` |
+| `main` returns n (`desolib`) | the same as `exit(n)` |
+| a panic (`desolib`) | "panic: …" on slot 2, then `exit(101)` |
 | killed (`kill`, Ctrl+C) | `STATUS_SIGNALED` (0x100) \| 9 |
 | a CPU exception | `STATUS_SIGNALED` \| the vector: 3 `int3`, 6 invalid instruction, 7 x87/SSE unavailable, 13 general protection, 14 page fault, 19 SIMD exception, others by their number |
 | a `syscall` returning to a non-canonical address | `STATUS_SIGNALED` \| 0xFF |
@@ -76,11 +76,11 @@ at its end, however it ended. Until its parent calls `wait` it stays a zombie (o
 status only once the child is gone from every task list (`ps`, `dcp`) – also when it ended on another CPU a moment
 before, as on Linux.
 
-## With libdeso
+## With desolib
 
-`libdeso`'s `_start` keeps this contract for the program: `entry!(main)` gets `Args` (`args.get(i)`,
+`desolib`'s `_start` keeps this contract for the program: `entry!(main)` gets `Args` (`args.get(i)`,
 `args.argv()` – the `argv` array itself, `argc` is the word before it) and `main`'s result is the exit code.
-A program without `libdeso` (assembler, another language) starts from the stack as above.
+A program without `desolib` (assembler, another language) starts from the stack as above.
 
 ## Tests
 
@@ -88,8 +88,8 @@ STARTUP TEST (`tests/test.sh`, `[STARTUP TEST]`):
 
 | Part | What |
 |---|---|
-| 1/3 | `/bin/starttest` (`libdeso`) checks its own start: `rsp % 16`, `argc`, `argv[]` (with UTF-8), `argv[argc]`, `envp`, `auxv`, the strings between the vectors and the stack top, slots 0–2, slot 3 a channel – and empty when none is given, 4–15 empty, the stack grown to 7 MiB; `main` returning 42 = exit code 42; a panic = "panic: …" + 101 |
-| 2/3 | a program in plain machine code (no `libdeso`, no note) checks the stack and DF = 0 itself – loaded at 0x100000, at 0x400000 and ending exactly at `USER_LOAD_MAX`; one page below or past the range refused |
+| 1/3 | `/bin/starttest` (`desolib`) checks its own start: `rsp % 16`, `argc`, `argv[]` (with UTF-8), `argv[argc]`, `envp`, `auxv`, the strings between the vectors and the stack top, slots 0–2, slot 3 a channel – and empty when none is given, 4–15 empty, the stack grown to 7 MiB; `main` returning 42 = exit code 42; a panic = "panic: …" + 101 |
+| 2/3 | a program in plain machine code (no `desolib`, no note) checks the stack and DF = 0 itself – loaded at 0x100000, at 0x400000 and ending exactly at `USER_LOAD_MAX`; one page below or past the range refused |
 | 3/3 | 32 arguments and 4096 bytes start, 33 / 4097 are refused; a file of exactly 8 MiB starts (the kernel heap's largest block meanwhile below 1 MiB – exec reads into page frames), one byte more is refused |
 
 ELF TEST checks the loader's refusals (magic, class, machine, `ET_DYN`, W^X, overlaps, ranges) and the page rights.

@@ -17,7 +17,7 @@
 
 use core::marker::PhantomData;
 
-use libdeso::*;
+use desolib::*;
 
 use crate::font;
 use crate::proto::{self, Event};

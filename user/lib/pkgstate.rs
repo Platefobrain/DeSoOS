@@ -8,7 +8,7 @@
 //
 // Validation is pkgfmt.rs: `parse_generation` + every package's `package` file
 // (`check_generation_package`); `check_accepted` for an index.  Nothing here asks the user or
-// the network.  The crate root declares `desocrypto`, `elf`, `pkgfmt` and links libdeso.
+// the network.  The crate root declares `desocrypto`, `elf`, `pkgfmt` and links desolib.
 
 #![allow(dead_code)]
 
@@ -18,7 +18,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::pkgfmt::{self, Generation, Index, Key, Manifest, Reason};
-use libdeso::{ERROR_BUFFER_TOO_SMALL, O_CREATE, O_READ, O_TRUNC, O_WRITE};
+use desolib::{ERROR_BUFFER_TOO_SMALL, O_CREATE, O_READ, O_TRUNC, O_WRITE};
 
 pub const ROOT: &str = "/disk/pkg";
 pub const GEN_DIR: &str = "/disk/pkg/gen";
@@ -29,25 +29,25 @@ pub const CACHE_DIR: &str = "/disk/pkg/cache";
 
 /// The whole file (at most `max` bytes – a larger one is ERROR_NO_SPACE).
 pub fn read_file(path: &str, max: usize) -> Result<Vec<u8>, i64> {
-    let fd = libdeso::open(path, O_READ);
+    let fd = desolib::open(path, O_READ);
     if fd < 0 {
         return Err(fd);
     }
     let mut v = Vec::new();
     let mut buf = vec![0u8; 16 * 1024];
     loop {
-        let n = libdeso::read(fd as u64, &mut buf);
+        let n = desolib::read(fd as u64, &mut buf);
         if n < 0 {
-            libdeso::close(fd as u64);
+            desolib::close(fd as u64);
             return Err(n);
         }
         if n == 0 {
-            libdeso::close(fd as u64);
+            desolib::close(fd as u64);
             return Ok(v);
         }
         if v.len() + n as usize > max {
-            libdeso::close(fd as u64);
-            return Err(libdeso::ERROR_NO_SPACE);
+            desolib::close(fd as u64);
+            return Err(desolib::ERROR_NO_SPACE);
         }
         v.extend_from_slice(&buf[..n as usize]);
     }
@@ -56,25 +56,25 @@ pub fn read_file(path: &str, max: usize) -> Result<Vec<u8>, i64> {
 /// Writes a NEW file: an existing one with this name is never overwritten (ERROR_EXISTS).  The
 /// data in `parts` one `write` each (a generation is one part: DeSoFS commits each write).
 pub fn write_new(path: &str, parts: &[&[u8]]) -> Result<(), i64> {
-    if libdeso::stat(path).is_ok() {
-        return Err(libdeso::ERROR_ALREADY_EXISTS);
+    if desolib::stat(path).is_ok() {
+        return Err(desolib::ERROR_ALREADY_EXISTS);
     }
-    let fd = libdeso::open(path, O_WRITE | O_CREATE | O_TRUNC);
+    let fd = desolib::open(path, O_WRITE | O_CREATE | O_TRUNC);
     if fd < 0 {
         return Err(fd);
     }
     for p in parts {
         let mut off = 0;
         while off < p.len() {
-            let n = libdeso::write(fd as u64, &p[off..]);
+            let n = desolib::write(fd as u64, &p[off..]);
             if n <= 0 {
-                libdeso::close(fd as u64);
-                return Err(if n < 0 { n } else { libdeso::ERROR_IO });
+                desolib::close(fd as u64);
+                return Err(if n < 0 { n } else { desolib::ERROR_IO });
             }
             off += n as usize;
         }
     }
-    libdeso::close(fd as u64);
+    desolib::close(fd as u64);
     Ok(())
 }
 
@@ -82,7 +82,7 @@ pub fn write_new(path: &str, parts: &[&[u8]]) -> Result<(), i64> {
 pub fn list(dir: &str) -> Option<Vec<(bool, String)>> {
     let mut buf = vec![0u8; 4096];
     loop {
-        let n = libdeso::readdir(dir, &mut buf);
+        let n = desolib::readdir(dir, &mut buf);
         if n == ERROR_BUFFER_TOO_SMALL && buf.len() < 1024 * 1024 {
             let l = buf.len() * 2;
             buf.resize(l, 0);
@@ -192,7 +192,7 @@ pub fn generations(system_name: &dyn Fn(&str) -> bool) -> Generations {
 pub fn newest_generation_stamp() -> Option<(u64, u64)> {
     let (nums, _) = numbered(GEN_DIR);
     let n = *nums.first()?;
-    let size = libdeso::stat(&format!("{}/{}", GEN_DIR, n)).ok()?.size;
+    let size = desolib::stat(&format!("{}/{}", GEN_DIR, n)).ok()?.size;
     Some((n, size))
 }
 
@@ -227,14 +227,14 @@ pub fn accepted(keys: &[Key]) -> (Vec<Accepted>, Vec<u64>) {
 /// Errors other than "not found" are counted, not stopped at – `gc` goes on with the rest.
 pub fn remove_tree(path: &str) -> usize {
     let mut errors = 0;
-    if let Ok(s) = libdeso::stat(path) {
+    if let Ok(s) = desolib::stat(path) {
         if s.is_dir {
             for (_, name) in list(path).unwrap_or_default() {
                 errors += remove_tree(&format!("{}/{}", path, name));
             }
         }
-        let r = libdeso::unlink(path);
-        if r < 0 && r != libdeso::ERROR_NOT_FOUND {
+        let r = desolib::unlink(path);
+        if r < 0 && r != desolib::ERROR_NOT_FOUND {
             errors += 1;
         }
     }

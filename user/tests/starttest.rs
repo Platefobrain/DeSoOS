@@ -1,4 +1,4 @@
-// The start contract (docs/abi/STARTUP.md) seen from inside a libdeso program – STARTUP TEST
+// The start contract (docs/abi/STARTUP.md) seen from inside a desolib program – STARTUP TEST
 // part 1 runs it.  `starttest MODE ARGS...`:
 //   starttest svc ARGS...    the start stack (RSP % 16 == 0 at argc, argv[], argv[argc] = NULL,
 //                            envp NULL, auxv AT_NULL 0, the strings above it below the stack
@@ -13,9 +13,9 @@
 
 #[macro_use]
 #[allow(unused_imports)]
-extern crate libdeso;
+extern crate desolib;
 #[allow(unused_imports)]
-use libdeso as deso;
+use desolib as deso;
 
 use deso::*;
 

@@ -11,9 +11,9 @@
 
 #[macro_use]
 #[allow(unused_imports)]
-extern crate libdeso;
+extern crate desolib;
 #[allow(unused_imports)]
-use libdeso as deso;
+use desolib as deso;
 #[path = "../lib/netproto.rs"]
 mod netproto;
 #[path = "../lib/tcp.rs"]

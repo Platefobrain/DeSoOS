@@ -1,12 +1,12 @@
 // A program for DeSo OS – the SDK's template (sdk/deso-build.sh new DIR copies it).
 // Build: deso-build.sh build main.rs; run: copy build/<name> to /disk/bin on DeSo OS and type
-// its name.  The library: libdeso (sdk/libdeso; what it promises: docs/abi/README.md).
+// its name.  The library: desolib (sdk/desolib; what it promises: docs/abi/README.md).
 #![no_std]
 #![no_main]
 
 #[macro_use]
-extern crate libdeso;
-use libdeso as deso;
+extern crate desolib;
+use desolib as deso;
 
 entry!(main);
 

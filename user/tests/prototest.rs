@@ -1,6 +1,6 @@
 // The service protocols' versions (docs/abi/SERVICES.md) – SERVICES TEST runs it through the
 // real init (`init test /bin/prototest`, the service channel in slot 3, net0 = netd on the
-// test card).  Old and new clients against the real services, and libdeso's version helpers
+// test card).  Old and new clients against the real services, and desolib's version helpers
 // against fake services (this program again, `prototest fake svc|net KIND`, the other end of
 // a channel in slot 3) that answer like an old service, a newer one, with garbage, with a
 // handle, close the channel half-way or never answer.
@@ -10,15 +10,15 @@
 
 #[macro_use]
 #[allow(unused_imports)]
-extern crate libdeso;
+extern crate desolib;
 #[allow(unused_imports)]
-use libdeso as deso;
+use desolib as deso;
 
 use deso::*;
 
 entry!(main);
 
-/// libdeso's client limits (docs/abi/SERVICES.md "Client limits"): init 5 s, udp_open 10 s.
+/// desolib's client limits (docs/abi/SERVICES.md "Client limits"): init 5 s, udp_open 10 s.
 const SVC_TIMEOUT_MS: u64 = 5000;
 const UDP_OPEN_TIMEOUT_MS: u64 = 10_000;
 
@@ -153,7 +153,7 @@ fn serve_fake(proto: &str, kind: &str) -> i32 {
     0
 }
 
-/// libdeso's version helper against one fake.
+/// desolib's version helper against one fake.
 fn fake_version(proto: &str, kind: &str, timeout_ms: u64) -> Result<(u16, u16), i64> {
     let Some((c, pid)) = fake(proto, kind) else { return Err(ERROR_NOT_FOUND) };
     let r = if proto == "svc" { svc_version_via(c, timeout_ms) } else { net_version(c, timeout_ms) };
@@ -201,7 +201,7 @@ fn main(args: Args) -> i32 {
     let took = uptime_ms() - t0;
     check!(n, r == Err(ERROR_TIMED_OUT) && (450..5000).contains(&took), "a silent manager: {:?} after {} ms", r, took);
 
-    // The client's limits (libdeso): a manager that stops answering holds no caller longer
+    // The client's limits (desolib): a manager that stops answering holds no caller longer
     // than SVC_TIMEOUT_MS, a netd that stops answering no udp_open longer than
     // UDP_OPEN_TIMEOUT_MS; a closed one is reported at once.  The fake reads only the first
     // request and never answers.

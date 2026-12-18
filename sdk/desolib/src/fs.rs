@@ -1,4 +1,4 @@
-// libdeso::fs – Files and directories: paths, directory handles, the file sandbox.
+// desolib::fs – Files and directories: paths, directory handles, the file sandbox.
 
 #[allow(unused_imports)]
 use crate::*;

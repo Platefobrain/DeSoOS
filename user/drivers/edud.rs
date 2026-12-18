@@ -6,16 +6,16 @@
 //   1 = console (messages), 3 = device (DEVICE), 4 = connection channel.
 // Protocol: user/lib/edu_proto.rs.  The service handles requests one at a time (there is
 // one device); while waiting on the device, other requests wait in the channel queues.
-// The heartbeat from init is answered by libdeso's listen_recv.
+// The heartbeat from init is answered by desolib's listen_recv.
 // Exit: "stop" from init, or the connection channel closed and no clients left -> code 0.
 #![no_std]
 #![no_main]
 
 #[macro_use]
 #[allow(unused_imports)]
-extern crate libdeso;
+extern crate desolib;
 #[allow(unused_imports)]
-use libdeso as deso;
+use desolib as deso;
 #[path = "../lib/edu_proto.rs"]
 mod edu_proto;
 

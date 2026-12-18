@@ -1,8 +1,8 @@
 # user – user-space programs
 
 Everything that runs in ring 3: the first process, the shell, drivers and services, tools and test programs. They
-are built by `build.sh` into ELF files and put into the kernel image; no libc – the library is `libdeso`
-(`sdk/libdeso`, one crate every program links to).
+are built by `build.sh` into ELF files and put into the kernel image; no libc – the library is `desolib`
+(`sdk/desolib`, one crate every program links to).
 
 | Folder | What | In the system |
 |---|---|---|
@@ -17,7 +17,7 @@ The folder is for people only: every program becomes `/bin/<name>`, so a name ma
 (`tools/check-names.sh` – `build.sh` stops on a broken rule; NAMES HOST TEST in `tests/test.sh`).
 
 Start reading at `services/init.rs` (the first process: starts the services and the shell) and
-`../sdk/libdeso/src/lib.rs` (syscalls, handles, errors).
+`../sdk/desolib/src/lib.rs` (syscalls, handles, errors).
 
 | Path | What |
 |---|---|
@@ -32,7 +32,7 @@ Start reading at `services/init.rs` (the first process: starts the services and 
 | `bin/clock.rs` | a clock in a window – the first GUI program (`clock &`, then Ctrl+Alt+F2) |
 | (the GUI programs) | `clock`, `guitest`, `windowd` use **desogui** – the SDK's window library (`sdk/desogui`: `Gui`, `Window`, `Event`, `proto`, `font`), as a program built outside the repository does |
 | `services/timekeeper.rs` | the time service (init's `time`): NTS from three operators of a built-in list, the quorum, `SYS_TIME_SET` – the only program that sets the clock (`docs/time/TIMEKEEPER.md`) |
-| `tests/*test.rs`, `ipcbench`, `ipcload`, `svcbench`, `sysfuzz`, `netparse`, `usbparse` | test and benchmark programs run by the kernel self-tests (`blktest` / `blkwtest` / `blkdtest` – fake USB sticks for the ublk protocol: reading, writing, /disk with a write cache and power loss; `timetest protect` – a program trying every way to change `/.deso`, LKG TEST; `timetest set / bound / clock` and `synctest` – the time service's syscalls and arithmetic, NTS TEST; `privtest` – the handles a program got, SYSCTL and SYS_TIME_SET refused; `privtest send` – a message on slot 3, which channel the shell gave it; USB DISK TEST; `abiprobe` – the ABI description against the running kernel through raw syscalls with the generated constants, including the argument order of 32 calls, ABI TEST; `starttest` – the start contract seen from a libdeso program (stack, slots, 7 MiB of stack, exit codes, a panic), STARTUP TEST; `prototest` – the service protocols' versions against init, netd and fake services (itself in `fake` mode), SERVICES TEST; `screentest` – the SCREEN handle, SCREEN TEST; `guitest` – windowd through "gui 1.0", GUI TEST; `audiotest` – "audio 1.0" through init: refusals, volume, `volume`, `tone`, `play`, a program gone while playing, `kill audio0` while playing, AUDIO TEST) |
+| `tests/*test.rs`, `ipcbench`, `ipcload`, `svcbench`, `sysfuzz`, `netparse`, `usbparse` | test and benchmark programs run by the kernel self-tests (`blktest` / `blkwtest` / `blkdtest` – fake USB sticks for the ublk protocol: reading, writing, /disk with a write cache and power loss; `timetest protect` – a program trying every way to change `/.deso`, LKG TEST; `timetest set / bound / clock` and `synctest` – the time service's syscalls and arithmetic, NTS TEST; `privtest` – the handles a program got, SYSCTL and SYS_TIME_SET refused; `privtest send` – a message on slot 3, which channel the shell gave it; USB DISK TEST; `abiprobe` – the ABI description against the running kernel through raw syscalls with the generated constants, including the argument order of 32 calls, ABI TEST; `starttest` – the start contract seen from a desolib program (stack, slots, 7 MiB of stack, exit codes, a panic), STARTUP TEST; `prototest` – the service protocols' versions against init, netd and fake services (itself in `fake` mode), SERVICES TEST; `screentest` – the SCREEN handle, SCREEN TEST; `guitest` – windowd through "gui 1.0", GUI TEST; `audiotest` – "audio 1.0" through init: refusals, volume, `volume`, `tone`, `play`, a program gone while playing, `kill audio0` while playing, AUDIO TEST) |
 | `bin/desopkg.rs` | the package manager (`docs/pkg/README.md`): programs from DecodeSoft's signed repository onto `/disk/pkg`, run by name through the shell |
 | `tests/pkgtest.rs` | PKG FORMAT TEST: `vectors` (pkgfmt.rs against the Python tool's vectors), `etc` (`/etc/desopkg` of the image), `elf` (every `/bin` program through `common/elf.rs` `check_program`); `b1-notime`, `b1` – PKG TEST part 1 (desopkg, the shell and netget against tests/repo-stub.py) |
 | `tests/soak.rs` | the soak test (`tests/soak.sh`): a controller and its workers – files and snapshots, services, network, processes – with checkpoints |
@@ -44,7 +44,7 @@ Start reading at `services/init.rs` (the first process: starts the services and 
 | `etc/certs/roots`, `etc/certs/gen-roots.py` | the trusted CA store (`/etc/certs/roots`, sealed at boot) and the script that makes it from Mozilla's root store (NSS `certdata.txt`, pinned tag and SHA-256) |
 
 A new program: add `bin/<name>.rs` (a driver: `drivers/`, a service without a device: `services/`, a test program:
-`tests/` – a name not used in any of them) (`#![no_std]`, `#![no_main]`, `#[macro_use] extern crate libdeso;`,
-`use libdeso as deso;`, `entry!(main)`); `build.sh` builds it against `libdeso` with `sdk/libdeso/link.ld` (the ABI
+`tests/` – a name not used in any of them) (`#![no_std]`, `#![no_main]`, `#[macro_use] extern crate desolib;`,
+`use desolib as deso;`, `entry!(main)`); `build.sh` builds it against `desolib` with `sdk/desolib/link.ld` (the ABI
 note in its own PT_NOTE) and it appears as `/bin/<name>`. A program that is not part of the system: the SDK (`sdk/deso-build.sh`,
 `docs/abi/SDK.md`) builds it outside the repository, and it goes to `/disk/bin`.

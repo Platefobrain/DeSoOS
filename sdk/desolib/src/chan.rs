@@ -1,4 +1,4 @@
-// libdeso::chan – Channels: messages with and without handles.
+// desolib::chan – Channels: messages with and without handles.
 
 #[allow(unused_imports)]
 use crate::*;

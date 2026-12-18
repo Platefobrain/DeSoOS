@@ -1,4 +1,4 @@
-// libdeso::sys – The raw system call, process start and end, processes, memory, keys, the heap, output.
+// desolib::sys – The raw system call, process start and end, processes, memory, keys, the heap, output.
 
 #[allow(unused_imports)]
 use crate::*;

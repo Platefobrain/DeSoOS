@@ -1,7 +1,7 @@
 /* DeSo OS programs – a static ELF at 0x400000 (lower half; the kernel accepts any address in
  * the ABI 1.0 load range, docs/abi/README.md).
  * Code (R+X), constants (R) and data + bss (R+W) in separate 4 KiB-aligned segments – the kernel
- * maps them W^X.  The ABI note (.note.deso.abi, libdeso sys.rs) sits in the read-only segment and
+ * maps them W^X.  The ABI note (.note.deso.abi, desolib sys.rs) sits in the read-only segment and
  * in its own PT_NOTE header, so the loader finds it from the program headers alone (strip keeps
  * it).  Other notes are dropped. */
 ENTRY(_start)

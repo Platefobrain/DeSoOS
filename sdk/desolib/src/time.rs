@@ -1,4 +1,4 @@
-// libdeso::time – Time: the wall clock, the time service's calls, formatting.
+// desolib::time – Time: the wall clock, the time service's calls, formatting.
 
 #[allow(unused_imports)]
 use crate::*;

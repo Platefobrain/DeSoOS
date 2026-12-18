@@ -24,7 +24,7 @@
 // * windowd ends – init starts a new one: a clean desktop (nothing of the old one is kept;
 //   the kernel shows the console while there is none).
 //
-// The heartbeat from init is answered by libdeso's listen_recv; "stop" from init ends it (code 0,
+// The heartbeat from init is answered by desolib's listen_recv; "stop" from init ends it (code 0,
 // the console comes back).
 // Exit codes: 78 – no screen (no SCREEN handle, no framebuffer – not restarted); 1 – the screen
 // is owned by another handle; 2 – no memory for the desktop.
@@ -33,9 +33,9 @@
 
 #[macro_use]
 #[allow(unused_imports)]
-extern crate libdeso;
+extern crate desolib;
 #[allow(unused_imports)]
-use libdeso as deso;
+use desolib as deso;
 
 use deso::*;
 

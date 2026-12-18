@@ -60,16 +60,16 @@
 // go through a queue back into the receive path (client and server inside one
 // machine).
 // Self-test image only: "hang" (admin) – never reads again (SVC TEST: the heartbeat finds it and
-// init restarts it).  The heartbeat from init is answered by libdeso's listen_recv.
+// init restarts it).  The heartbeat from init is answered by desolib's listen_recv.
 // Exit: "stop" from init, or the connection channel closed and no clients left.
 #![no_std]
 #![no_main]
 
 #[macro_use]
 #[allow(unused_imports)]
-extern crate libdeso;
+extern crate desolib;
 #[allow(unused_imports)]
-use libdeso as deso;
+use desolib as deso;
 #[path = "../lib/netproto.rs"]
 mod netproto;
 #[path = "../lib/dhcp.rs"]
