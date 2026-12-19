@@ -167,7 +167,7 @@ pub fn self_test() {
     let still_off = !interrupts::are_enabled();
     interrupts::enable();
     check!(still_off, "IrqSpinLock turned interrupts on (they were off)");
-    serial_println!("[LOCK TEST] 1/8 SpinLock/IrqSpinLock: guard, preemption off, IF restored PASS");
+    serial_println!("[LOCK TEST] 1/9 SpinLock/IrqSpinLock: guard, preemption off, IF restored PASS");
 
     // 2. Detecting rule violations (no panic – RawSpin::check).
     {
@@ -199,7 +199,7 @@ pub fn self_test() {
         check!(rec == Err(LockError::Recursive), "interrupt handler: recursion not detected");
         check!(OUTER.raw().check().is_err(), "task context: order violation must still be detected");
     }
-    serial_println!("[LOCK TEST] 2/8 lock order and recursion detected (lockdep-lite; in an interrupt only against interrupt locks) PASS");
+    serial_println!("[LOCK TEST] 2/9 lock order and recursion detected (lockdep-lite; in an interrupt only against interrupt locks) PASS");
 
     // 3. Mutual exclusion across multiple CPUs, without the BKL.
     let n = smp::online_count();
@@ -218,7 +218,7 @@ pub fn self_test() {
     check!(total == k as u64 * ROUNDS, "lost updates: {} != {}", total, k as u64 * ROUNDS);
     check!(n == 1 || seen >= 2, "spinlock tasks ran on only {} CPU", seen);
     serial_println!(
-        "[LOCK TEST] 3/8 {} tasks x {} increments without BKL = {} (CPUs {}, {} contended) PASS",
+        "[LOCK TEST] 3/9 {} tasks x {} increments without BKL = {} (CPUs {}, {} contended) PASS",
         k,
         ROUNDS,
         total,
@@ -239,9 +239,9 @@ pub fn self_test() {
         let (_, _, dl1) = spin::stats();
         check!(dl1 == dl0 + 1, "deadlock report count {} -> {}", dl0, dl1);
         check!(wait_for(2_000, || DONE.load(Ordering::SeqCst) == 1), "holder did not finish");
-        serial_println!("[LOCK TEST] 4/8 deadlock detector: holder CPU {} and site reported PASS", HOLD_CPU.load(Ordering::SeqCst));
+        serial_println!("[LOCK TEST] 4/9 deadlock detector: holder CPU {} and site reported PASS", HOLD_CPU.load(Ordering::SeqCst));
     } else {
-        serial_println!("[LOCK TEST] 4/8 deadlock detector skipped (1 CPU) PASS");
+        serial_println!("[LOCK TEST] 4/9 deadlock detector skipped (1 CPU) PASS");
     }
 
     // 5. BKL: a context without the BKL stays without it after an interrupt; stats work.
@@ -261,7 +261,7 @@ pub fn self_test() {
     check!(ok, "BKL still held after an interrupt in a BKL-free section");
     check!(bkl::held(), "BKL not taken back after bkl::unlocked");
     check!(a1 > a0, "BKL statistics not counting");
-    serial_println!("[LOCK TEST] 5/8 BKL-free section stays BKL-free across interrupts, {} BKL takes counted PASS", a1 - a0);
+    serial_println!("[LOCK TEST] 5/9 BKL-free section stays BKL-free across interrupts, {} BKL takes counted PASS", a1 - a0);
 
     // 6. Hang watchdog: the PIT clock stops (IRQ0 masked for more than
     //    10 s) – some CPU must report it (NMI collects the RIPs).  This CPU
@@ -283,11 +283,11 @@ pub fn self_test() {
         let hpet = crate::arch::x86_64::clock::hpet();
         check!(!hpet || probes1 > probes0, "no gap probe NMI during a 10 s PIT gap");
         serial_println!(
-            "[LOCK TEST] 6/8 lockup watchdog: stopped PIT clock reported with NMI RIPs; gap probe caught CPU 0 at {:#x} PASS",
+            "[LOCK TEST] 6/9 lockup watchdog: stopped PIT clock reported with NMI RIPs; gap probe caught CPU 0 at {:#x} PASS",
             rip
         );
     } else {
-        serial_println!("[LOCK TEST] 6/8 lockup watchdog skipped (1 CPU) PASS");
+        serial_println!("[LOCK TEST] 6/9 lockup watchdog skipped (1 CPU) PASS");
     }
 
     // 7. Who holds a lock, and whether the holder's CPU works – judged by the last window of
@@ -371,13 +371,13 @@ pub fn self_test() {
             check!(RW.state() == (false, 0), "{}: RW not free afterwards: {:?}", what, RW.state());
         }
         serial_println!(
-            "[LOCK TEST] 7/8 lock holders: rule {} cases, window {} cases; rwlock writer, reader (ran), writer with interrupts off and a writer that stopped after working (did nothing) reported PASS",
+            "[LOCK TEST] 7/9 lock holders: rule {} cases, window {} cases; rwlock writer, reader (ran), writer with interrupts off and a writer that stopped after working (did nothing) reported PASS",
             rule.unwrap_or(0),
             window.unwrap_or(0)
         );
     } else {
         serial_println!(
-            "[LOCK TEST] 7/8 lock holders: rule {} cases, window {} cases; reports skipped (1 CPU) PASS",
+            "[LOCK TEST] 7/9 lock holders: rule {} cases, window {} cases; reports skipped (1 CPU) PASS",
             rule.unwrap_or(0),
             window.unwrap_or(0)
         );
@@ -398,28 +398,271 @@ pub fn self_test() {
             *mix_b.lock() += 1;
             *mix_c.lock() += 1;
         });
-        check!(!mix_a.raw().bkl_mix_reported(), "8/8 test-mix-a reported after one kind of taking only");
+        check!(!mix_a.raw().bkl_mix_reported(), "8/9 test-mix-a reported after one kind of taking only");
         let if_on = bkl::unlocked(|| {
             let on = !bkl::held() && interrupts::are_enabled();
             *mix_a.lock() += 1;
             interrupts::without_interrupts(|| *mix_b.lock() += 1);
             on
         });
-        check!(if_on, "8/8 bkl::unlocked: still the BKL or interrupts off");
+        check!(if_on, "8/9 bkl::unlocked: still the BKL or interrupts off");
         let (k1, _, t1) = spin::bkl_mixed();
         // Taken again both ways: no second report.
         bkl::with(|| *mix_a.lock() += 1);
         bkl::unlocked(|| *mix_a.lock() += 1);
         let (k2, _, t2) = spin::bkl_mixed();
-        check!(mix_a.raw().bkl_mix_reported(), "8/8 test-mix-a (with and without the BKL, IF = 1) not reported");
-        check!(t1 == t0 + 1 && t2 == t1, "8/8 test locks reported {} -> {} -> {} (one expected, once)", t0, t1, t2);
-        check!(k1 == k0 && k2 == k0, "8/8 the test lock counted as a kernel lock: {} -> {} -> {}", k0, k1, k2);
-        check!(!mix_b.raw().bkl_mix_reported(), "8/8 test-mix-b reported (without the BKL only with IF = 0)");
-        check!(!mix_c.raw().bkl_mix_reported(), "8/8 test-mix-c reported (only with the BKL)");
-        serial_println!("[LOCK TEST] 8/8 BKL rule check: with and without the BKL (IF = 1) reported once as a test lock; with IF = 0 only, or with the BKL only, not reported PASS");
+        check!(mix_a.raw().bkl_mix_reported(), "8/9 test-mix-a (with and without the BKL, IF = 1) not reported");
+        check!(t1 == t0 + 1 && t2 == t1, "8/9 test locks reported {} -> {} -> {} (one expected, once)", t0, t1, t2);
+        check!(k1 == k0 && k2 == k0, "8/9 the test lock counted as a kernel lock: {} -> {} -> {}", k0, k1, k2);
+        check!(!mix_b.raw().bkl_mix_reported(), "8/9 test-mix-b reported (without the BKL only with IF = 0)");
+        check!(!mix_c.raw().bkl_mix_reported(), "8/9 test-mix-c reported (only with the BKL)");
+        serial_println!("[LOCK TEST] 8/9 BKL rule check: with and without the BKL (IF = 1) reported once as a test lock; with IF = 0 only, or with the BKL only, not reported PASS");
+    }
+
+    // 9. The clock: the ticks follow the HPET across a 500 ms PIT mask (time/mod.rs).
+    match clock_case() {
+        Ok(text) => serial_println!("[LOCK TEST] 9/9 the clock follows the HPET: {} PASS", text),
+        Err(e) => {
+            serial_println!("[LOCK TEST] FAIL: 9/9 the clock: {}", e);
+            STOP.store(true, Ordering::SeqCst);
+            return;
+        }
     }
 
     crate::selftest::pass();
+}
+
+/// CLOCK TEST alone (tests/clock-mutants.sh, the "clock" phase).
+pub fn clock_self_test() {
+    serial_println!("[CLOCK TEST] Starting the clock test (the ticks against the HPET)...");
+    crate::selftest::begin();
+    match clock_case() {
+        Ok(text) => {
+            serial_println!("[CLOCK TEST] 1/1 the clock follows the HPET: {} PASS", text);
+            crate::selftest::pass();
+        }
+        Err(e) => serial_println!("[CLOCK TEST] FAIL: {}", e),
+    }
+}
+
+// ------------------------------------------------------------
+// CLOCK TEST: the ticks against the HPET
+// ------------------------------------------------------------
+//
+// Both numbers come from one snapshot of the seqlock (time/clockseq.rs), so neither depends on
+// when the interrupt was taken:
+//   e   = ticks since the start − HPET since the start, both at the last update (|e| <= 5 ms);
+//   lag = HPET now − HPET at the last update – the age of the update, not an error.
+// Twice 500 ms without PIT interrupts on CPU 0: first the PIT masked in the I/O APIC (KVM drops
+// the ticks pending on a masked line), then CPU 0 with interrupts off – the real case, after
+// which QEMU/KVM delivers the lost interrupts one after another.  Moments by the test's HPET:
+// before, 250 ms and 500 ms in (lag >= 450 ms there – the updates really stopped), 1 ms after
+// (even if no interrupt came yet), 10 ms and 300 ms after (lag <= 2 PIT periods + 5 ms – the
+// updates are back).  Meanwhile a task takes snapshots from the other CPUs (at least
+// 100 000): each with |e| <= 5 ms and the tick count of the update never going down – a mix of
+// two updates would jump e by a whole step.  Without the fix, on KVM, e after the case with
+// interrupts off would be about +495 ms (the old rule counted every late interrupt).
+
+const CLOCK_E_MAX_US: i64 = 5_000;
+const SNAPSHOTS_MIN: u64 = 100_000;
+static SNAP_STOP: AtomicBool = AtomicBool::new(false);
+static SNAP_DONE: AtomicBool = AtomicBool::new(false);
+/// Snapshots taken on a CPU other than 0, how many were bad, the worst |e| (µs), and the first
+/// bad one (e µs + 2^62, the tick count before, the tick count then; 0 = none).
+static SNAP_N: AtomicU64 = AtomicU64::new(0);
+static SNAP_BAD: AtomicU64 = AtomicU64::new(0);
+static SNAP_WORST: AtomicU64 = AtomicU64::new(0);
+static SNAP_FIRST_BAD: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+fn snap_bad(e: i64, before: u64, now: u64) {
+    if SNAP_BAD.fetch_add(1, Ordering::SeqCst) == 0 {
+        SNAP_FIRST_BAD[0].store((e + (1i64 << 62)) as u64, Ordering::SeqCst);
+        SNAP_FIRST_BAD[1].store(before, Ordering::SeqCst);
+        SNAP_FIRST_BAD[2].store(now, Ordering::SeqCst);
+    }
+}
+
+/// Task: snapshots from the other CPUs until SNAP_STOP (on CPU 0 it gives the CPU away).
+fn snapshot_reader(_: usize) {
+    let mut prev = 0u64;
+    while !SNAP_STOP.load(Ordering::SeqCst) {
+        if cpu::id() == 0 {
+            crate::sched::yield_now();
+            continue;
+        }
+        bkl::unlocked(|| {
+            for _ in 0..1000 {
+                match crate::time::clock_snapshot() {
+                    Ok(Some(s)) => {
+                        let e = crate::time::snapshot_error_us(&s);
+                        if e.abs() > CLOCK_E_MAX_US || s.ticks_at_update < prev {
+                            snap_bad(e, prev, s.ticks_at_update);
+                        }
+                        SNAP_WORST.fetch_max(e.unsigned_abs(), Ordering::Relaxed);
+                        prev = s.ticks_at_update;
+                    }
+                    Ok(None) => snap_bad(0, prev, 0),
+                    Err(()) => snap_bad(i64::MAX >> 2, prev, 0),
+                }
+                if cpu::id() != 0 {
+                    SNAP_N.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        });
+    }
+    SNAP_DONE.store(true, Ordering::SeqCst);
+}
+
+/// One moment of the test: (name, e µs, lag µs).
+type Moment = (&'static str, i64, u64);
+
+pub fn clock_case() -> Result<alloc::string::String, alloc::string::String> {
+    use crate::arch::x86_64::{clock, irq};
+    use alloc::format;
+    if smp::online_count() < 2 || !clock::hpet() {
+        return Ok(format!("skipped ({} CPU, HPET {})", smp::online_count(), if clock::hpet() { "yes" } else { "no" }));
+    }
+    let snap = || match crate::time::clock_snapshot() {
+        Ok(Some(s)) => Ok(s),
+        Ok(None) => Err(alloc::string::String::from("the comparison has not started")),
+        Err(()) => Err(alloc::string::String::from("no consistent snapshot in 1000 tries")),
+    };
+    let moment = |name: &'static str| -> Result<Moment, alloc::string::String> {
+        let s = snap()?;
+        Ok((name, crate::time::snapshot_error_us(&s), crate::time::snapshot_lag_us(&s)))
+    };
+    let wait_until = |start: u64, us: u64| {
+        bkl::unlocked(|| {
+            while clock::elapsed_us(start) < us {
+                core::hint::spin_loop();
+            }
+        })
+    };
+    let (na0, _, _, _, _) = crate::time::clock_counters();
+    let cu0 = crate::time::caught_up_ticks();
+    SNAP_STOP.store(false, Ordering::SeqCst);
+    SNAP_DONE.store(false, Ordering::SeqCst);
+    SNAP_N.store(0, Ordering::SeqCst);
+    SNAP_BAD.store(0, Ordering::SeqCst);
+    SNAP_WORST.store(0, Ordering::SeqCst);
+    for f in &SNAP_FIRST_BAD {
+        f.store(0, Ordering::SeqCst);
+    }
+    crate::sched::spawn("t-clocksnap", snapshot_reader, 0).map_err(|e| format!("spawn the snapshot reader: {}", e))?;
+    if !spin_until(2_000_000, || SNAP_N.load(Ordering::Relaxed) > 0) {
+        SNAP_STOP.store(true, Ordering::SeqCst);
+        return Err(format!("the snapshot reader took no snapshot on another CPU in 2 s"));
+    }
+    let mut m: alloc::vec::Vec<Result<Moment, alloc::string::String>> = alloc::vec::Vec::new();
+    // 1. The PIT masked in the I/O APIC: no PIT interrupt reaches CPU 0 (KVM drops the ticks
+    //    pending on a masked line – none delivered later).  The moments are taken whatever
+    //    happens, and the mask always comes off before any check.
+    m.push(moment("ioapic: before"));
+    let t0 = clock::stamp();
+    irq::mask(0);
+    wait_until(t0, 250_000);
+    m.push(moment("ioapic: mask 250 ms"));
+    wait_until(t0, 500_000);
+    m.push(moment("ioapic: mask 500 ms"));
+    irq::unmask(0);
+    let u = clock::stamp();
+    wait_until(u, 1_000);
+    m.push(moment("ioapic: after 1 ms"));
+    wait_until(u, 10_000);
+    m.push(moment("ioapic: after 10 ms"));
+    wait_until(u, 300_000);
+    m.push(moment("ioapic: after 300 ms"));
+    // 2. CPU 0 with interrupts off – the real case: QEMU/KVM keeps the lost PIT interrupts and
+    //    delivers them one after another once CPU 0 takes interrupts again.  This task first
+    //    gets onto CPU 0 (a woken task goes to CPU 0 when it is free – no pinning exists).
+    let start = clock::stamp();
+    let mut on0 = false;
+    while clock::elapsed_us(start) < 2_000_000 {
+        if cpu::id() == 0 {
+            // Checked again with interrupts off: no move to another CPU after this.
+            interrupts::disable();
+            if cpu::id() == 0 {
+                on0 = true;
+                break;
+            }
+            interrupts::enable();
+        }
+        crate::time::sleep_ms(1);
+    }
+    if !on0 {
+        SNAP_STOP.store(true, Ordering::SeqCst);
+        return Err(format!("this task did not get onto CPU 0 in 2 s (for the case with interrupts off)"));
+    }
+    // Interrupts off on CPU 0 from here, without the BKL (the other CPUs keep working).
+    bkl::unlocked(|| {
+        m.push(moment("if=0: before"));
+        let t1 = clock::stamp();
+        let spin_off = |us: u64| {
+            while clock::elapsed_us(t1) < us {
+                crate::arch::x86_64::tlb::poll_from_wait();
+                core::hint::spin_loop();
+            }
+        };
+        spin_off(250_000);
+        m.push(moment("if=0: off 250 ms"));
+        spin_off(500_000);
+        m.push(moment("if=0: off 500 ms"));
+    });
+    interrupts::enable();
+    let u = clock::stamp();
+    wait_until(u, 1_000);
+    m.push(moment("if=0: after 1 ms"));
+    wait_until(u, 10_000);
+    m.push(moment("if=0: after 10 ms"));
+    wait_until(u, 300_000);
+    m.push(moment("if=0: after 300 ms"));
+    SNAP_STOP.store(true, Ordering::SeqCst);
+    let done = spin_until(2_000_000, || SNAP_DONE.load(Ordering::SeqCst));
+    let (na1, _, _, _, _) = crate::time::clock_counters();
+    let cu1 = crate::time::caught_up_ticks();
+
+    let mhz = crate::arch::x86_64::pit::actual_frequency_millihz().max(1);
+    let lag_after_max = 2 * 1_000_000_000 / mhz + 5_000;
+    let mut text = alloc::string::String::new();
+    for r in &m {
+        let (name, e, lag) = r.clone()?;
+        if e.abs() > CLOCK_E_MAX_US {
+            return Err(format!("{}: e = {} us (|e| <= {} us), lag {} us", name, e, CLOCK_E_MAX_US, lag));
+        }
+        if (name.ends_with("mask 500 ms") || name.ends_with("off 500 ms")) && lag < 450_000 {
+            return Err(format!("{}: lag {} us < 450 ms - the mask did not stop the updates", name, lag));
+        }
+        if (name.ends_with("after 10 ms") || name.ends_with("after 300 ms")) && lag > lag_after_max {
+            return Err(format!("{}: lag {} us > {} us - the updates did not come back (e = {} us)", name, lag, lag_after_max, e));
+        }
+        text.push_str(&format!("{} e={} us lag={} us; ", name, e, lag));
+    }
+    if !done {
+        return Err(format!("the snapshot reader did not stop in 2 s"));
+    }
+    let (n, bad, worst) = (SNAP_N.load(Ordering::SeqCst), SNAP_BAD.load(Ordering::SeqCst), SNAP_WORST.load(Ordering::SeqCst));
+    if bad > 0 {
+        let e = SNAP_FIRST_BAD[0].load(Ordering::SeqCst) as i64 - (1i64 << 62);
+        return Err(format!(
+            "{} of {} snapshots bad - the first: e = {} us, ticks of the update {} after {}",
+            bad,
+            n,
+            e,
+            SNAP_FIRST_BAD[2].load(Ordering::SeqCst),
+            SNAP_FIRST_BAD[1].load(Ordering::SeqCst)
+        ));
+    }
+    if n < SNAPSHOTS_MIN {
+        return Err(format!("only {} snapshots on the other CPUs (at least {})", n, SNAPSHOTS_MIN));
+    }
+    text.push_str(&format!(
+        "{} snapshots on the other CPUs, worst |e| {} us; interrupts without a tick +{}, ticks caught up +{}",
+        n,
+        worst,
+        na1 - na0,
+        cu1 - cu0
+    ));
+    Ok(text)
 }
 
 

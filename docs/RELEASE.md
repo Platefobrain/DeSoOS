@@ -93,7 +93,11 @@ timings move by ±15% from run to run on the same build).
 - TLB shootdown only for the upper half (kernel); process address spaces rely on processes being single-threaded (threads – later)
 - device interrupts only to the BSP; no priorities or balancing (a task takes the first free CPU)
 - on laptops the firmware stops the machine (SMI) for 30–70 ms while each xHCI controller is handed over at boot,
-  and for ~2 ms now and then later; PIT ticks are caught up from the HPET
+  and for ~2 ms now and then later; the tick count follows the HPET, so the time is made up after such a stop
+- CPU 0 takes a device or PIT interrupt only after the BKL is free (with IF = 0): during long DeSoFS operations on
+  another CPU interrupts wait ~30 ms – late, but no longer wrong time (v0.94.2)
+- a 32-bit HPET (common on AMD) wraps every few minutes (43 s in QEMU): a stop longer than one period is counted
+  short by whole periods – flagged by a coarse TSC check (`wrap_risk`), not recovered
 - CPU time on APs is sampled (the LAPIC tick every 10 ms assigns 10 ms to the task that happens to be running)
 - at most 16 CPUs (Ryzen 7 4800H = 16 threads); SMP requires RDTSCP, MADT and I/O APIC
 - no priorities; `kill` of a kernel task is cooperative (the task itself checks `should_exit`)
@@ -329,6 +333,55 @@ timings move by ±15% from run to run on the same build).
 - soak leak checks compare kernel counters and handle counts at checkpoints (with tolerances: free frames 1 MiB,
   kernel heap 512 KiB, the console scrollback counted apart) – no per-allocation tracking like kmemleak; a slow leak
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
+
+---
+
+## v0.94.2 — 2026-12-19
+
+**Status: the system clock follows the HPET – the PIT interrupt only triggers the update, so PIT interrupts a
+hypervisor delivers late (QEMU/KVM by default) no longer count twice; NTP TEST case 4 passes on KVM again. TCG and KVM
+52/52, 448 tests; `clock-mutants.sh` 1/1.**
+
+### Tests
+
+| | Machine | Suites | Time |
+|---|---|---|---|
+| TCG | QEMU q35, 4 CPUs, 512 MiB, `-accel tcg,thread=multi -cpu max` | 52/52, **448 tests PASS**, restart, USB restart, one stick, short soak PASS | 881 s (restart 25 s, soak 131 s) |
+| KVM | QEMU q35, 4 CPUs, 512 MiB, `-accel kvm -cpu host` | 52/52, **448 tests PASS**, NTP TEST PASS, restart, USB restart, one stick, short soak PASS | 689 s (restart 11 s, soak 126 s) |
+
+- `[RESULT-CLOCK]`: TCG `pit_minus_hpet_ms=0` (`no_advance=5807`, `caught_up_ticks=119724`), KVM `pit_minus_hpet_ms=0`
+  (`no_advance=42848`, `caught_up_ticks=53599`); both `deferred_irqs=1` (LOCK TEST 6's 10 s, rest ~250 ticks),
+  `wrap_risk=0`, `snapshot_fail=0`. v0.94.1 on KVM: +32 194 ms.
+- `tests/clock-mutants.sh` (KVM): control CLOCK TEST 1/1 PASS, **1/1 mutants caught** – `clockfloor`: "if=0: after 1 ms:
+  e = 7958 us (|e| <= 5000 us)" (the late interrupts counted again right after CPU 0 took interrupts).
+
+- First run (CLOCK TEST with the I/O APIC mask only): TCG 868 s, KVM 688 s 52/52, 448 tests; `[RESULT-CLOCK]` TCG `pit_minus_hpet_ms=0`, `no_advance=1590`; KVM `pit_minus_hpet_ms=-1`,
+  `no_advance=27401`, `deferred_irqs=1`, `deferred_max=247` (v0.94.1: +32 194 ms); `wrap_risk=0`, `snapshot_fail=0`.
+- `tests/clock-mutants.sh` (KVM), first run: control PASS, `clockfloor` **not caught** – CLOCK TEST then masked the PIT
+  only in the I/O APIC, and KVM drops the ticks pending on a masked line (`no_advance=0` after the mask). CLOCK TEST now
+  also turns interrupts off on CPU 0 for 500 ms (the real case: the lost interrupts come late) – the run above.
+- Expected: **52/52 suites, 448 tests** – LOCK TEST 9/9 (CLOCK TEST, new) and CLOCK HOST TEST 4/4 (new, before QEMU);
+  `[RESULT-CLOCK]` with `pit_minus_hpet_ms` within ±200 ms (more fails the run), `wrap_risk=0`, `snapshot_fail=0`;
+  `tests/clock-mutants.sh` (KVM only) – control CLOCK TEST 1/1, `clockfloor` caught.
+- CLOCK HOST TEST on the build machine of this delivery: 4/4 PASS – loom 6 148 executions with at most 3 preemptions,
+  and once with every interleaving (`CLOCKHOST_FULL=1`): 9 861 379 executions, every snapshot from one window; the four
+  broken copies caught.
+- **The cause, confirmed before the fix** (v0.94.1's build, KVM, a copy with `-global
+  kvm-pit.lost_tick_policy=discard` – QEMU drops lost PIT interrupts instead of delivering them later): 52/52, NTP
+  TEST PASS, `pit_minus_hpet_ms` −469 (without it +32 194), ticks added for lost interrupts 14 567 (42 439), gaps over
+  2 ms 1 068 (4 137). The option stays an experiment – the fix must work with every policy and on real hardware;
+  −469 ms would still be over the new limit of 200 ms.
+- Found while checking the seqlock: the self-test-only record of LOCK TEST 7's last spin round (`spin.rs`
+  `SPIN_REC`, v0.92.12) uses Release / Acquire with Relaxed fields – under `loom` a torn record with an even, equal
+  number is possible in the memory model (x86 itself keeps stores in order, so not seen in practice). Diagnostics
+  only; reported, not changed in this version.
+
+### Limitations (new)
+
+- The ticks may run behind the HPET for a moment after a stop of more than 10 s (10 000 ticks per interrupt, the rest
+  in the next ones – a 60 s stop is made up in at most 7 interrupts).
+- CPU 0's PIT interrupt still waits for the BKL with IF = 0 – the update itself comes before the BKL, the waking of
+  sleepers after it.
 
 ---
 

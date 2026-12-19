@@ -1,7 +1,8 @@
 // System clock – ticks from the PIT (IRQ0), uptime, sleep.
 //
-// PIT channel 0 -> IRQ0 -> on_tick(): TICKS += 1 (+ an optional hook, e.g. for
-// the scheduler).  Everything here assumes a single core.
+// PIT channel 0 -> IRQ0 -> pit_tick_early() (before the BKL): TICKS follow the HPET – the
+// interrupt triggers the update, the HPET says how many ticks are due; then on_tick() (waking
+// tasks, the time slice, an optional hook).
 
 // LKG – the last known good time: a lower bound for the wall clock that survives a restart.
 pub mod lkg;
@@ -52,31 +53,43 @@ pub fn jump_take() -> (u64, u64) {
 }
 
 pub fn pit_tick_early() {
-    // Ticks catch up with the HPET clock.  CPU 0 waiting for the BKL with IF = 0
-    // used to lose PIT interrupts (the controller holds only one pending), so
-    // under congestion system time stood still: on real hardware a 10 s test took 99 s,
-    // `stress 30` – ~115 s.  Now the PIT interrupt is only an "alarm clock":
-    // each one adds at least 1 tick (as before), and when the HPET says that
-    // more milliseconds have passed, the missing ticks are added right away.
+    // Ticks follow the HPET, not the number of PIT interrupts: the interrupt only triggers the
+    // update, the HPET measures the time.  CPU 0 waiting for the BKL with IF = 0 loses PIT
+    // interrupts (the controller holds only one pending) – the next one adds every missing
+    // tick.  A hypervisor may also deliver the lost interrupts afterwards, one after another
+    // (QEMU/KVM by default); counting each as a tick counted that time twice (+32 s in a KVM
+    // run).  Now the target is computed from the start of the comparison every time:
+    //   target = TICKS_FIRST + HPET_TOTAL × period × PIT frequency (clockseq.rs)
+    //   n = min(max(0, target − TICKS), STEP_MAX), and TICKS changes only by n.
+    // An interrupt with nothing due (delivered late, or early) adds 0; the rest above the
+    // limit follows in the next interrupts.  This handler is the only place that changes TICKS.
     //
-    // SMP only: on a single CPU interrupts are lost only when
-    // the emulator gets no time from the host – tests with tight limits
-    // (sleep 30 ms -> 30..40) would then measure host stalls.
-    use crate::arch::x86_64::{clock, smp};
+    // CPU 0 with HPET on several CPUs only: before that (one CPU, no HPET) each interrupt adds
+    // 1 tick – on a single CPU interrupts are lost only when the emulator gets no time from the
+    // host, and tests with tight limits (sleep 30 ms -> 30..40) would then measure host stalls.
+    use crate::arch::x86_64::{clock, cpu, smp};
     let mut n: u64 = 1;
-    if !smp::active() {
-        HPET_LAST.store(0, Ordering::Relaxed);
-    } else if clock::hpet() {
+    let mut old: Option<u64> = None;
+    let period = clock::period_fs();
+    let mhz = pit::actual_frequency_millihz();
+    let started = CLOCK.started.load(SeqCst) != 0;
+    if period != 0 && mhz != 0 && cpu::id() == 0 && (started || smp::active()) {
         let now = clock::stamp();
-        let last = HPET_LAST.swap(now, Ordering::Relaxed);
-        if last == 0 && HPET_FIRST.load(Ordering::Relaxed) == 0 {
-            TICKS_FIRST.store(TICKS.load(Ordering::Relaxed), Ordering::Relaxed);
-            HPET_FIRST.store(now, Ordering::Relaxed);
-        }
-        // Interrupts CPU 0 took since the previous PIT tick, besides this one.
-        let ints = INTS0.load(Ordering::Relaxed);
-        let others = ints.wrapping_sub(INTS0_AT_TICK.swap(ints, Ordering::Relaxed)).saturating_sub(1);
-        if last != 0 {
+        let wide = clock::wide();
+        if !started {
+            // The first window: the start of the comparison, published at once.  No tick added.
+            CLOCK.write(|_| {
+                let first = TICKS.load(Ordering::Relaxed);
+                TSC_LAST.store(clock::tsc(), Ordering::Relaxed);
+                Snapshot { started: 1, ticks_first: first, hpet_first: now, hpet_total: 0, hpet_last: now, ticks_at_update: first }
+            });
+            n = 0;
+            old = Some(CLOCK.ticks_first.load(SeqCst));
+        } else {
+            let last = CLOCK.hpet_last.load(SeqCst);
+            // Interrupts CPU 0 took since the previous PIT tick, besides this one.
+            let ints = INTS0.load(Ordering::Relaxed);
+            let others = ints.wrapping_sub(INTS0_AT_TICK.swap(ints, Ordering::Relaxed)).saturating_sub(1);
             let d = clock::diff_us(last, now).clamp(0, 10_000_000);
             // Longest gap between PIT interrupts (CPU 0) and how many are > 2 ms.
             GAP_MAX_US.fetch_max(d as u64, Ordering::Relaxed);
@@ -84,18 +97,54 @@ pub fn pit_tick_early() {
                 GAP_LONG.fetch_add(1, Ordering::Relaxed);
                 record_gap(last, d as u64, others);
             }
-            let mut acc = HPET_ACC_US.load(Ordering::Relaxed) + d;
-            let due = (acc / 1000).max(0) as u64;
-            n = due.clamp(1, 10_000);
-            acc -= n as i64 * 1000;
-            // A negative margin (PIT slightly faster than HPET) does not grow forever.
-            HPET_ACC_US.store(acc.max(-5_000), Ordering::Relaxed);
-            if n > 1 {
-                CAUGHT_UP.fetch_add(n - 1, Ordering::Relaxed);
+            if !wide {
+                wrap_check(period);
+            }
+            let mut want = 0u64;
+            let mut before = 0u64;
+            CLOCK.write(|c| {
+                let first = c.ticks_first.load(SeqCst);
+                let t = TICKS.load(Ordering::Relaxed);
+                let (add, due, total) = update(first, c.hpet_total.load(SeqCst), c.hpet_last.load(SeqCst), now, wide, t, period, mhz);
+                #[cfg(not(clock_mutant = "clockfloor"))]
+                {
+                    (n, want) = (add, due);
+                }
+                // The old rule: at least 1 tick per interrupt, a lead of the PIT kept only down
+                // to −5 ms – every late interrupt above that counted again.
+                #[cfg(clock_mutant = "clockfloor")]
+                {
+                    let _ = (add, due);
+                    let mut acc = HPET_ACC_US.load(Ordering::Relaxed) + d;
+                    n = ((acc / 1000).max(0) as u64).clamp(1, clockseq::STEP_MAX);
+                    want = n;
+                    acc -= n as i64 * 1000;
+                    HPET_ACC_US.store(acc.max(-5_000), Ordering::Relaxed);
+                }
+                before = TICKS.fetch_add(n, Ordering::Relaxed);
+                Snapshot {
+                    started: 1,
+                    ticks_first: first,
+                    hpet_first: c.hpet_first.load(SeqCst),
+                    hpet_total: total,
+                    hpet_last: now,
+                    ticks_at_update: before + n,
+                }
+            });
+            old = Some(before);
+            let (no_adv, extra, deferred, rest) = tally(n, want);
+            NO_ADVANCE.fetch_add(no_adv, Ordering::Relaxed);
+            CAUGHT_UP.fetch_add(extra, Ordering::Relaxed);
+            if deferred > 0 {
+                DEFERRED_IRQS.fetch_add(1, Ordering::Relaxed);
+                DEFERRED_MAX.fetch_max(rest, Ordering::Relaxed);
             }
         }
     }
-    let old = TICKS.fetch_add(n, Ordering::Relaxed);
+    let old = match old {
+        Some(o) => o,
+        None => TICKS.fetch_add(n, Ordering::Relaxed),
+    };
     // LOCK TEST 7 diagnostics: the largest single step of the tick count while armed.
     #[cfg(selftest)]
     if JUMP_ARMED.load(Ordering::Relaxed) && n > JUMP_MAX.load(Ordering::Relaxed) {
@@ -109,17 +158,121 @@ pub fn pit_tick_early() {
     let _ = old;
 }
 
-/// HPET at the previous PIT interrupt and the microseconds not yet accounted for.
-static HPET_LAST: AtomicU64 = AtomicU64::new(0);
+// The arithmetic and the seqlock (clockseq.rs, also compiled by tests/clockhost on the host).
+#[allow(dead_code)]
+mod clockseq {
+    type A64 = core::sync::atomic::AtomicU64;
+    use core::sync::atomic::Ordering::SeqCst;
+    include!("clockseq.rs");
+}
+pub use clockseq::Snapshot;
+use clockseq::{hpet_delta, hpet_us, tally, ticks_us, update, wrap_risk, ClockSeq};
+use core::sync::atomic::Ordering::SeqCst;
+
+/// The comparison of the tick count with the HPET – written only by CPU 0's PIT handler.
+static CLOCK: ClockSeq = ClockSeq {
+    seq: AtomicU64::new(0),
+    started: AtomicU64::new(0),
+    ticks_first: AtomicU64::new(0),
+    hpet_first: AtomicU64::new(0),
+    hpet_total: AtomicU64::new(0),
+    hpet_last: AtomicU64::new(0),
+    ticks_at_update: AtomicU64::new(0),
+};
+#[cfg(clock_mutant = "clockfloor")]
 static HPET_ACC_US: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(0);
-/// How many ticks were added for lost PIT interrupts (`cpus`, tests).
+/// Ticks added beyond 1 by one interrupt – missed PIT interrupts made up (`cpus`, tests).
 static CAUGHT_UP: AtomicU64 = AtomicU64::new(0);
-/// HPET and the tick count at the first PIT interrupt with HPET on several CPUs – the start
-/// of the comparison of the two clocks ([RESULT-CLOCK]).
-static HPET_FIRST: AtomicU64 = AtomicU64::new(0);
-static TICKS_FIRST: AtomicU64 = AtomicU64::new(0);
+/// PIT interrupts that added no tick (nothing due by the HPET: delivered late, or early).
+static NO_ADVANCE: AtomicU64 = AtomicU64::new(0);
+/// Interrupts whose increase the limit cut (more than STEP_MAX due), and the largest rest.
+static DEFERRED_IRQS: AtomicU64 = AtomicU64::new(0);
+static DEFERRED_MAX: AtomicU64 = AtomicU64::new(0);
+/// 32-bit HPET only: gaps of at least half a wrap period by CPU 0's TSC – whole periods may
+/// be missing from the system time (a risk, not a measurement: the TSC is coarse).
+static HPET_WRAP_RISK: AtomicU64 = AtomicU64::new(0);
+const WRAP_LOG: usize = 4;
+static WRAP_GAP_MS: [AtomicU64; WRAP_LOG] = [const { AtomicU64::new(0) }; WRAP_LOG];
+static TSC_LAST: AtomicU64 = AtomicU64::new(0);
+/// Snapshots that found the writer busy 1000 times in a row.
+static CLOCK_SNAPSHOT_FAIL: AtomicU64 = AtomicU64::new(0);
 static GAP_MAX_US: AtomicU64 = AtomicU64::new(0);
 static GAP_LONG: AtomicU64 = AtomicU64::new(0);
+
+/// A 32-bit HPET wraps every 2^32 ticks (43 s in QEMU); a longer gap would be counted short by
+/// whole periods and that time cannot be recovered.  The HPET itself cannot see it, so CPU 0's
+/// TSC measures the gap (calibrated at boot, may be off – a gap just above the threshold may be
+/// missed, one just below reported).  Lines printed later (rtc::clock_report).
+fn wrap_check(period: u64) {
+    use crate::arch::x86_64::{clock, lapic};
+    let tsc = clock::tsc();
+    let prev = TSC_LAST.swap(tsc, Ordering::Relaxed);
+    let per_ms = lapic::tsc_per_ms();
+    if per_ms == 0 || prev == 0 {
+        return;
+    }
+    let gap_ms = tsc.wrapping_sub(prev) / per_ms;
+    if wrap_risk(gap_ms, period) {
+        let i = HPET_WRAP_RISK.fetch_add(1, Ordering::Relaxed) as usize;
+        if i < WRAP_LOG {
+            WRAP_GAP_MS[i].store(gap_ms, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The comparison state of one PIT interrupt (all fields from the same update): Ok(None) before
+/// the comparison started; Err when the writer was busy 1000 times in a row (counted).
+pub fn clock_snapshot() -> Result<Option<Snapshot>, ()> {
+    for _ in 0..1000 {
+        if let Some(v) = CLOCK.try_read() {
+            return Ok(if v.started == 0 { None } else { Some(v) });
+        }
+        core::hint::spin_loop();
+    }
+    CLOCK_SNAPSHOT_FAIL.fetch_add(1, Ordering::Relaxed);
+    Err(())
+}
+
+/// (ms by the ticks, ms by the HPET) since the start, both from one update.
+#[cfg(selftest)]
+pub fn snapshot_ms(s: &Snapshot) -> (u64, u64) {
+    let mhz = pit::actual_frequency_millihz();
+    let period = crate::arch::x86_64::clock::period_fs();
+    (ticks_us(s.ticks_at_update.saturating_sub(s.ticks_first), mhz) / 1000, hpet_us(s.hpet_total, period) / 1000)
+}
+
+/// The clock's error at that update in µs: ticks since the start minus HPET since the start.
+pub fn snapshot_error_us(s: &Snapshot) -> i64 {
+    let mhz = pit::actual_frequency_millihz();
+    let period = crate::arch::x86_64::clock::period_fs();
+    ticks_us(s.ticks_at_update.saturating_sub(s.ticks_first), mhz) as i64 - hpet_us(s.hpet_total, period) as i64
+}
+
+/// How long ago that update was, in µs (HPET now − HPET at the update; the same difference as
+/// the kernel's, clockseq.rs).
+pub fn snapshot_lag_us(s: &Snapshot) -> u64 {
+    use crate::arch::x86_64::clock;
+    hpet_us(hpet_delta(s.hpet_last, clock::stamp(), clock::wide()), clock::period_fs())
+}
+
+/// The clock counters: (no advance, deferred interrupts, largest deferred rest, wrap risk,
+/// failed snapshots).
+pub fn clock_counters() -> (u64, u64, u64, u64, u64) {
+    (
+        NO_ADVANCE.load(Ordering::Relaxed),
+        DEFERRED_IRQS.load(Ordering::Relaxed),
+        DEFERRED_MAX.load(Ordering::Relaxed),
+        HPET_WRAP_RISK.load(Ordering::Relaxed),
+        CLOCK_SNAPSHOT_FAIL.load(Ordering::Relaxed),
+    )
+}
+
+/// The first gaps (ms by the TSC) with a wrap risk.
+#[cfg(selftest)]
+pub fn wrap_gaps() -> alloc::vec::Vec<u64> {
+    let n = (HPET_WRAP_RISK.load(Ordering::Relaxed) as usize).min(WRAP_LOG);
+    (0..n).map(|i| WRAP_GAP_MS[i].load(Ordering::Relaxed)).collect()
+}
 
 // ------------------------------------------------------------
 // Long gaps between PIT interrupts: who kept CPU 0 from taking them
@@ -230,7 +383,7 @@ pub fn gap_probe() {
     if cpu::id() == 0 || !clock::hpet() {
         return;
     }
-    let last = HPET_LAST.load(Ordering::Relaxed);
+    let last = CLOCK.hpet_last.load(SeqCst);
     if last == 0 || clock::elapsed_us(last) < PROBE_AFTER_US {
         return;
     }
@@ -344,22 +497,7 @@ pub fn tick_gaps() -> (u64, u64) {
     (GAP_MAX_US.load(Ordering::Relaxed), GAP_LONG.load(Ordering::Relaxed))
 }
 
-/// Milliseconds since the first PIT interrupt with HPET on several CPUs, by the tick count
-/// (the uptime's clock) and by HPET – None before that interrupt.
-#[cfg(selftest)]
-pub fn pit_vs_hpet_ms() -> Option<(u64, u64)> {
-    let first = HPET_FIRST.load(Ordering::Relaxed);
-    let mhz = pit::actual_frequency_millihz();
-    if first == 0 || mhz == 0 {
-        return None;
-    }
-    let ticks = ticks().saturating_sub(TICKS_FIRST.load(Ordering::Relaxed));
-    let pit_ms = (ticks as u128 * 1_000_000 / mhz as u128) as u64;
-    let hpet_ms = (crate::arch::x86_64::clock::diff_us(first, crate::arch::x86_64::clock::stamp()).max(0) / 1000) as u64;
-    Some((pit_ms, hpet_ms))
-}
-
-/// Ticks added for lost PIT interrupts (HPET catch-up).
+/// Ticks added beyond 1 by one PIT interrupt (missed interrupts made up from the HPET).
 pub fn caught_up_ticks() -> u64 {
     CAUGHT_UP.load(Ordering::Relaxed)
 }

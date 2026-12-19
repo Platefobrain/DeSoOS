@@ -111,6 +111,19 @@ if [ -n "${DESO_FS_MUTANT:-}" ]; then
   FS_MUTANT_CFG=(--cfg "fs_mutant=\"$DESO_FS_MUTANT\"")
 fi
 FS_MUTANT_CHECK='cfg(fs_mutant, values("renamenoncommit", "renametwocommits", "tmpnoclean", "tmpcleanall", "renameatnoright", "tmponebatch", "tmpnodepth", "tmpbatchbytes", "dropflat", "nofreeguard"))'
+# DESO_CLOCK_MUTANT (tests/clock-mutants.sh): the old tick rule back – only with --selftest, only
+# a known name; the kernel gets it.
+CLOCK_MUTANT_CFG=()
+CLOCK_MUTANTS="clockfloor"
+if [ -n "${DESO_CLOCK_MUTANT:-}" ]; then
+  case " $CLOCK_MUTANTS " in
+    *" $DESO_CLOCK_MUTANT "*) ;;
+    *) echo "DESO_CLOCK_MUTANT: one of $CLOCK_MUTANTS (got: $DESO_CLOCK_MUTANT)"; exit 1 ;;
+  esac
+  [ "$MODE" = "selftest" ] || { echo "DESO_CLOCK_MUTANT only with --selftest"; exit 1; }
+  CLOCK_MUTANT_CFG=(--cfg "clock_mutant=\"$DESO_CLOCK_MUTANT\"")
+fi
+CLOCK_MUTANT_CHECK='cfg(clock_mutant, values("clockfloor"))'
 # DESO_AUDIO_MUTANT (tests/audio-mutants.sh): one rule of the sound service switched off – only
 # with --selftest, only a known name; audiod gets it.
 AUDIO_MUTANT_CFG=()
@@ -406,6 +419,7 @@ rustc \
   --check-cfg "$GUI_MUTANT_CHECK" \
   --check-cfg "$MEM_MUTANT_CHECK" \
   --check-cfg "$FS_MUTANT_CHECK" \
+  --check-cfg "$CLOCK_MUTANT_CHECK" \
   --cfg desocrypto_no_simd \
   "${SELFTEST_CFG[@]}" \
   "${RELIAB_CFG[@]}" \
@@ -413,6 +427,7 @@ rustc \
   "${GUI_MUTANT_CFG[@]}" \
   "${MEM_MUTANT_CFG[@]}" \
   "${FS_MUTANT_CFG[@]}" \
+  "${CLOCK_MUTANT_CFG[@]}" \
   -o build/kernel.elf \
   kernel/kernel.rs
 

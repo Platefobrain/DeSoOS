@@ -102,6 +102,21 @@ pub fn hpet() -> bool {
     PERIOD_FS.load(Ordering::Relaxed) != 0
 }
 
+/// HPET counter period in femtoseconds (0 = no HPET).
+pub fn period_fs() -> u64 {
+    PERIOD_FS.load(Ordering::Relaxed)
+}
+
+/// Whether the HPET counter has 64 bits (otherwise 32 – it wraps).
+pub fn wide() -> bool {
+    WIDE.load(Ordering::Relaxed)
+}
+
+/// Raw TSC (CPU 0's coarse second clock for the HPET wrap diagnostics, time/mod.rs).
+pub fn tsc() -> u64 {
+    rdtsc()
+}
+
 /// 64-bit HPET counter read without tearing: upper half, lower, upper again
 /// (until both upper halves match).  QEMU may perform a single 64-bit read as
 /// two 32-bit ones – on a carry out of the lower half the result jumped by 2^32

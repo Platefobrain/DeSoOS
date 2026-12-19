@@ -32,6 +32,8 @@
 //   QEMU's HD Audio controller), then QEMU is powered off.
 // * FS phase (tests/fs-mutants.sh): `opt/deso/phase` = "fs" – only ABI TEST, DESOFS TEST and FILE
 //   TEST (rename, write_atomic and the cleanup of its temporary files), after the other cores start.
+// * CLOCK phase (tests/clock-mutants.sh): `opt/deso/phase` = "clock" – only CLOCK TEST (the ticks
+//   against the HPET across a 500 ms PIT mask), after the other cores start.
 // * MEM phase (tests/mem-mutants.sh): `opt/deso/phase` = "mem" – only MEM TEST (the kernel heap
 //   gate), then the heap report and QEMU is powered off.
 // * Soak phase (tests/soak.sh): `opt/deso/phase` = "soak <seconds> <seed> [ram]"; the boot
@@ -79,6 +81,15 @@ static AUDIO_PHASE: AtomicBool = AtomicBool::new(false);
 static MEM_PHASE: AtomicBool = AtomicBool::new(false);
 /// FS phase (tests/fs-mutants.sh): only ABI TEST, DESOFS TEST and FILE TEST.
 static FS_PHASE: AtomicBool = AtomicBool::new(false);
+/// CLOCK phase (tests/clock-mutants.sh): only CLOCK TEST.
+static CLOCK_PHASE: AtomicBool = AtomicBool::new(false);
+/// A check outside the suites failed ([RESULT-CLOCK]) – the run fails without a suite of its own.
+static FAILED_OUTSIDE: AtomicBool = AtomicBool::new(false);
+
+/// Fails the run from a check outside the suites (its FAIL line printed by the caller).
+pub fn mark_failed() {
+    FAILED_OUTSIDE.store(true, Ordering::SeqCst);
+}
 
 /// The cases an IOMMU start can run.
 pub const IOMMU_CASES: &[&str] = &["only", "off", "require-absent", "require-failed"];
@@ -142,7 +153,7 @@ pub fn finish() -> bool {
         }
         serial_println!("[LOCK] FAIL: {} kernel spinlock kind(s) taken with and without the BKL - must be IrqSpinLock: {}", mixed, list);
     }
-    let ok = started > 0 && started == passed && mixed == 0;
+    let ok = started > 0 && started == passed && mixed == 0 && !FAILED_OUTSIDE.load(Ordering::SeqCst);
     serial_println!(
         "[DeSo OS] Self-tests: {}/{} suites passed - {}",
         passed,
@@ -348,6 +359,11 @@ fn detect_phase() {
         serial_println!("[TEST] FS phase: only ABI TEST, DESOFS TEST and FILE TEST (rename, write_atomic, the cleanup of temporary files)");
         return;
     }
+    if text == "clock" {
+        CLOCK_PHASE.store(true, Ordering::SeqCst);
+        serial_println!("[TEST] CLOCK phase: only CLOCK TEST (the ticks against the HPET)");
+        return;
+    }
     if text == "usbrestart" {
         USB_RESTART.store(true, Ordering::SeqCst);
         serial_println!("[TEST] USB restart phase: only USB RESTART TEST (the writable stick from the first start, no virtio / NVMe)");
@@ -539,12 +555,17 @@ pub fn audio() -> bool {
 
 /// Restart, SDK, PKG, IOMMU, audio, soak or heap calibration start: the boot self-tests are skipped.
 pub fn skip_boot() -> bool {
-    restart() || usb_restart() || one_stick().is_some() || soak().is_some() || memcal().is_some() || sdk().is_some() || pkg().is_some() || iommu().is_some() || audio() || mem() || fs_phase()
+    restart() || usb_restart() || one_stick().is_some() || soak().is_some() || memcal().is_some() || sdk().is_some() || pkg().is_some() || iommu().is_some() || audio() || mem() || fs_phase() || clock_phase()
 }
 
 /// tests/fs-mutants.sh: only ABI TEST, DESOFS TEST and FILE TEST.
 pub fn fs_phase() -> bool {
     FS_PHASE.load(Ordering::SeqCst)
+}
+
+/// CLOCK phase (tests/clock-mutants.sh).
+pub fn clock_phase() -> bool {
+    CLOCK_PHASE.load(Ordering::SeqCst)
 }
 
 /// tests/mem-mutants.sh: only MEM TEST.

@@ -2,6 +2,102 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.94.2 — 2026-12-19 (the system clock follows the HPET)
+
+Plan: `claude/V0941-ZEGAR-PLAN-ver12.md`. On KVM NTP TEST case 4 failed in every run of v0.94.1 (the clock +21 … +31 s
+ahead of the host's): `[RESULT-CLOCK]` showed the PIT ticks 32 s ahead of the HPET. Each PIT interrupt added at least
+one tick, and a lead of the PIT over the HPET was remembered only down to −5 ms; QEMU/KVM delivers the PIT interrupts
+lost during a stretch with interrupts off afterwards, one after another (its default "delay" policy) – after the
+kernel had already made those ticks up from the HPET, each late interrupt counted once more. Confirmed before the fix:
+v0.94.1 on KVM with `-global kvm-pit.lost_tick_policy=discard` – the ticks −469 ms from the HPET instead of +32 s,
+NTP TEST PASS.
+
+**The rule** (`kernel/time/mod.rs` `pit_tick_early`, before the BKL, CPU 0): the interrupt only triggers the update.
+`target = TICKS_FIRST + HPET_TOTAL × HPET period (fs) × PIT frequency (mHz) / 10^18` in u128, from the start every
+time (rounded down once – the error stays below one tick, never grows); `n = min(max(0, target − TICKS), 10 000)`;
+`TICKS` changes only by `fetch_add(n)` here – the only place in the kernel that changes it (checked: no other
+`TICKS.fetch_add` / store). An interrupt with nothing due adds 0. More than 10 000 due: 10 000 now, the rest in the next
+interrupts (before: the rest above 10 000 was lost). `HPET_TOTAL` – the HPET counter widened to 64 bits by
+`hpet_delta(last, now)` (a 64-bit counter: wrapping subtraction, a read "from the future" = 0; a 32-bit one: modulo
+2^32). The start (first window on CPU 0 once SMP runs and the HPET works): `TICKS_FIRST` read from `TICKS`,
+`HPET_FIRST` = `HPET_LAST` = the read, `HPET_TOTAL` = 0, `CLOCK_STARTED` = 1, the first target from that same
+`TICKS_FIRST` – no tick added, no separate `fetch_add(1)`. Before the start (one CPU, no HPET): one tick per interrupt,
+as before. `HPET_ACC_US` and its −5 ms floor are gone (only the mutant has them).
+
+**The arithmetic and the seqlock** in a file of their own, `kernel/time/clockseq.rs` – no `use`, included by the kernel
+and by the host test: `hpet_delta`, `target_ticks`, `step`, `update`, `tally`, `half_wrap_ms`, `wrap_risk`,
+`hpet_us`, `ticks_us`, `ClockSeq` / `Snapshot`. The comparison state (`started`, `TICKS_FIRST`, `HPET_FIRST`,
+`HPET_TOTAL`, `HPET_LAST`, the ticks after the update) is published by a seqlock with one writer – the PIT handler
+(IF = 0) – and every operation SeqCst (the number and the fields, writer and reader): one total order, so a reader
+whose two reads of the number are equal and even saw fields of one window only (the proof in the plan, §4).
+`time::clock_snapshot()` – up to 1000 tries, then `CLOCK_SNAPSHOT_FAIL`; `snapshot_error_us` (ticks since the start
+minus HPET since the start, both from one update), `snapshot_lag_us` (HPET now minus at the update). `ticks()` /
+`uptime_ms()` unchanged.
+
+**Counters:** `CAUGHT_UP` (ticks beyond one per interrupt, as before), `NO_ADVANCE` (interrupts that added none – a
+diagnostic: high after a mask on KVM, not a measurement of the late delivery), `DEFERRED_IRQS` (interrupts the limit
+cut – only when strictly more than 10 000 was due) and `DEFERRED_MAX` (the largest rest; no sum – one rest passes
+through several interrupts), `HPET_WRAP_RISK` (a 32-bit HPET only: a gap of at least half a wrap period by CPU 0's
+TSC – whole periods may be missing and cannot be recovered; a risk, not a measurement: the TSC is coarse; the first 4
+gaps printed by `[CLOCK] a gap of about N ms on a 32-bit HPET – whole wrap periods (43 s each) may be missing from the
+system time` at the end of the self-tests – not from the interrupt). `cpus` shows the error and the age of the last
+update and the counters. `clock.rs`: `period_fs()`, `wide()`, `tsc()`.
+
+**`[RESULT-CLOCK]`** from one snapshot: `pit_ms` / `hpet_ms` (both since the start, from the same update), `started`,
+`no_advance`, `deferred_irqs`, `deferred_max`, `wrap_risk`, `snapshot_fail` added (the diagnostics of v0.94.1 read
+`HPET_FIRST == 0` as "not started" – gone with the snapshot). The run **fails** (`[RESULT-CLOCK] FAIL: …`, via
+`selftest::mark_failed` – no suite of its own, the suite count stays 52) when the ticks are more than 200 ms from the
+HPET, `wrap_risk > 0` or `snapshot_fail > 0`. `test.sh` prints the FAIL line and the `[CLOCK]` wrap lines.
+
+**LOCK TEST 9/9 – CLOCK TEST** (`kernel/tests/lock.rs` `clock_case`, LOCK TEST now 9 cases): twice 500 ms without PIT
+interrupts on CPU 0 – first the PIT masked in the I/O APIC, then CPU 0 with interrupts off (the test's task gets onto
+CPU 0 by sleeping 1 ms at a time – a woken task goes to CPU 0 when it is free – at most 2 s, else FAIL; the wait
+without the BKL, polling TLB shootdowns). In each: the error `e` from a snapshot ≤ 5 ms before, 250 and 500 ms in,
+1 ms after (even if no interrupt came yet), 10 and 300 ms after; the age of the last update ≥ 450 ms at 500 ms and
+≤ 2 PIT periods + 5 ms at 10 and 300 ms after; a task (`t-clocksnap`) takes snapshots on the other CPUs the whole time
+(at least 100 000; on CPU 0 it gives the CPU away – no pinning exists) – each within 5 ms and the tick count of the
+update never going down. The line gives every moment's e and age, the snapshots, the worst |e|, the interrupts without
+a tick and the ticks made up meanwhile. Skipped (PASS) with one CPU or no HPET. Why both (the first run of this
+version, below): KVM drops the PIT ticks pending on a masked I/O APIC line (`no_advance=0` after the mask in the
+"clock" phase – the mutant passed), so only interrupts off on CPU 0 – the real case – makes it deliver the lost
+interrupts later; the mask stays for the catch-up itself.
+
+**CLOCK HOST TEST** (new, before QEMU; `tests/clockhost.sh`, Cargo project `tests/clockhost` with its own
+`Cargo.lock` and `loom` 0.7 – the first build downloads it, like `tests/nts-server`; `logs/test-clock.log`): 1/4 the
+arithmetic (2000 jittered interrupts exact; a 10 s gap and 10 000 late interrupts – the count exact, only the ticks due
+meanwhile added; a 60 s gap made up in 7 interrupts, the limit's counters equal to the test's own count; exactly 10 000
+due is no cut; the extremes saturate, overflow checks on), 2/4 a 32-bit HPET (5 wraps, a 10 s gap across a wrap, the
+risk from 21 474 ms, a 50 s gap losing exactly one period and flagged), 3/4 the seqlock under loom (a writer with two
+windows, a reader – at most 3 preemptions, 6 148 executions; `CLOCKHOST_FULL=1` every interleaving, 9 861 379
+executions, ~4 min – Dawid's choice: the bounded check in every run), 4/4 four broken copies made by the script from
+the same file (no second read of the number, no odd check, Relaxed instead of SeqCst, the closing number before the
+fields) – each must give "a snapshot from two windows"; a pattern not found is a FAIL. `test.sh`: `clock host: N/4` in
+the summary, counted in the tests (448: 443 + LOCK TEST 9/9 + CLOCK HOST TEST 4/4).
+
+**Mutant** `clockfloor` (`DESO_CLOCK_MUTANT`, `--cfg clock_mutant`; the old rule: at least one tick per interrupt, the
+−5 ms floor) in a new `tests/clock-mutants.sh`: a control start (phase "clock" – only CLOCK TEST, then
+`[RESULT-CLOCK]`) must PASS, the mutant must fail with `[CLOCK TEST] FAIL:`. KVM only (the script refuses TCG): TCG
+does not deliver lost interrupts later, and the old rule counts right there.
+
+**Found, not changed:** the self-test record of LOCK TEST 7's last spin round (`spin.rs` `SPIN_REC`) is a seqlock with
+Release / Acquire and Relaxed fields – checked with the same loom model: a torn record under an even, equal number is
+allowed by the memory model (not on x86 in practice). Diagnostics only; for a later version.
+
+Decided while coding (Dawid): loom in `test.sh` with at most 3 preemptions (0.25 s), every interleaving on request.
+
+**First run (CLOCK TEST with the I/O APIC mask only):** TCG 868 s and KVM 688 s **52/52, 448 tests PASS**, short soak
+PASS both; NTP TEST PASS on KVM; `[RESULT-CLOCK]` TCG `pit_minus_hpet_ms=0` (no_advance 1 590), KVM −1 (no_advance
+27 401, deferred_irqs 1, deferred_max 247 – the 10 s mask of LOCK TEST 6). `clock-mutants.sh` (KVM): control PASS,
+**`clockfloor` not caught** – after the mask no late interrupt came (`no_advance=0`, `caught_up_ticks=500`). Dawid's
+decision: CLOCK TEST gets the second case with interrupts off on CPU 0 (above), the mask stays.
+
+**Second run (both cases):** `clock-mutants.sh` (KVM) control PASS, **`clockfloor` caught** ("if=0: after 1 ms: e =
+7958 us"); TCG 881 s and KVM 689 s **52/52, 448 tests PASS**, short soak PASS both, NTP TEST PASS on KVM;
+`[RESULT-CLOCK]` `pit_minus_hpet_ms=0` on both (KVM `no_advance=42848`).
+
+Status: typecheck of the kernel (self-test, normal, the mutant) 0 errors / 0 warnings; CLOCK HOST TEST 4/4; TCG, KVM
+and `clock-mutants.sh` PASS.
+
 ## v0.94.1 — 2026-12-19 (the cleanup with bounded memory, removing a large file without memory growing with it, a stronger mv test)
 
 Plan: `claude/V0941-PLAN-ver11.md` (from the review of v0.94.0: the cleanup's walk kept every pending subdirectory's

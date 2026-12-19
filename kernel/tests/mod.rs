@@ -165,7 +165,7 @@ pub use soak_run::memcal as memcal_run;
 #[cfg(selftest)]
 pub use smp::self_test as smp_self_test;
 #[cfg(selftest)]
-pub use lock::{self_test as lock_self_test, stress_self_test};
+pub use lock::{clock_self_test, self_test as lock_self_test, stress_self_test};
 #[cfg(selftest)]
 pub use tlb::self_test as tlb_self_test;
 #[cfg(selftest)]

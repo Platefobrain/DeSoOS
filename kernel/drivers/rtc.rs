@@ -168,18 +168,31 @@ static WALL_SETS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64:
 /// against the RTC read now (the host's time in QEMU).
 #[cfg(selftest)]
 pub fn clock_report() {
-    let (pit_ms, hpet_ms) = crate::time::pit_vs_hpet_ms().unwrap_or((0, 0));
+    let snap = crate::time::clock_snapshot();
+    let (pit_ms, hpet_ms) = match snap {
+        Ok(Some(s)) => crate::time::snapshot_ms(&s),
+        _ => (0, 0),
+    };
+    let started = matches!(snap, Ok(Some(_)));
+    let (no_advance, deferred_irqs, deferred_max, wrap_risk, snapshot_fail) = crate::time::clock_counters();
     let (gap_max, gaps) = crate::time::tick_gaps();
     let base = BASE_SECS.load(Ordering::Acquire);
     let up = crate::time::uptime_ms().saturating_sub(BASE_MS.load(Ordering::Relaxed));
     let raw_s = base + up / 1000;
     let rtc_s = read_hw().to_unix();
+    let diff = pit_ms as i64 - hpet_ms as i64;
     crate::serial_println!(
-        "[RESULT-CLOCK] pit_ms={} hpet_ms={} pit_minus_hpet_ms={} caught_up_ticks={} gap_max_us={} gaps_over_2ms={} wall_raw_minus_rtc_s={} correction_ms={} synced={} wall_sets={}",
+        "[RESULT-CLOCK] pit_ms={} hpet_ms={} pit_minus_hpet_ms={} started={} caught_up_ticks={} no_advance={} deferred_irqs={} deferred_max={} wrap_risk={} snapshot_fail={} gap_max_us={} gaps_over_2ms={} wall_raw_minus_rtc_s={} correction_ms={} synced={} wall_sets={}",
         pit_ms,
         hpet_ms,
-        pit_ms as i64 - hpet_ms as i64,
+        diff,
+        if started { "yes" } else { "no" },
         crate::time::caught_up_ticks(),
+        no_advance,
+        deferred_irqs,
+        deferred_max,
+        wrap_risk,
+        snapshot_fail,
         gap_max,
         gaps,
         raw_s as i64 - rtc_s as i64,
@@ -187,6 +200,30 @@ pub fn clock_report() {
         if synced() { "yes" } else { "no" },
         WALL_SETS.load(Ordering::Relaxed)
     );
+    for ms in crate::time::wrap_gaps() {
+        crate::serial_println!(
+            "[CLOCK] a gap of about {} ms on a 32-bit HPET - whole wrap periods ({} s each) may be missing from the system time",
+            ms,
+            ((1u128 << 32) * crate::arch::x86_64::clock::period_fs() as u128 / 1_000_000_000_000_000) as u64
+        );
+    }
+    // The ticks follow the HPET: a difference above 200 ms, a possible wrap or a reader that
+    // never got a consistent snapshot fails the run (with the numbers above).
+    let mut bad = alloc::string::String::new();
+    if started && diff.abs() > 200 {
+        bad.push_str(&alloc::format!(" the ticks {} ms from the HPET (limit 200 ms);", diff));
+    }
+    if wrap_risk > 0 {
+        bad.push_str(&alloc::format!(" {} gap(s) that may have lost whole HPET wrap periods;", wrap_risk));
+    }
+    if snapshot_fail > 0 {
+        bad.push_str(&alloc::format!(" {} snapshot(s) without a consistent state;", snapshot_fail));
+    }
+    if !bad.is_empty() {
+        crate::serial_println!("[RESULT-CLOCK] FAIL:{}", bad);
+        #[cfg(selftest)]
+        crate::selftest::mark_failed();
+    }
     // The longest gaps between PIT interrupts on CPU 0, longest first: when, how long, in
     // which suite, other interrupts taken meanwhile (0 = interrupts off or stalled), where
     // the probe NMI found CPU 0 and kernel addresses on its stack

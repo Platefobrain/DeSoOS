@@ -45,6 +45,11 @@ tests/fs-mutants.sh        rename / write_atomic / the cleanup of its temporary 
                            (DESO_FS_MUTANT, 6: renamenoncommit, renametwocommits, tmpnoclean, tmpcleanall,
                            renameatnoright, tmponebatch) – each QEMU start with only ABI, DESOFS and FILE TEST
                            (phase "fs") must fail with its line; a control start first; ACCEL=kvm faster
+tests/clockhost.sh         CLOCK HOST TEST alone (test.sh runs it before QEMU); CLOCKHOST_FULL=1 – loom checks
+                           every interleaving (about 10 million executions, minutes) instead of at most 3 preemptions
+tests/clock-mutants.sh     the old tick rule back (DESO_CLOCK_MUTANT, 1: clockfloor) – a short QEMU start with only
+                           CLOCK TEST (phase "clock") must fail; a control start first; KVM only (TCG does not
+                           deliver lost PIT interrupts later, so there the old rule counts right)
 tests/audio-wav.py FILE    the tone AUDIO TEST played, in QEMU's recording (test.sh runs it after the first start)
 tests/soak.sh              the soak test: everything at once, 1 hour with KVM (DURATION=8h, SEED=, ACCEL=tcg,
                            SOAK_DISK=ram – on a RAM disk as on real hardware)
@@ -89,6 +94,27 @@ chunks, into a hole, at the end; a truncate inside a chunk and a grow back – z
 3/4 storage (a file grown to 24 MiB stores nothing, a 22-byte write at 600000 under 64 KiB, each write within its bytes
 plus the zeros before them in their chunks), 4/4 three broken copies – stale bytes after a truncate, a hole read
 without zeros, a grow that fills the gap – must each fail.
+
+CLOCK HOST TEST (`tests/clockhost.sh`, `logs/test-clock.log`) builds `tests/clockhost` (its own Cargo project and
+`Cargo.lock`; the first build downloads `loom` from crates.io) around `kernel/time/clockseq.rs` – the very file the
+kernel includes for the tick arithmetic and the clock comparison's seqlock: 1/4 the arithmetic on a 64-bit HPET of
+100 MHz and a PIT of 1000.152 Hz (2000 jittered interrupts exact; a 10 s gap and then 10 000 late interrupts 10 µs
+apart, as KVM delivers them – only the ticks that fell due meanwhile are added, the count exact after; a 60 s gap made
+up in at most 7 interrupts, the limit's counters equal to what the test counts itself; exactly 10 000 due is not a cut;
+the extreme values saturate with overflow checks on), 2/4 a 32-bit HPET (180 000 interrupts across 5 wraps exact, a
+10 s gap across a wrap exact, the wrap risk from half a period – 21 474 ms – and a 50 s gap losing exactly one period,
+the loss the risk warns about), 3/4 the seqlock under `loom` – a writer with two windows, a reader with one snapshot,
+the interleavings with at most 3 preemptions and every ordering the memory model allows: each snapshot from one
+window, 4/4 four broken copies made from the same file (no second read of the number, no odd check, Relaxed instead of
+SeqCst, the closing number before the fields) – loom must find a snapshot from two windows in each; a pattern that no
+longer matches is a FAIL. `CLOCKHOST_FULL=1 tests/clockhost.sh` checks every interleaving (9 861 379 executions, about
+4 minutes). The QEMU half is LOCK TEST 9/9 (CLOCK TEST): twice 500 ms without PIT interrupts on CPU 0 – the PIT masked
+in the I/O APIC (KVM drops ticks pending on a masked line), then CPU 0 with interrupts off (after which KVM delivers the
+lost interrupts one by one – the real case); in each the error (ticks since the start minus HPET since the start, both
+from one snapshot) ≤ 5 ms before, at 250 and 500 ms, 1, 10 and 300 ms after, the age of the last update ≥ 450 ms at
+500 ms and ≤ 2 PIT periods + 5 ms from 10 ms after, and
+a task taking at least 100 000 snapshots on the other CPUs meanwhile – each within 5 ms, the tick count of the update
+never going down.
 
 SVC HOST TEST (`tests/svchost.sh`, `logs/test-svc.log`) compiles the service manager's rules –
 `user/lib/supervise.rs`, the very file init includes – for the host with `tests/svchost.rs`, on made-up clocks: 1/11
@@ -183,9 +209,13 @@ code of `make-usb.sh --with-disk` – with nothing else attached (ONE STICK TEST
 that ESP read-only, `/disk` its "DeSo system" partition read-write; the second start finds the first one's file and
 last known good time, and the ESP is unchanged byte for byte; `logs/test-onestick.log`), then a short soak runs (2 minutes, `soak.sh` on a RAM disk). The end of the output has the summary and the `[RESULT-…]`
 lines (services, USB, rights, crypto, random numbers, certificates, TLS, DeSoFS, soak, kernel heap) copied into `docs/RELEASE.md`.
-`[RESULT-CLOCK]` (end of the self-tests): the uptime's PIT tick count against HPET since the first tick of both
-(`pit_ms`, `hpet_ms`, the difference), the ticks added for lost PIT interrupts, the longest gap between timer interrupts
-and the gaps over 2 ms, the wall clock without the time service's correction against the RTC read then (in QEMU the
+`[RESULT-CLOCK]` (end of the self-tests): the tick count against the HPET since the start of the comparison, both
+from one update (`pit_ms`, `hpet_ms`, the difference – more than 200 ms is a FAIL of the run with a `[RESULT-CLOCK]
+FAIL` line), `started`, the ticks added beyond one per interrupt (`caught_up_ticks`), the interrupts that added none
+(`no_advance` – high after a mask on KVM, where lost interrupts are delivered later), the interrupts the limit of
+10 000 cut and the largest rest (`deferred_irqs`, `deferred_max`), the gaps that may have lost 32-bit HPET wrap periods
+(`wrap_risk` – > 0 is a FAIL, with `[CLOCK] a gap of about …` lines) and snapshots that never got a consistent state
+(`snapshot_fail` – > 0 is a FAIL), the longest gap between timer interrupts and the gaps over 2 ms, the wall clock without the time service's correction against the RTC read then (in QEMU the
 host's time), the correction and how many times the wall clock was set; then `[RESULT-CLOCK] gap` lines – the 16
 longest gaps of the boot, longest first, with the suite running, the other interrupts CPU 0 took meanwhile, where the
 probe NMI found it and kernel addresses on its stack (`addr2line -e build/kernel.elf <address>`).
@@ -262,6 +292,8 @@ not 0), 2 HANG, 3 QEMU ended by itself, 4 too long.
 | `mem-mutants.sh` | the kernel heap gate's rules must be caught when switched off: a control start (MEM TEST alone, `opt/deso/phase` = "mem", must PASS 6/6), then for each mutant (`DESO_MEM_MUTANT`, build.sh: the kernel gets `--cfg mem_mutant`) a self-test build and one short start that must fail with its line – `noadmit` (the gate lets every call through – MEM TEST 2/6), `noreserve` (the check forgets the promises – 4/6, a grant above the line), `leakreserve` / `doublerelease` (a killed call's ticket kept / given back twice – 5/6), `ungated` (write treated as `none` – 2/6), `smallquota` (write's quota 16 KiB – 3/6, `[MEM] over quota`), `sleepheld` (wait holds 4 KiB asleep – 3/6, `[MEM] bounded held off the CPU`), `bigbounded` (close's quota 1 MiB – 3/6, the table's sum), `holdwait` (a waiting call keeps its ticket – 5/6, promised while 1000 wait), `budgetskip` (the area's blocks outside the one budget – 6/6, budget ≠ heap + large); the large-block area (LARGE TEST runs first in the same start, the control must pass it 11/11): `nolargepath` (large blocks still from the heap – 1/11), `leaklarge` (frames not handed back – 2/11), `doublecount` (the budget counted off twice – 2/11), `noguard` (no guard pages – 3/11), `noflush` (no shootdown – 4/11), `freebeforeflush` (frames back before the shootdown – 4/11), `flushlocked` (the shootdown with the area lock held – 4/11), `norollback` (a failed mapping not rolled back – 6/11), `noalign` (alignment above 4 KiB ignored – 8/11); logs `logs/mem-mutant-*.log`, a mutant not caught also `logs/mem-mutant-NAME-FAIL-DATE-TIME.log`; ends with a self-test build without a mutant |
 | `ramfshost.sh`, `ramfshost.rs` | RAMFS HOST TEST (above): `kernel/fs/ramfs_data.rs` compiled for this computer into `build/ramfshost/`, against a Vec model, and three broken copies that must fail |
 | `svchost.sh`, `svchost.rs` | SVC HOST TEST (above): `user/lib/supervise.rs` compiled for this computer into `build/svchost/`, 10 parts, and 15 broken copies that must each fail |
+| `clockhost.sh`, `clockhost/` | CLOCK HOST TEST (above): `kernel/time/clockseq.rs` and four broken copies of its seqlock (made into `build/clockhost/gen/`) in a Cargo project of its own with `loom` |
+| `clock-mutants.sh` | the clock's tick rule must be caught when the old one comes back: a control start (CLOCK TEST alone, `opt/deso/phase` = "clock", must PASS 1/1), then the mutant `clockfloor` (`DESO_CLOCK_MUTANT`, build.sh: the kernel gets `--cfg clock_mutant`; at least one tick per PIT interrupt, a lead of the PIT kept only to −5 ms) in a self-test build and one short start that must fail with `[CLOCK TEST] FAIL:`; KVM only – on TCG the old rule counts right; logs `logs/clock-mutant-*.log`, a mutant not caught also `logs/clock-mutant-NAME-FAIL-DATE-TIME.log`; ends with a self-test build without a mutant |
 | `memhost.sh`, `memhost.rs` | MEM HOST TEST (above): `kernel/memory/heapacct_math.rs` compiled for this computer into `build/memhost/`, and a broken copy that must fail |
 | `sdk-test.sh` | the SDK (`docs/abi/SDK.md`): `sdk/` alone copied to an empty temporary directory, an empty environment (new `HOME`, only `PATH`, working directory `/`) – `deso-build.sh new` + `build` of the template, a static ELF with the ABI 1.2 note, no repository path in the program or the log and no build path in the program, nothing in `HOME`, 4 refusals and a program with an interpreter (`PT_INTERP`) refused; `new --window` + `build` of the window template (the library `desogui` built next to `desolib`) and of a second program from it; two misuses of desogui refused by the compiler (a window's width written – E0616, a canvas in memory outliving its buffer – E0597); the frozen SDK `sdk/compat/abi-1.0` alone builds `programs/compat10.rs` with its own `deso-build.sh`; then QEMU (`./build.sh --selftest` first) with a fresh DeSoFS volume, a network card and the programs in the fw_cfg files `opt/deso/sdkprog`, `opt/deso/compatprog`, `opt/deso/guiprog` and `opt/deso/guiprog2` – SDK TEST copies the first to `/disk/bin` through the shell and runs it by name (1/3), then runs compat10 from `/disk/bin` through the real init (2/3), then the two window programs from `/disk/bin` together under `init testgui` (a shell script: the first in the background, the second with `--once`, then `kill gui`): two windows at once, the second's first frame, the first sees windowd end – in that order (3/3) (18 checks, `logs/test-sdk.log`) |
 | `make-usb-test.sh` | `make-usb.sh --with-disk` on the host (above): 16 refusals and checks against a fake `/sys`, `/proc`, `lsblk` and `findmnt` (`DESO_SYS`, `DESO_PROC`), the model line shown before the question (5 cases: lsblk model, vendor, both, udev's `ID_VENDOR` / `ID_MODEL` from a fake `DESO_UDEV`, nothing → `?`); `tools/mkusb.py`'s identity check of the opened device on a fake udev directory (11 cases) and on this computer's USB disks; `tools/mkdesofs.py` – image files only (8 cases); the image (`fsck.vfat` when installed; too small refused, a 70000 MiB stick gets a 64 GiB partition 2); build `v1` → start → the ESP updated to `v2` (`DESO_BUILD_TAG`) → partition 2 unchanged → start: `ver` = v2, the file and the LKG kept. Log `logs/test-make-usb.log` |

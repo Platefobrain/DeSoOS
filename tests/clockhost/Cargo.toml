@@ -1,0 +1,17 @@
+[package]
+name = "clockhost"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "CLOCK HOST TEST: the kernel's tick arithmetic and clock seqlock (kernel/time/clockseq.rs) on the host, the seqlock under loom (host only, not part of the OS image)"
+
+# Standalone: not a member of the DeSo OS package above.
+[workspace]
+
+[dependencies]
+loom = "0.7"
+
+# loom explores many executions – optimized, but with overflow checks (the arithmetic must not
+# overflow at its edges).
+[profile.release]
+overflow-checks = true

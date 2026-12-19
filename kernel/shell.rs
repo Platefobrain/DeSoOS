@@ -790,6 +790,25 @@ pub fn cpus_report(out: &mut dyn Write) {
         crate::time::tick_gaps().0,
         crate::time::tick_gaps().1
     );
+    // The ticks against the HPET at the last update (both from one PIT interrupt) and the counters.
+    let (no_adv, def_irqs, def_max, wrap, _) = crate::time::clock_counters();
+    match crate::time::clock_snapshot() {
+        Ok(Some(s)) => {
+            let _ = writeln!(
+                out,
+                "clock: ticks minus HPET {} us at the last update ({} us ago); {} interrupts without a tick, {} cut by the limit (largest rest {} ticks), {} gaps that may have lost HPET wrap periods",
+                crate::time::snapshot_error_us(&s),
+                crate::time::snapshot_lag_us(&s),
+                no_adv,
+                def_irqs,
+                def_max,
+                wrap
+            );
+        }
+        _ => {
+            let _ = writeln!(out, "clock: the ticks are not compared with the HPET (one CPU or no HPET) - each PIT interrupt adds one tick");
+        }
+    }
     // Where CPU 0 was during each long gap (addr2line -e build/kernel.elf <address>).
     // "ints": other interrupts CPU 0 took during the gap (> 0: CPU 0 was alive,
     // only the PIT interrupt was missing; 0: stuck with IF = 0 or stopped by firmware).

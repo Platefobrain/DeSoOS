@@ -316,6 +316,14 @@ pub extern "sysv64" fn kernel_main(
         let ok = selftest::finish();
         selftest::exit_if_autotest(ok);
     }
+    // tests/clock-mutants.sh: CLOCK TEST alone (every core), then the clocks compared.
+    #[cfg(selftest)]
+    if selftest::clock_phase() {
+        tests::clock_self_test();
+        drivers::rtc::clock_report();
+        let ok = selftest::finish();
+        selftest::exit_if_autotest(ok);
+    }
     // tests/pkg-test.sh: desopkg against the test repository (every core: TLS and SHA-256).
     #[cfg(selftest)]
     if let Some(part) = selftest::pkg() {

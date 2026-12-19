@@ -765,14 +765,43 @@ execute `hlt`.
   on TCG; TLB TEST 6/6 recreates that situation. The lower half needs no shootdown –
   a process runs on one CPU at a time (no threads yet).
 - **Time:** the HPET is the only shared counter – **TSCs of different cores are not guaranteed to be
-  synchronized** on real hardware, so measurements are taken on one CPU (task CPU time). PIT ticks catch up with
-  the HPET; wall clock = RTC at boot + uptime.
+  synchronized** on real hardware, so measurements are taken on one CPU (task CPU time). The tick count follows
+  the HPET (below); wall clock = RTC at boot + uptime.
+- **Ticks follow the HPET** (v0.94.2, `kernel/time/mod.rs` `pit_tick_early`, the arithmetic and the seqlock in
+  `kernel/time/clockseq.rs`): the PIT interrupt (CPU 0 only, before the BKL) only triggers an update, the HPET says
+  how many ticks are due: `target = TICKS_FIRST + HPET_TOTAL × period × PIT frequency` (u128, from the start of the
+  comparison every time – rounded down once, so the error stays below one tick and never grows), `n = min(max(0,
+  target − TICKS), 10 000)`, and `TICKS` changes only by `fetch_add(n)` in this handler (the only place that changes
+  it). `HPET_TOTAL` is the HPET counter widened to 64 bits (`hpet_delta`: plain subtraction for a 64-bit counter,
+  modulo 2^32 for a 32-bit one). An interrupt with nothing due adds 0 (`no_advance`) – before, every interrupt added at
+  least one tick and a lead of the PIT was remembered only down to −5 ms, so the PIT interrupts QEMU/KVM delivers
+  late after a stretch with interrupts off (its default "delay" policy for lost ticks) were counted a second time:
+  +32 s in a KVM test run, NTP TEST case 4 failed (a run with `-global kvm-pit.lost_tick_policy=discard` showed −0.47 s
+  instead – the late delivery confirmed). More than 10 000 due: 10 000 now, the rest in the next interrupts
+  (`deferred_irqs`, the largest rest `deferred_max`) – nothing lost (a 60 s gap is made up in at most 7 interrupts).
+  The start (`TICKS_FIRST` read from `TICKS`, `HPET_FIRST`, `HPET_TOTAL` = 0, `CLOCK_STARTED`) is published in the
+  first window on CPU 0 once the other CPUs run and the HPET works, adding no tick; before it – one CPU or no HPET –
+  each interrupt adds 1 tick as before. A 32-bit HPET wraps every 2^32 ticks (43 s in QEMU): a longer gap would be
+  counted short by whole periods and that time cannot be recovered, so a gap of at least half a period by CPU 0's
+  TSC (coarse – a risk, not a measurement) counts in `wrap_risk` with a `[CLOCK] a gap of about N ms on a 32-bit
+  HPET …` line. The comparison state (`TICKS_FIRST`, `HPET_FIRST`, `HPET_TOTAL`, `HPET_LAST`, the ticks after the
+  update, `started`) is read with a **seqlock of one writer** (the PIT handler, IF = 0): every operation SeqCst – the
+  number and the fields, writer and reader – so all lie in one total order and a reader whose two even reads of the
+  number are equal saw one window only; checked under `loom` with four broken versions that must be caught (CLOCK
+  HOST TEST). `ticks()` / `uptime_ms()` still read `TICKS` alone. `cpus` shows the ticks minus the HPET at the last
+  update and the counters; the self-test run ends with `[RESULT-CLOCK]` and fails when the ticks are more than 200 ms
+  from the HPET, a wrap may have been lost or a snapshot never got a consistent state. LOCK TEST 9/9 (CLOCK TEST)
+  stops the PIT interrupts on CPU 0 twice for 500 ms (the I/O APIC mask – KVM drops ticks pending on a masked line –
+  and interrupts off on CPU 0, after which KVM delivers the lost ones late) and checks the error from snapshots at fixed moments and 100 000 snapshots from the other
+  CPUs. Not changed: CPU 0 in an interrupt waits for the BKL with IF = 0 while another CPU holds it (~30 ms during
+  long DeSoFS operations) – that delays interrupts, but no longer the time.
 - **Clock gaps:** the PIT interrupt goes to CPU 0 only. A gap > 2 ms is recorded (`cpus`: start, length, other
   interrupts CPU 0 took meanwhile); after 6 ms another CPU sends CPU 0 an NMI that records RIP, IF and return
   addresses (`gap_probe` / `gap_nmi` in time/mod.rs). On the test laptop the only long gaps (33–40 ms) start exactly
   when `usbd` asks the firmware to hand over an xHCI controller: firmware SMM work (SMI), not the kernel – the NMI
   lands only after the machine resumes, inside the interrupted MSI handler. Linux sees the same. The ticks are
-  caught up from the HPET.
+  made up from the HPET. `[RESULT-CLOCK] gap` lines: the 16 longest gaps of a self-test run with the suite they
+  began in.
 - **Per-CPU data** lives in separate cache lines (`PerCpu`, `PerCpuCounter`) – dense arrays of atomics caused
   false sharing (7–15% of throughput).
 - **Watchdog:** if the clock stalls for 10 s → NMI to all CPUs and a report (BKL owner, RIP, IF, spinlocks).
@@ -805,7 +834,7 @@ execute `hlt`.
   holder at its start and end – no restart, holder change or stretched window) with that holder's two parts of `activity` apart (timer ticks,
   spin rounds); every CPU keeps its last spin round – the lock it waits **for** (not one it holds) and when, under a
   sequence number (a record that changed while read is marked inconsistent); `time/mod.rs` records the largest single
-  step of the tick count (the HPET catch-up) while LOCK TEST arms it for one case. A wrong verdict prints all three.
+  step of the tick count (the HPET making up missed ticks) while LOCK TEST arms it for one case. A wrong verdict prints all three.
   The record is written with interrupts off (`without_interrupts`, the previous state restored; once per 1024 rounds,
   atomics only, no lock): an interrupt handler spinning on a lock would otherwise write the same record in the middle
   and leave fields of two writes under an even sequence number. NMIs take no locks, so they never write it. Every

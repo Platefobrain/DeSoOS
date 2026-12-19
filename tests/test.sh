@@ -160,6 +160,18 @@ if ! bash tests/svchost.sh > "$LOG_SVCHOST" 2>&1; then
 fi
 SVC_HOST=$(grep -ac "^\[SVC HOST TEST\] [0-9]*/11 .* PASS" "$LOG_SVCHOST" || true)
 
+# The tick arithmetic and the clock comparison's seqlock (kernel/time/clockseq.rs – the file the
+# kernel includes) on the host, the seqlock under loom with four broken copies that must be caught
+# (tests/clockhost.sh, tests/clockhost – its own Cargo.lock, the first build needs crates.io;
+# logs/test-clock.log).  The QEMU half is LOCK TEST 9/9 and [RESULT-CLOCK].
+LOG_CLOCKHOST="$ROOT/logs/test-clock.log"
+if ! bash tests/clockhost.sh > "$LOG_CLOCKHOST" 2>&1; then
+  grep -a -E "FAIL|error" "$LOG_CLOCKHOST" | head -n 30
+  echo "FAIL - clock host test (logs/test-clock.log)"
+  exit 1
+fi
+CLOCK_HOST=$(grep -ac "^\[CLOCK HOST TEST\] [0-9]/4 .* PASS" "$LOG_CLOCKHOST" || true)
+
 if [ "$BUILD" = 1 ]; then
   ./build.sh --selftest || { echo "ERROR: build failed"; exit 3; }
 fi
@@ -560,7 +572,7 @@ if [ "$CODE" = 33 ] && [ "$CODE2" = 33 ] && [ "$CODE4" = 33 ] && [ "$CODE5" = 33
 fi
 TIME=$(( $(date +%s) - START ))
 
-PASSED=$(( ABI_HOST + PKG_HOST + NAMES_HOST + MEM_HOST + RAMFS_HOST + SVC_HOST + $(grep -c "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV" || true) + $(grep -c " PASS" "$LOG" || true) + $(grep -c " PASS" "$LOG2" || true) + $(grep -c " PASS" "$LOG4" || true) + $(grep -c " PASS" "$LOG5" || true) + $(grep -c "^\[AUDIO TEST\] .* PASS" "$LOG6" || true) + $(grep -c "^\[SOAK TEST\] .* PASS" "$LOG3" || true) ))
+PASSED=$(( ABI_HOST + PKG_HOST + NAMES_HOST + MEM_HOST + RAMFS_HOST + SVC_HOST + CLOCK_HOST + $(grep -c "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV" || true) + $(grep -c " PASS" "$LOG" || true) + $(grep -c " PASS" "$LOG2" || true) + $(grep -c " PASS" "$LOG4" || true) + $(grep -c " PASS" "$LOG5" || true) + $(grep -c "^\[AUDIO TEST\] .* PASS" "$LOG6" || true) + $(grep -c "^\[SOAK TEST\] .* PASS" "$LOG3" || true) ))
 # The serial log ends lines with CR LF – the CR goes, or text printed after it overwrites the line.
 SUMMARY=$(grep -a "Self-tests:" "$LOG" | tail -n1 | tr -d '\r' | sed 's/^.*Self-tests: //')
 SUMMARY2=$(grep -a "Self-tests:" "$LOG2" | tail -n1 | tr -d '\r' | sed 's/^.*Self-tests: //')
@@ -587,6 +599,8 @@ grep -a "^\[RESULT-TLS\]" "$LOG" | tail -n1 || true
 grep -a "^\[RESULT-NTP\]" "$LOG" | tail -n1 || true
 # The clocks at the end of the run – uptime ticks against HPET, the wall clock against the RTC.
 grep -a "^\[RESULT-CLOCK\] pit_ms" "$LOG" | tail -n1 || true
+grep -a "^\[RESULT-CLOCK\] FAIL" "$LOG" | tail -n1 || true
+grep -a "^\[CLOCK\] a gap of about" "$LOG" | head -n4 || true
 grep -a "^\[RESULT-CLOCK\] gap" "$LOG" | head -n16 || true
 # DeSoFS on /disk after the restart – the [RESULT-FS] line, with the QEMU configuration.
 grep -a "^\[RESULT-FS\]" "$LOG2" | tail -n1 | tr -d '\r' | sed "s/\$/ accel=$ACCEL cpus=$SMP mem=512M restart_s=$TIME2/" || true
@@ -699,7 +713,7 @@ fi
 case "$CODE" in
   33)
     if [ -n "$SUMMARY2" ]; then
-      echo "PASS - ${SUMMARY}; ABI host: ${ABI_HOST}/5; IVRS host: ${IOMMU_HOST}/9; pkg host: ${PKG_HOST}/6; names host: ${NAMES_HOST}/5; MEM host: ${MEM_HOST}/6; ramfs host: ${RAMFS_HOST}/4; SVC host: ${SVC_HOST}/11; audio WAV: $(grep -ac "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV")/1; audio without MSI: $(grep -ac "^\[AUDIO TEST\] 2/2 .* PASS" "$LOG6")/1; restart: ${SUMMARY2}; USB restart: ${SUMMARY4}; one stick: ${ONE_PASS}/2 starts PASSED${SOAK_OK}"
+      echo "PASS - ${SUMMARY}; ABI host: ${ABI_HOST}/5; IVRS host: ${IOMMU_HOST}/9; pkg host: ${PKG_HOST}/6; names host: ${NAMES_HOST}/5; MEM host: ${MEM_HOST}/6; ramfs host: ${RAMFS_HOST}/4; SVC host: ${SVC_HOST}/11; clock host: ${CLOCK_HOST}/4; audio WAV: $(grep -ac "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV")/1; audio without MSI: $(grep -ac "^\[AUDIO TEST\] 2/2 .* PASS" "$LOG6")/1; restart: ${SUMMARY2}; USB restart: ${SUMMARY4}; one stick: ${ONE_PASS}/2 starts PASSED${SOAK_OK}"
     else
       echo "PASS - ${SUMMARY}"
     fi
