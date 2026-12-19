@@ -79,7 +79,7 @@ writes a temporary file `.~<16 hex>.dsotmp` next to the target and renames it ov
 **atomic on DeSoFS; refused elsewhere** – on FAT32 and the RAM file system `ERROR_NOT_SUPPORTED`, the temporary file
 removed and the target untouched. The error is always the first one; `write_atomic_report` returns `AtomicError {
 error, temp_left }` – `temp_left` when the temporary file could not be removed either (the next read-write mount of the
-volume removes it). `deso::rename(from, to)` / `renameat` move or rename in one step on the same file system
+volume removes it – unless the directory is deeper than 64 levels: there it stays until removed or moved up). `deso::rename(from, to)` / `renameat` move or rename in one step on the same file system
 (`ERROR_NOT_SUPPORTED` across file systems and on FAT32 / ramfs – copy then, as `mv` does; a 1.1 system answers
 `ERROR_NOT_IMPLEMENTED`).
 

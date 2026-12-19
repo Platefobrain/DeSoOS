@@ -78,7 +78,8 @@ on FAT32 and ramfs the rename is refused, the temporary file removed and `ERROR_
 untouched (no silent fallback to a plain write). The error is always the first one (creating, writing or renaming the
 temporary file) – never the removal's after it; `write_atomic_report` also says whether a temporary file was left (its
 removal failed too, e.g. on a volume that turned read-only). Such files are removed when the volume is next mounted
-read-write (the name is reserved – [FORMAT.md](../desofs/FORMAT.md)).
+read-write (the name is reserved – [FORMAT.md](../desofs/FORMAT.md)) – down to 64 directory levels below the volume's
+root: in a deeper directory the temporary file stays until it is removed or the directory moved up.
 
 ## ABI 1.1 – the first minor (v0.86)
 

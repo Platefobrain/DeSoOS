@@ -319,7 +319,9 @@ const RN_MAIN: &str = "/rntest";
 const RN_RO: &str = "/rntest-ro";
 const RN_SMALL: &str = "/rntest-small";
 
-/// Test 10: the volumes, /bin/renametest on them, then nothing left behind.
+/// Test 10: the volumes, /bin/renametest on them, then nothing left behind – no temporary file,
+/// nothing on the RAM file system, and on the main volume exactly the free blocks it had before
+/// (after the same anchor commit, with the root directory and the node table unchanged).
 fn rename_volumes() -> Result<String, String> {
     use crate::fs::desofs::{temp, test_write::formatted_ram, vol::Volume};
     use crate::fs::{self, FileSystem};
@@ -341,6 +343,26 @@ fn rename_volumes() -> Result<String, String> {
             let _ = fs::mkdir(at);
             fs::mount(at, alloc::boxed::Box::new(fs::Locked::new(v))).map_err(|e| alloc::format!("mount {}: {}", at, e))?;
         }
+        // The free blocks of the main volume before: after the commit of the same byte to an
+        // anchor file (the same change before both counts), with the root directory's entries,
+        // its blocks and the node table's depth – the layout under an exact count, compared after.
+        let anchor_path = alloc::format!("{}/.anchor", RN_MAIN);
+        fs::create(&anchor_path).map_err(|e| alloc::format!("create {}: {}", anchor_path, e))?;
+        let anchor = || fs::write(&anchor_path, 0, b"a").map(|_| ()).map_err(|e| alloc::format!("anchor commit: {}", e));
+        anchor()?;
+        anchor()?;
+        let state = || -> Result<(u64, u64, u8, alloc::vec::Vec<String>), String> {
+            let mut r: Result<(u64, u64, u8, alloc::vec::Vec<String>), String> = Err(String::from("no DeSoFS volume"));
+            fs::with_desofs_at(RN_MAIN, &mut |v| {
+                r = (|| {
+                    let mut names: alloc::vec::Vec<String> = v.read_dir("/").map_err(|e| alloc::format!("read_dir /: {}", e))?.into_iter().map(|e| e.name).collect();
+                    names.sort();
+                    Ok((v.free_blocks(), v.dir_blocks("/").map_err(|e| alloc::format!("blocks of /: {}", e))?, v.node_table_depth(), names))
+                })();
+            });
+            r
+        };
+        let before = state()?;
         let res = run("/bin/renametest", &["renametest", RN_MAIN, RN_RO, RN_SMALL], 300_000);
         let (kind, out) = res.ok_or_else(|| String::from("renametest did not finish"))?;
         let line = out.lines().find(|l| l.contains("checks OK")).unwrap_or("").trim();
@@ -360,7 +382,19 @@ fn rename_volumes() -> Result<String, String> {
                 return Err(alloc::format!("renametest left {}", p));
             }
         }
-        Ok(String::from(line))
+        // No block lost on the main volume (two writes to a full volume included): the same
+        // layout, then after the same anchor commit exactly the same free blocks.
+        anchor()?;
+        let after = state()?;
+        if (after.1, after.2, &after.3) != (before.1, before.2, &before.3) {
+            return Err(alloc::format!("the layout of {} changed under the free-block count: root blocks {} -> {}, node-table depth {} -> {}, root entries {:?} -> {:?}", RN_MAIN, before.1, after.1, before.2, after.2, before.3, after.3));
+        }
+        if after.0 != before.0 {
+            let mut chk = String::new();
+            fs::with_desofs_at(RN_MAIN, &mut |v| chk = alloc::format!("{:?}", v.map_violations()));
+            return Err(alloc::format!("{}: {} free blocks before renametest, {} after (map check: {})", RN_MAIN, before.0, after.0, chk));
+        }
+        Ok(alloc::format!("{}; {} free blocks before and after", line, after.0))
     })();
     for at in [RN_MAIN, RN_RO, RN_SMALL] {
         let _ = crate::fs::unmount(at);

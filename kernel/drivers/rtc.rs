@@ -151,11 +151,64 @@ pub fn now_ms() -> u64 {
 /// Sets the wall clock to `ms` (Unix milliseconds) – only time::lkg::set_time (the time
 /// service, after the kernel's checks).  One store: every CPU sees the old or the new clock.
 pub fn set_wall_ms(ms: u64) {
+    WALL_SETS.fetch_add(1, Ordering::Relaxed);
     let base = BASE_SECS.load(Ordering::Acquire);
     let up = crate::time::uptime_ms().saturating_sub(BASE_MS.load(Ordering::Relaxed));
     let raw = (base * 1000 + up) as i64;
     let adj = (ms as i64).saturating_sub(raw);
     WALL_ADJ.store(if adj == NOT_SYNCED { adj + 1 } else { adj }, Ordering::Release);
+}
+
+/// How many times the wall clock was set in this boot ([RESULT-CLOCK]).
+static WALL_SETS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// The clocks compared at the end of the self-tests – the [RESULT-CLOCK] line: the uptime's
+/// tick count against HPET since the first tick of both, the ticks added for lost PIT
+/// interrupts and the long gaps, and the wall clock without the time service's correction
+/// against the RTC read now (the host's time in QEMU).
+#[cfg(selftest)]
+pub fn clock_report() {
+    let (pit_ms, hpet_ms) = crate::time::pit_vs_hpet_ms().unwrap_or((0, 0));
+    let (gap_max, gaps) = crate::time::tick_gaps();
+    let base = BASE_SECS.load(Ordering::Acquire);
+    let up = crate::time::uptime_ms().saturating_sub(BASE_MS.load(Ordering::Relaxed));
+    let raw_s = base + up / 1000;
+    let rtc_s = read_hw().to_unix();
+    crate::serial_println!(
+        "[RESULT-CLOCK] pit_ms={} hpet_ms={} pit_minus_hpet_ms={} caught_up_ticks={} gap_max_us={} gaps_over_2ms={} wall_raw_minus_rtc_s={} correction_ms={} synced={} wall_sets={}",
+        pit_ms,
+        hpet_ms,
+        pit_ms as i64 - hpet_ms as i64,
+        crate::time::caught_up_ticks(),
+        gap_max,
+        gaps,
+        raw_s as i64 - rtc_s as i64,
+        correction_ms(),
+        if synced() { "yes" } else { "no" },
+        WALL_SETS.load(Ordering::Relaxed)
+    );
+    // The longest gaps between PIT interrupts on CPU 0, longest first: when, how long, in
+    // which suite, other interrupts taken meanwhile (0 = interrupts off or stalled), where
+    // the probe NMI found CPU 0 and kernel addresses on its stack
+    // (addr2line -e build/kernel.elf <address>).
+    let mut gaps: alloc::vec::Vec<(usize, crate::time::Gap)> = crate::time::gap_log().into_iter().enumerate().collect();
+    gaps.sort_by(|a, b| b.1.us.cmp(&a.1.us));
+    for (i, g) in &gaps {
+        let mut st = alloc::string::String::new();
+        for a in g.stack.iter().filter(|&&a| a != 0) {
+            st.push_str(&alloc::format!(" {:#x}", a));
+        }
+        crate::serial_println!(
+            "[RESULT-CLOCK] gap {} us at {} ms in {} ints={} rip={:#x} if={} stack:{}",
+            g.us,
+            g.start_ms,
+            crate::time::gap_suite(*i),
+            g.ints,
+            g.rip,
+            if g.rflags & 0x200 != 0 { 1 } else { 0 },
+            st
+        );
+    }
 }
 
 /// Whether the time service has set the clock in this boot (then the RTC's own verdict no

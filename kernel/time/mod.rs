@@ -69,6 +69,10 @@ pub fn pit_tick_early() {
     } else if clock::hpet() {
         let now = clock::stamp();
         let last = HPET_LAST.swap(now, Ordering::Relaxed);
+        if last == 0 && HPET_FIRST.load(Ordering::Relaxed) == 0 {
+            TICKS_FIRST.store(TICKS.load(Ordering::Relaxed), Ordering::Relaxed);
+            HPET_FIRST.store(now, Ordering::Relaxed);
+        }
         // Interrupts CPU 0 took since the previous PIT tick, besides this one.
         let ints = INTS0.load(Ordering::Relaxed);
         let others = ints.wrapping_sub(INTS0_AT_TICK.swap(ints, Ordering::Relaxed)).saturating_sub(1);
@@ -110,6 +114,10 @@ static HPET_LAST: AtomicU64 = AtomicU64::new(0);
 static HPET_ACC_US: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(0);
 /// How many ticks were added for lost PIT interrupts (`cpus`, tests).
 static CAUGHT_UP: AtomicU64 = AtomicU64::new(0);
+/// HPET and the tick count at the first PIT interrupt with HPET on several CPUs – the start
+/// of the comparison of the two clocks ([RESULT-CLOCK]).
+static HPET_FIRST: AtomicU64 = AtomicU64::new(0);
+static TICKS_FIRST: AtomicU64 = AtomicU64::new(0);
 static GAP_MAX_US: AtomicU64 = AtomicU64::new(0);
 static GAP_LONG: AtomicU64 = AtomicU64::new(0);
 
@@ -129,7 +137,7 @@ static GAP_LONG: AtomicU64 = AtomicU64::new(0);
 /// Probe a gap after this long (well below the 40 ms gaps seen on real hardware,
 /// well above normal jitter).
 const PROBE_AFTER_US: u64 = 6_000;
-/// Recorded gaps (the first GAP_LOG of a boot).
+/// Recorded gaps (the GAP_LOG longest of a boot).
 const GAP_LOG: usize = 16;
 const GAP_STACK: usize = 6;
 
@@ -168,10 +176,37 @@ pub fn count_interrupt() {
     }
 }
 
+/// The self-test suite running when each recorded gap began (packed name, heap watch).
+#[cfg(selftest)]
+static GAP_SUITE: [AtomicU64; GAP_LOG * 2] = [const { AtomicU64::new(0) }; GAP_LOG * 2];
+
+/// Keeps the GAP_LOG longest gaps of the boot (only CPU 0's PIT handler writes): a free slot
+/// while there is one, then the shortest kept one if this gap is longer.
 fn record_gap(start: u64, us: u64, others: u64) {
-    let i = GAP_N.fetch_add(1, Ordering::Relaxed);
-    if i >= GAP_LOG {
-        return;
+    let n = GAP_N.fetch_add(1, Ordering::Relaxed);
+    let i = if n < GAP_LOG {
+        n
+    } else {
+        let mut j = 0;
+        for k in 1..GAP_LOG {
+            if GAP_US[k].load(Ordering::Relaxed) < GAP_US[j].load(Ordering::Relaxed) {
+                j = k;
+            }
+        }
+        if us <= GAP_US[j].load(Ordering::Relaxed) {
+            return;
+        }
+        j
+    };
+    #[cfg(selftest)]
+    {
+        let name = crate::memory::heap::watch::SUITE.get();
+        GAP_SUITE[2 * i].store(name[0], Ordering::Relaxed);
+        GAP_SUITE[2 * i + 1].store(name[1], Ordering::Relaxed);
+    }
+    GAP_RIP[i].store(0, Ordering::Relaxed);
+    for k in 0..GAP_STACK {
+        GAP_STK[i * GAP_STACK + k].store(0, Ordering::Relaxed);
     }
     GAP_INTS[i].store(others, Ordering::Relaxed);
     // No ticks were counted during the gap yet (they are added after this),
@@ -268,6 +303,15 @@ pub struct Gap {
     pub stack: [u64; GAP_STACK],
 }
 
+/// Tests: the suite running when recorded gap `i` began ("boot" before the first).
+#[cfg(selftest)]
+pub fn gap_suite(i: usize) -> alloc::string::String {
+    if i >= GAP_LOG {
+        return alloc::string::String::from("?");
+    }
+    crate::memory::heap::watch::unpack([GAP_SUITE[2 * i].load(Ordering::Relaxed), GAP_SUITE[2 * i + 1].load(Ordering::Relaxed)])
+}
+
 pub fn gap_log() -> alloc::vec::Vec<Gap> {
     let n = GAP_N.load(Ordering::Relaxed).min(GAP_LOG);
     (0..n)
@@ -298,6 +342,21 @@ pub fn gap_probes() -> (u64, u64) {
 /// (longest gap between PIT interrupts in µs, number of gaps > 2 ms).
 pub fn tick_gaps() -> (u64, u64) {
     (GAP_MAX_US.load(Ordering::Relaxed), GAP_LONG.load(Ordering::Relaxed))
+}
+
+/// Milliseconds since the first PIT interrupt with HPET on several CPUs, by the tick count
+/// (the uptime's clock) and by HPET – None before that interrupt.
+#[cfg(selftest)]
+pub fn pit_vs_hpet_ms() -> Option<(u64, u64)> {
+    let first = HPET_FIRST.load(Ordering::Relaxed);
+    let mhz = pit::actual_frequency_millihz();
+    if first == 0 || mhz == 0 {
+        return None;
+    }
+    let ticks = ticks().saturating_sub(TICKS_FIRST.load(Ordering::Relaxed));
+    let pit_ms = (ticks as u128 * 1_000_000 / mhz as u128) as u64;
+    let hpet_ms = (crate::arch::x86_64::clock::diff_us(first, crate::arch::x86_64::clock::stamp()).max(0) / 1000) as u64;
+    Some((pit_ms, hpet_ms))
 }
 
 /// Ticks added for lost PIT interrupts (HPET catch-up).

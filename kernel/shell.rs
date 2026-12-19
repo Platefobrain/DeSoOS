@@ -1696,11 +1696,18 @@ fn cmd_desofs(args: &str, out: &mut dyn Write, ctx: &mut Context) {
                 let _ = writeln!(out, "  warning: {}", w);
             }
             // write_atomic's unfinished temporary files: a read-write mount removes them.
-            if let Ok(n) = on_volume(disk, |v| crate::fs::desofs::temp::count(v).map_err(|e| alloc::format!("{}", e))) {
+            if let Ok((n, w)) = on_volume(disk, |v| crate::fs::desofs::temp::scan(v).map_err(|e| alloc::format!("{}", e))) {
                 let _ = writeln!(out, "  unfinished temporary files (.~<16 hex>.dsotmp): {}", n);
+                if w.too_deep > 0 {
+                    let _ = writeln!(out, "  {} subtrees deeper than {} levels not walked - temporary files in them stay until they are moved up", w.too_deep, crate::fs::desofs::temp::WALK_DEPTH);
+                }
             }
             if let Some((removed, left, batches, ms)) = crate::fs::desofs::temp::last(disk) {
                 let _ = writeln!(out, "  the last read-write mount removed {} of them in {} batches ({} ms), {} left", removed, batches, ms, left);
+            }
+            let deep = crate::fs::desofs::temp::last_too_deep(disk);
+            if deep > 0 {
+                let _ = writeln!(out, "  the last mount skipped {} subtrees deeper than {} levels", deep, crate::fs::desofs::temp::WALK_DEPTH);
             }
             if r.snapshots > 0 {
                 if let Ok((_, list)) = crate::fs::desofs::snapshot_usage(disk, false) {

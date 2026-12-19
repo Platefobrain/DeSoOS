@@ -2427,9 +2427,9 @@ cursor that skips an entry, no cursor validation – each makes the suite fail.
   falls back on either (`/bin/mv`: rename first, copy + remove only on those two).
 - **The cleanup** (`kernel/fs/desofs/temp.rs`): `.~<16 lowercase hex>.dsotmp` is reserved for write_atomic's temporary
   files (`FORMAT.md` §8 – nothing in the format changes). `fs::mount_disk` and `desofs mount` call `temp::after_mount`
-  on a freshly mounted volume before it goes into the VFS: read-write – every directory walked (a stack of directory
-  paths with listing positions, one page of 32 entries per level; DeSoFS positions stay valid while entries are removed),
-  every such **file** removed in transactions of at most 32 (`Volume::remove_batch` – one ordinary `write_op`, its bound
+  on a freshly mounted volume before it goes into the VFS: read-write – the directories walked (since v0.94.1 one frame
+  per level and at most 64 levels – the next section), every such **file** removed in transactions of at most 32
+  (`Volume::remove_batch` – one ordinary `write_op`, its bound
   the sum of the removals' bounds; removals may use the reserve), a line `[DESOFS] disk N: removed K unfinished
   temporary files in B batches (M ms)`; read-only – only counted (`desofs info` shows the count and the last cleanup).
   Resumable: each batch is committed on its own, a power loss leaves the rest to the next mount, which walks again –
@@ -2448,6 +2448,82 @@ cursor that skips an entry, no cursor validation – each makes the suite fail.
   RAM disks (16 MiB, read-only, 64 blocks); RESTART TEST: a temporary file left before the restart is gone after it,
   a look-alike kept. `tests/fs-mutants.sh`: 6 mutants (rename not committed, a replace as two commits, no cleanup,
   a cleanup of every dot name, renameat without WRITE, the cleanup in one transaction).
+
+### The cleanup with bounded memory (v0.94.1)
+
+- **The walk** (`temp.rs`) keeps one frame per directory level – the listing position to come back to and the length
+  of the path before that level – and one path buffer (reserved once for `PATH_MAX_WALK`, 16 640 B: 64 levels of
+  255-byte names and a file name). It goes down into a directory as soon as it meets it; the position to come back to
+  is the next entry's (each entry of `read_dir_at` carries its position; DeSoFS positions stay valid while entries
+  are removed) or, after the last entry of a page, the next page's. A listing page is 16 entries.
+- **64 levels:** at most `WALK_DEPTH` = 64 levels below the root are walked (65 frames with the root). A directory
+  deeper than that is not opened – it counts as one skipped subtree (`too_deep`: how many directories lie below it is
+  not known), with `[DESOFS] disk N: temporary-file cleanup skipped K subtrees deeper than 64 levels` at every mount,
+  read-only mounts included (`temp::scan`), and in `desofs info`. **A temporary file in such a subtree stays,
+  possibly for good** – until it is removed by hand, its directory removed, or moved up to 64 levels or less (the next
+  mount then removes it); it only takes its space – the name is reserved, `write_atomic` always makes a new one.
+  The cleanup runs at every read-write mount before the volume is in the VFS, so its memory must be known in
+  advance; Linux does not clean programs' temporary files at mount at all (`systemd-tmpfiles`, in user space).
+- **A batch** holds at most 32 paths and at most `BATCH_BYTES` = 32 KiB of heap blocks (`alloc_cost`: the kernel's
+  allocator rounds up to a power of two up to 32 KiB – a path of 15 KiB is a 16 KiB block, one of the deepest level a
+  32 KiB block, a batch of its own). `removed` and `batches` count only committed batches; a refused one stops the
+  cleanup as before (no space: the volume stays writable; an I/O error: read-only).
+- **Memory, in allocator blocks, every buffer alive at once:** the path buffer 32 KiB, the batch at most 32 KiB, the
+  page being built (16 names of up to 255 B and its vector) 6 KiB, the frames and the batch's vector 3 KiB, and inside
+  a directory read 12 KiB of blocks (the directory block, the node-table block of an entry and a pointer block on the
+  way down to it). Together 85 KiB – so a batch heavier than `READ_RESERVE` = 24 KiB is removed before every directory
+  read: 77 KiB at most inside a read, 73 KiB outside (`WALK_HEAP_MAX` = 80 KiB), whatever the number or width of the
+  directories. The path buffer and the frames live through the whole walk, so the transaction of a batch (its blocks
+  bounded by `remove_batch_bound`) comes on top of 67 KiB (a batch removed before a read) or 73 KiB (a full batch).
+  DESOFS TEST 36 measures them apart with heapacct's peak (`rise`) on fresh copies of one image after the same warm-up
+  of the block cache (the cache must not change during the measurement): A – the walk and the batch with the removal
+  "on paper" (`temp::clean_by`), within `WALK_HEAP_MAX`, the worst moment included (j4: a batch of exactly 24 KiB from
+  the way down while pages of 255-byte names are read 64 levels down); B – the largest batch's transaction alone; C –
+  the whole cleanup within max(A, 73 KiB) + B + 8 KiB – the 8 KiB is the budget for the heap the volume keeps between
+  batches (the lists of the blocks the last commit dropped, free node numbers), which B starts without; the walk at the
+  batch that made the peak within 73 + 4 KiB, and the volume's dropped lists flat across batches.
+- **Exact free-block counts** (DESOFS TEST 36 case k, FILE TEST 10, renametest): DeSoFS is copy-on-write – the old
+  copies and a removed file's blocks become free only at the **next** commit. A count is taken right after the same
+  commit every time: one byte written again over the same one-byte anchor file (mkdir + rmdir would take a node
+  number that may lie in another node-table block each time). Under such a count the layout is checked, not assumed:
+  another live node in the removed file's node-table block (a node block left empty is freed – errata E4), the
+  directory with the same blocks, the node table as deep (it never shrinks). Then a removed file gives back exactly
+  its data and pointer blocks (`Volume::file_blocks`) at the next commit, and renametest's whole run (two writes to a
+  full volume included) leaves the volume with exactly the free blocks it had.
+  Each count also checks the COW balance of every commit from the volume's counters (`last_commit`): free after = free
+  before − allocated + freed, freed = what the commit before dropped (old copies of metadata, the old root block,
+  removed files' blocks), and a removal net exactly the file's blocks.
+
+### Dropped subtrees – removing a large file (v0.94.1)
+
+- Copy-on-write drops what the live tree stops using; the blocks become free at the **next** commit (until then the
+  older superblock still reaches them). Before v0.94.1 every dropped block was an 8-byte entry: removing 8 MiB held
+  16 KiB of entries (70 688 B in one `unlink` with the rest) – memory growing with the file, no upper bound.
+- Now a committed subtree a transaction no longer uses – a removed file's data tree, the part a truncation cuts off –
+  is **one entry** (`TreeDrop`: the root pointer, its level, the leaf kind, the newest snapshot at that moment and the
+  number of blocks the walk counted), kept in a list of its own next to the single blocks (whose 8-byte entries stay –
+  a pointer with its SHA-256 is 48 B). Entries per transaction: unlink 1, a cleanup batch up to 32, a truncation up to
+  (84 − 1) × 5 = 415 (~29 KiB; before: 8 B per cut block).
+- **At the removal** the walk over the subtree only counts what the snapshot rule drops (a subtree born no later than
+  the newest snapshot stays whole, so does such a leaf). The count reaches `used_delta` and the entry in one step after
+  the whole walk. A read error on the way returns it: the operation fails, the transaction is aborted – `used_delta`
+  and both lists belong to it and go with it; the only volume state changed during the walk are blocks of the same
+  transaction freed at once, and the abort frees the rest of them, so each comes back exactly once.
+- **At the next commit** (step 5, the commit already on the disk) the same walk frees the subtree under the snapshot
+  recorded in the entry – a snapshot made in between never holds these blocks (`snapshot_create` is an ordinary commit
+  and frees the entry by the old snapshot). A count different from the recorded one is `tree drop mismatch` (a panic
+  in the test image). Freeing checks the block map: a block already free is never counted twice (`double_free`, a
+  panic in the test image). The walk holds one pointer block per level (at most 20 KiB) in whatever call commits next.
+- **A read error while freeing:** what was freed stays free (nothing uses it), the rest of the entry stays used; the
+  entry is gone either way, so nothing is freed twice. `[DESOFS] disk N: K blocks of a dropped tree stay used until
+  the next mount (read error)`, `tree_leaked`. DeSoFS keeps no block map on the disk: every mount builds it from the
+  walk of both superblocks, and after the next commit neither of them reaches the subtree – so these blocks are free
+  after the next mount (and after a rescan, which builds the map the same way).
+- **Snapshots deleted or restored** end with a rescan (the map, the free count and the waiting single blocks from a
+  fresh walk); it also clears the waiting subtrees (the commit before it has already freed them – a safeguard).
+  After a mount or a rescan the waiting blocks are a flat list from the walk, as before (known, out of scope).
+- Tested in DESOFS TEST 36 case l (memory of 1 MiB vs 8 MiB, snapshots, power loss, read errors in both walks, through
+  the VFS, a block freed twice really tried) and by the mutants `dropflat` and `nofreeguard`.
 
 ## Cryptography – DeSoCrypto (`common/desocrypto/`)
 

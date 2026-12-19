@@ -585,6 +585,9 @@ grep -a "^\[RESULT-CERTS\]" "$LOG" | tail -n1 || true
 grep -a "^\[RESULT-TLS\]" "$LOG" | tail -n1 || true
 # NTP – the [RESULT-NTP] line from NTP TEST.
 grep -a "^\[RESULT-NTP\]" "$LOG" | tail -n1 || true
+# The clocks at the end of the run – uptime ticks against HPET, the wall clock against the RTC.
+grep -a "^\[RESULT-CLOCK\] pit_ms" "$LOG" | tail -n1 || true
+grep -a "^\[RESULT-CLOCK\] gap" "$LOG" | head -n16 || true
 # DeSoFS on /disk after the restart – the [RESULT-FS] line, with the QEMU configuration.
 grep -a "^\[RESULT-FS\]" "$LOG2" | tail -n1 | tr -d '\r' | sed "s/\$/ accel=$ACCEL cpus=$SMP mem=512M restart_s=$TIME2/" || true
 # Where the DeSoFS time goes per benchmark phase (I/O, SHA-256, writes, both flushes, commits).

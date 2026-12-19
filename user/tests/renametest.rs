@@ -16,9 +16,14 @@
 //     directory handle; a full volume – the first error (ERROR_NO_SPACE), the temporary file
 //     gone, temp_left false, the target untouched; on the RAM file system – ERROR_NOT_SUPPORTED,
 //     no temporary file, the target untouched; afterwards no `.dsotmp` file anywhere;
-//   - mv: 8 MiB on a volume where a copy does not fit (cp of it fails for space, mv works –
-//     nothing copied; rename of it < 50 ms), from the RAM file system to DeSoFS (a copy), a refusal
-//     other than "not supported" (an error, nothing copied).
+//   - mv: 8 MiB on a volume where a copy does not fit – a copy written by the test itself ends
+//     with exactly ERROR_NO_SPACE before 8 MiB, twice with the same number of bytes (the commit of
+//     the same byte to an anchor file before each: the same free blocks), cp of it fails, mv works
+//     (nothing copied; rename of it < 50 ms); from the RAM file system to DeSoFS (a copy), a
+//     refusal other than "not supported" (an error, nothing copied).
+//   Everything happens in <dir>/rt (only the refusals about the root itself – a mount point, /,
+//   /.deso – name <dir>), and <dir>/rt is removed whole at the end: FILE TEST checks that the
+//   volume then has exactly the free blocks it had before.
 // Result: "renametest: N checks OK (...) rename_8mib_ms=T" and code 0, or the first failure and
 // code 1.  `renametest child` – the sandboxed child (exit code = the first failed step, 0 = all
 // fine; handle 4 = <dir>/box with READ and WRITE).
@@ -143,6 +148,114 @@ fn gone(path: &str) -> bool {
     matches!(stat(path), Err(ERROR_NOT_FOUND))
 }
 
+/// The commit used before comparing free space: the same byte written again over the same
+/// one-byte file (the same change every time).
+fn anchor(path: &str) -> bool {
+    let fd = open(path, O_WRITE | O_CREATE);
+    if fd < 0 {
+        return false;
+    }
+    let ok = write(fd as u64, b"a") == 1;
+    close(fd as u64);
+    ok
+}
+
+/// Copies `from` to `to` in 64 KiB pieces until a write fails: (that error – 0 when everything
+/// went, the bytes written).
+fn copy_until_error(from: &str, to: &str) -> (i64, usize) {
+    let src = open(from, O_READ);
+    if src < 0 {
+        return (src, 0);
+    }
+    let dst = open(to, O_WRITE | O_CREATE | O_TRUNC);
+    if dst < 0 {
+        close(src as u64);
+        return (dst, 0);
+    }
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut done = 0usize;
+    let err;
+    'outer: loop {
+        let r = read(src as u64, &mut buf);
+        if r <= 0 {
+            err = r;
+            break;
+        }
+        let mut k = 0usize;
+        while k < r as usize {
+            let w = write(dst as u64, &buf[k..r as usize]);
+            if w <= 0 {
+                err = if w == 0 { ERROR_IO } else { w };
+                break 'outer;
+            }
+            k += w as usize;
+            done += w as usize;
+        }
+    }
+    close(dst as u64);
+    close(src as u64);
+    (err, done)
+}
+
+/// The shape of directory `dir` as a program can see it: its size (DeSoFS keeps a directory's
+/// blocks × 4096 there; a directory never shrinks) and its names, sorted.
+fn dir_state(dir: &str) -> Option<(u64, Vec<String>)> {
+    let size = stat(dir).ok()?.size;
+    let (h, rel, own) = dir_for_listing(dir).ok()?;
+    let mut names: Vec<String> = Vec::new();
+    let mut cur = 0u64;
+    let mut buf = vec![0u8; 4096];
+    while cur != DIR_END {
+        let n = readdir_part(h, rel, &mut buf, &mut cur);
+        if n <= 0 {
+            break;
+        }
+        for line in core::str::from_utf8(&buf[..n as usize]).unwrap_or("").lines() {
+            if let Some(name) = line.splitn(3, '\t').nth(2) {
+                names.push(String::from(name));
+            }
+        }
+    }
+    if own {
+        close(h);
+    }
+    names.sort();
+    Some((size, names))
+}
+
+/// Removes `path` with everything below it; true when it is gone.
+fn remove_tree(path: &str) -> bool {
+    if let Ok((h, rel, own)) = dir_for_listing(path) {
+        let mut names: Vec<(bool, String)> = Vec::new();
+        let mut cur = 0u64;
+        let mut buf = vec![0u8; 4096];
+        while cur != DIR_END {
+            let n = readdir_part(h, rel, &mut buf, &mut cur);
+            if n <= 0 {
+                break;
+            }
+            for line in core::str::from_utf8(&buf[..n as usize]).unwrap_or("").lines() {
+                let mut f = line.splitn(3, '\t');
+                if let (Some(kind), Some(_), Some(name)) = (f.next(), f.next(), f.next()) {
+                    names.push((kind == "d", format!("{}/{}", path, name)));
+                }
+            }
+        }
+        if own {
+            close(h);
+        }
+        for (dir, p) in names {
+            if dir {
+                remove_tree(&p);
+            } else {
+                unlink(&p);
+            }
+        }
+    }
+    unlink(path);
+    gone(path)
+}
+
 /// Every name below `dir` (recursively) that ends in `.dsotmp`, as "path" lines.
 fn temp_files(dir: &str, out: &mut Vec<String>) {
     let Ok((h, rel, own)) = dir_for_listing(dir) else { return };
@@ -237,8 +350,10 @@ fn main(args: Args) -> i32 {
         println!("usage: renametest <dir on DeSoFS> <read-only DeSoFS dir> <64-block DeSoFS dir>");
         return 2;
     };
-    let p = |s: &str| format!("{}/{}", root, s);
+    let work = format!("{}/rt", root);
+    let p = |s: &str| format!("{}/{}", work, s);
     let mut n = 0;
+    check!(n, mkdir(&work) == 0, "mkdir {}", work);
 
     // 1. Files: a new name, another directory, over an existing file (replaced in one step).
     check!(n, mkdir(&p("a")) == 0 && mkdir(&p("b")) == 0, "mkdir a, b");
@@ -269,7 +384,7 @@ fn main(args: Args) -> i32 {
         ("/", String::from("/"), p("root"), ERROR_BUSY),
         ("two file systems", p("b/z"), String::from("/renametest-z"), ERROR_NOT_SUPPORTED),
         ("a sealed file", String::from("/etc/certs/roots"), String::from("/etc/certs/moved"), ERROR_NOT_PERMITTED),
-        ("into /.deso", p("b/z"), p(".deso"), ERROR_NOT_PERMITTED),
+        ("into /.deso", p("b/z"), format!("{}/.deso", root), ERROR_NOT_PERMITTED),
     ];
     for (what, from, to, want) in cases.iter() {
         let r = rename(from, to);
@@ -287,8 +402,8 @@ fn main(args: Args) -> i32 {
     check!(n, r == ERROR_READ_ONLY, "rename of a directory on a read-only volume: {}", error_name(r));
 
     // 4. renameat: through handles, both need WRITE, nothing above a handle.
-    let dh = dir_open(root, O_READ | O_WRITE);
-    check!(n, dh >= 3, "dir_open {}: {}", root, strerror(dh));
+    let dh = dir_open(&work, O_READ | O_WRITE);
+    check!(n, dh >= 3, "dir_open {}: {}", work, strerror(dh));
     let dh = dh as u64;
     let eh = dir_open(&p("e"), O_READ | O_WRITE);
     check!(n, eh >= 3, "dir_open e: {}", strerror(eh));
@@ -340,6 +455,20 @@ fn main(args: Args) -> i32 {
     // 7. mv: 8 MiB where a copy does not fit (only a rename can move it), then the time of a
     // rename of it, from the RAM file system (a copy), a refusal that is not "not supported".
     check!(n, put_pattern(&p("big"), 8 << 20, 9), "write 8 MiB");
+    // A second copy does not fit: the test's own copy ends with exactly ERROR_NO_SPACE before
+    // 8 MiB – twice, after the same commit, with the same number of bytes (the space came back).
+    check!(n, anchor(&p(".anchor")), "the anchor commit");
+    // The same shape of the working directory before both copies (FILE TEST checks only the
+    // volume's root): its size (= blocks), its names, the size of big.
+    let shape1 = (dir_state(&work), stat(&p("big")).map(|s| s.size).ok());
+    let (e1, bytes1) = copy_until_error(&p("big"), &p("copy"));
+    check!(n, e1 == ERROR_NO_SPACE && bytes1 > 0 && bytes1 < 8 << 20, "a copy of 8 MiB: {} after {} bytes (want ERROR_NO_SPACE after more than 0 and before 8 MiB)", error_name(e1), bytes1);
+    check!(n, unlink(&p("copy")) == 0 && anchor(&p(".anchor")), "remove the partial copy");
+    let shape2 = (dir_state(&work), stat(&p("big")).map(|s| s.size).ok());
+    check!(n, shape1.0.is_some() && shape1 == shape2, "{} before the second copy {:?}, before the first {:?} (size, names; size of big)", work, shape2, shape1);
+    let (e2, bytes2) = copy_until_error(&p("big"), &p("copy"));
+    check!(n, e2 == ERROR_NO_SPACE && bytes2 == bytes1, "the same copy again: {} after {} bytes (the first: {} bytes)", error_name(e2), bytes2, bytes1);
+    check!(n, unlink(&p("copy")) == 0 && anchor(&p(".anchor")), "remove the second partial copy");
     let cp = run("/bin/cp", &["cp", &p("big"), &p("copy")]);
     check!(n, cp != 0, "cp of 8 MiB fitted on the volume - the no-copy check needs a volume where it does not");
     unlink(&p("copy"));
@@ -388,9 +517,10 @@ fn main(args: Args) -> i32 {
     temp_files(root, &mut left);
     check!(n, left.is_empty(), "temporary files left on the volume: {:?}", left);
     close(dh);
+    check!(n, remove_tree(&work), "remove {} whole", work);
     println!(
-        "renametest: {} checks OK (files, directories, replace, 11 refusals with their codes, the RAM file system, a read-only volume, a full volume; renameat with two handles and without WRITE; a sandboxed child; write_atomic new / replace / 0 B / 1 MiB / subdirectory / handle, refused on the RAM file system, the first error on a full volume; mv of 8 MiB without a copy, from / with a copy) rename_8mib_ms={}",
-        n, ms
+        "renametest: {} checks OK (files, directories, replace, 11 refusals with their codes, the RAM file system, a read-only volume, a full volume; renameat with two handles and without WRITE; a sandboxed child; write_atomic new / replace / 0 B / 1 MiB / subdirectory / handle, refused on the RAM file system, the first error on a full volume; mv of 8 MiB without a copy (a copy ends with no space after {} bytes, twice the same), from / with a copy) rename_8mib_ms={}",
+        n, bytes1, ms
     );
     0
 }

@@ -47,13 +47,35 @@ struct Dirty {
     sha: Option<[u8; 32]>,
 }
 
-/// Counters for tests: blocks the last operation allocated and its own upper bound.
+/// Counters for tests: blocks the last operation allocated and its own upper bound; of the
+/// last commit also the blocks it dropped and the ones it freed (dropped by the commit before –
+/// so free after a commit = free before − allocated + freed, and freed = the previous dropped);
+/// blocks found already free when freed (never counted twice) and blocks of dropped trees left
+/// used after a read error (free again at the next mount).
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Counters {
     pub last_alloc: u64,
     pub last_bound: u64,
     pub max_over: u64,
     pub commits: u64,
+    pub last_dropped: u64,
+    pub last_freed: u64,
+    pub double_free: u64,
+    pub tree_leaked: u64,
+}
+
+/// A whole subtree of the committed tree a transaction no longer uses (a removed file's data,
+/// the part a truncation cut off): one entry instead of one per block, so the memory of a
+/// removal does not grow with the file.  Freed at the next commit by the same walk under the
+/// same snapshot rule (`snap` – the newest snapshot when it was dropped: a snapshot made later
+/// never holds these blocks); `blocks` – how many the walk found when it was dropped.
+#[derive(Clone, Copy, Debug)]
+struct TreeDrop {
+    root: Ptr,
+    level: u8,
+    leaf: Kind,
+    snap: u64,
+    blocks: u64,
 }
 
 /// Where the time of the operations goes (measurement only – it changes nothing in what is
@@ -118,6 +140,11 @@ pub struct Volume {
     free: u64,
     /// Dropped by the last commit – still in the older superblock's tree.
     pending_free: Vec<u64>,
+    /// Subtrees dropped by the last commit (TreeDrop) – freed at the next one.
+    pending_trees: Vec<TreeDrop>,
+    /// Tests: a block found already free is counted, not a panic (DESOFS TEST 36, l5).
+    #[cfg(selftest)]
+    pub expect_double_free: bool,
     free_nodes: Vec<u64>,
     newest_snap: u64,
     used: u64,
@@ -255,6 +282,9 @@ impl Volume {
             map,
             free,
             pending_free: older_only,
+            pending_trees: Vec::new(),
+            #[cfg(selftest)]
+            expect_double_free: false,
             free_nodes: sc.free_nodes,
             newest_snap,
             used: report.used_counted.unwrap_or(sb.used_blocks),
@@ -284,6 +314,7 @@ impl Volume {
         v.entries.push((0, live));
         v.ro = Some(format!("snapshot {} (read-only)", name));
         v.pending_free.clear();
+        v.pending_trees.clear();
         v.free_nodes.clear();
         VIEWS[index][i].fetch_add(1, core::sync::atomic::Ordering::SeqCst);
         v.view = Some((i, String::from(name)));
@@ -397,6 +428,12 @@ impl Volume {
                 self.map = sc.map;
                 self.free = free;
                 self.pending_free = sc.older_only;
+                // The walk is the whole truth now: a subtree dropped before is either reached by
+                // it (still used) or free in its map – freeing it again at the next commit could
+                // free blocks given out since.  (The commit before every rescan has already freed
+                // the waiting subtrees and drops none of its own, so this list is empty here; it
+                // is cleared all the same.)
+                self.pending_trees.clear();
                 self.free_nodes = sc.free_nodes;
                 self.used = report.used_counted.unwrap_or(self.used);
                 Ok(())
@@ -435,6 +472,27 @@ impl Volume {
         Ok(bad)
     }
 
+    /// A dropped block becomes free (commit step 5).  One already free is never counted twice:
+    /// a warning (a panic in the test image unless a test expects it) and nothing else.
+    fn free_one(&mut self, a: u64) -> bool {
+        // Mutant (fs-mutants.sh): no check – a block freed twice is counted twice.
+        #[cfg(not(fs_mutant = "nofreeguard"))]
+        if self.map.get(a) == M_FREE {
+            self.counters.double_free = self.counters.double_free.saturating_add(1);
+            #[cfg(selftest)]
+            if !self.expect_double_free {
+                panic!("DeSoFS: block {} freed twice", a);
+            }
+            #[cfg(not(selftest))]
+            crate::serial_println!("[DESOFS] disk {}: block {} freed twice - counted once", self.disk, a);
+            return false;
+        }
+        self.map.set(a, M_FREE);
+        self.free += 1;
+        self.counters.last_freed += 1;
+        true
+    }
+
     /// Blocks kept for operations that free space.
     pub fn reserve(&self) -> u64 {
         (64u64.max(self.total / 64)).min(self.total / 4)
@@ -443,7 +501,7 @@ impl Volume {
     fn tx(&mut self) -> R<Tx<'_>> {
         let gn = self.gn.checked_add(1).ok_or(FsError::NoSpace)?;
         let live = self.entries.iter().find(|(i, _)| *i == 0).map(|(_, e)| *e).ok_or(FsError::Corrupt("no live root"))?;
-        Ok(Tx { v: self, gn, live, dirty: BTreeMap::new(), dropped: Vec::new(), allocated: 0, used_delta: 0, taken_nodes: Vec::new(), freed_nodes: Vec::new(), root_edits: Vec::new() })
+        Ok(Tx { v: self, gn, live, dirty: BTreeMap::new(), dropped: Vec::new(), dropped_trees: Vec::new(), allocated: 0, used_delta: 0, taken_nodes: Vec::new(), freed_nodes: Vec::new(), root_edits: Vec::new() })
     }
 
     fn check_writable(&self) -> R<()> {
@@ -484,6 +542,162 @@ impl Volume {
     #[cfg(selftest)]
     pub fn remove_batch_need(&mut self, paths: &[String]) -> R<u64> {
         self.read_op(|tx| Self::remove_batch_bound(tx, paths)).map(|n| n + 1)
+    }
+
+    /// Tests: the blocks removing the file at `path` drops – its data blocks and the pointer
+    /// blocks of its data tree (the same walk as Tx::drop_data, only counting; no snapshot may
+    /// hold them).
+    #[cfg(selftest)]
+    pub fn file_blocks(&mut self, path: &str) -> R<u64> {
+        self.read_op(|tx| {
+            let (_, nb, _) = tx.lookup(path)?;
+            if nb.is_dir() {
+                return Err(FsError::IsADirectory);
+            }
+            tx.count_data(&nb, 0)
+        })
+    }
+
+    /// Tests: the blocks a removal of `path` drops while the newest snapshot is `snap`.
+    #[cfg(selftest)]
+    pub fn file_blocks_after(&mut self, path: &str, snap: u64) -> R<u64> {
+        self.read_op(|tx| {
+            let (_, nb, _) = tx.lookup(path)?;
+            tx.count_data(&nb, snap)
+        })
+    }
+
+    /// Tests: the pointer blocks of the data tree of `path` – its root, then (a tree of 2 levels
+    /// or more) the root's children in order.
+    #[cfg(selftest)]
+    pub fn file_dspt(&mut self, path: &str) -> R<Vec<u64>> {
+        self.read_op(|tx| {
+            let (_, nb, _) = tx.lookup(path)?;
+            let mut out = Vec::new();
+            let Some(r) = (if nb.depth() > 0 { nb.root()? } else { None }) else { return Ok(out) };
+            out.push(r.addr);
+            if nb.depth() >= 2 {
+                let b = tx.read(&r, Kind::Dspt, nb.depth())?;
+                for i in 0..FANOUT {
+                    if let Some(c) = get_ptr(&b, HDR_SIZE + i * PTR_SIZE)? {
+                        out.push(c.addr);
+                    }
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// Tests: (allocated, dropped, freed) of the last commit.
+    #[cfg(selftest)]
+    pub fn last_commit(&self) -> (u64, u64, u64) {
+        (self.counters.last_alloc, self.counters.last_dropped, self.counters.last_freed)
+    }
+
+    /// Tests: the newest snapshot's generation (0 = none).
+    #[cfg(selftest)]
+    pub fn newest_snap(&self) -> u64 {
+        self.newest_snap
+    }
+
+    /// Tests: the subtrees waiting for the next commit.
+    #[cfg(selftest)]
+    pub fn pending_trees_len(&self) -> usize {
+        self.pending_trees.len()
+    }
+
+    /// Tests: blocks of the subtrees waiting for the next commit.
+    #[cfg(selftest)]
+    pub fn pending_tree_blocks(&self) -> u64 {
+        self.pending_trees.iter().map(|t| t.blocks).sum()
+    }
+
+    /// Tests: single blocks waiting for the next commit.
+    #[cfg(selftest)]
+    pub fn pending_free_len(&self) -> usize {
+        self.pending_free.len()
+    }
+
+    /// Tests: heap the volume keeps between commits – (the lists of what the last commit
+    /// dropped, the free node numbers), by their capacity.
+    #[cfg(selftest)]
+    pub fn state_heap(&self) -> (u64, u64) {
+        let pending = self.pending_free.capacity() * core::mem::size_of::<u64>() + self.pending_trees.capacity() * core::mem::size_of::<TreeDrop>();
+        (pending as u64, (self.free_nodes.capacity() * core::mem::size_of::<u64>()) as u64)
+    }
+
+    /// Tests: whether the allocator's map calls block `a` free.
+    #[cfg(selftest)]
+    pub fn is_free(&self, a: u64) -> bool {
+        self.map.get(a) == M_FREE
+    }
+
+    /// Tests: pending blocks the allocator's map already calls free (must be 0 – each is freed
+    /// exactly once at the next commit).
+    #[cfg(selftest)]
+    pub fn pending_free_bad(&self) -> u64 {
+        self.pending_free.iter().filter(|&&a| self.map.get(a) == M_FREE).count() as u64
+    }
+
+    /// Tests: free blocks by the allocator's map (must equal free_blocks()).
+    #[cfg(selftest)]
+    pub fn map_free(&self) -> u64 {
+        (0..self.total).filter(|&i| self.map.get(i) == M_FREE).count() as u64
+    }
+
+    /// Tests: free blocks by a fresh mount walk of the disk (both superblocks), the pending ones
+    /// of the older superblock not counted as free (as the mount does).
+    #[cfg(selftest)]
+    pub fn walk_free(&self) -> Result<u64, String> {
+        let (_, sc) = super::scan_volume(self.disk)?;
+        Ok((0..self.total).filter(|&i| sc.map.get(i) == M_FREE).count() as u64)
+    }
+
+    /// Tests (l5): one pending entry again, as nothing else ever does – 0: the last pending
+    /// block, 1: the last pending subtree, 2: the root of the last pending subtree as a block
+    /// too (an overlap).  The guard at the next commit must count it once.
+    #[cfg(selftest)]
+    pub fn test_pending_dup(&mut self, kind: u8) -> Result<(), String> {
+        match kind {
+            0 => {
+                let a = *self.pending_free.last().ok_or("no pending block")?;
+                self.pending_free.push(a);
+            }
+            1 => {
+                let t = *self.pending_trees.last().ok_or("no pending subtree")?;
+                self.pending_trees.push(t);
+            }
+            _ => {
+                let t = *self.pending_trees.last().ok_or("no pending subtree")?;
+                self.pending_free.push(t.root.addr);
+            }
+        }
+        Ok(())
+    }
+
+    /// Tests: the node number of `path` (its node-table block is number / NODES_PER_BLOCK).
+    #[cfg(selftest)]
+    pub fn node_number(&mut self, path: &str) -> R<u64> {
+        self.read_op(|tx| tx.lookup(path).map(|(n, _, _)| n))
+    }
+
+    /// Tests: the depth of the live node table (it never shrinks – one more level is one more
+    /// pointer block for good).
+    #[cfg(selftest)]
+    pub fn node_table_depth(&self) -> u8 {
+        self.entries.iter().find(|(i, _)| *i == 0).map(|(_, e)| e.depth).unwrap_or(0)
+    }
+
+    /// Tests: the blocks of the directory at `path`.
+    #[cfg(selftest)]
+    pub fn dir_blocks(&mut self, path: &str) -> R<u64> {
+        self.read_op(|tx| {
+            let (_, nb, _) = tx.lookup(path)?;
+            if !nb.is_dir() {
+                return Err(FsError::NotADirectory);
+            }
+            Ok(nb.blocks())
+        })
     }
 
     /// A snapshot view (not the live volume).
@@ -550,6 +764,8 @@ struct Tx<'a> {
     dirty: BTreeMap<u64, Dirty>,
     /// Blocks of the committed tree this transaction no longer uses (and no snapshot does).
     dropped: Vec<u64>,
+    /// Whole committed subtrees it no longer uses (one entry each).
+    dropped_trees: Vec<TreeDrop>,
     allocated: u64,
     used_delta: i64,
     taken_nodes: Vec<u64>,
@@ -852,14 +1068,33 @@ impl<'a> Tx<'a> {
         }
     }
 
-    /// Drops a whole subtree (a DSPT at `level`, leaves of `leaf`).
+    /// Drops a whole subtree (a DSPT at `level`, leaves of `leaf`).  A subtree committed
+    /// before (its root not a block of this transaction – then nothing below is either) becomes
+    /// one TreeDrop: the walk only counts what it drops (the snapshot rule of drop_block), and
+    /// the count reaches `used_delta` and the entry in one step after the whole walk; a read
+    /// error on the way returns it and the transaction is aborted with nothing dropped.
     fn drop_tree(&mut self, p: &Ptr, level: u8, leaf: Kind) -> R<()> {
-        let snap_kept = !self.dirty.contains_key(&p.addr) && self.v.newest_snap != 0 && p.birth <= self.v.newest_snap;
+        let dirty = self.dirty.contains_key(&p.addr);
+        let snap = self.v.newest_snap;
+        let snap_kept = !dirty && snap != 0 && p.birth <= snap;
         if snap_kept {
             return Ok(()); // a snapshot may hold it, and everything below is no younger
         }
         if level == 0 {
             self.drop_block(p);
+            return Ok(());
+        }
+        // Mutant (fs-mutants.sh): every block dropped on its own, as before (memory grows with
+        // the file).
+        #[cfg(not(fs_mutant = "dropflat"))]
+        if !dirty {
+            let mut n = 0u64;
+            self.tree_walk(p, level, snap, false, &mut n)?;
+            if self.dropped_trees.try_reserve(1).is_ok() {
+                self.dropped_trees.push(TreeDrop { root: *p, level, leaf, snap, blocks: n });
+                self.used_delta -= n as i64;
+            }
+            // (out of memory: the blocks just stay used – leaked until the next mount walk)
             return Ok(());
         }
         let b = self.read(p, Kind::Dspt, level)?;
@@ -878,6 +1113,65 @@ impl<'a> Tx<'a> {
         }
         self.drop_block(p);
         Ok(())
+    }
+
+    /// The blocks of a committed subtree under the snapshot rule with newest snapshot `snap` (a
+    /// subtree born no later than it stays whole, a leaf born no later than it stays): counted
+    /// into `n`, and freed when `free` (the next commit) – children before their pointer block.
+    /// A read error stops the walk: what was freed stays free (nothing uses it), the rest stays
+    /// used until the next mount.
+    fn tree_walk(&mut self, p: &Ptr, level: u8, snap: u64, free: bool, n: &mut u64) -> R<()> {
+        if snap != 0 && p.birth <= snap {
+            return Ok(());
+        }
+        if level > 0 {
+            let b = self.read(p, Kind::Dspt, level)?;
+            for i in 0..FANOUT {
+                if let Some(c) = get_ptr(&b, HDR_SIZE + i * PTR_SIZE)? {
+                    if level == 1 {
+                        if snap == 0 || c.birth > snap {
+                            if free {
+                                self.v.free_one(c.addr);
+                            }
+                            *n += 1;
+                        }
+                    } else {
+                        self.tree_walk(&c, level - 1, snap, free, n)?;
+                    }
+                }
+            }
+        }
+        if free {
+            self.v.free_one(p.addr);
+        }
+        *n += 1;
+        Ok(())
+    }
+
+    /// Frees a TreeDrop of the previous commit (commit step 5 – the commit is already on the
+    /// disk, so nothing here can fail it).
+    fn free_tree(&mut self, t: &TreeDrop) {
+        let mut n = 0u64;
+        let r = self.tree_walk(&t.root, t.level, t.snap, true, &mut n);
+        let disk = self.v.disk;
+        match r {
+            Ok(()) if n == t.blocks => {}
+            Ok(()) => {
+                crate::serial_println!("[DESOFS] disk {}: tree drop mismatch: {} blocks counted when dropped, {} freed (level {} {:?})", disk, t.blocks, n, t.level, t.leaf);
+                #[cfg(selftest)]
+                panic!("DeSoFS tree drop mismatch: {} counted, {} freed", t.blocks, n);
+                #[allow(unreachable_code)]
+                {
+                    let left = t.blocks.saturating_sub(n);
+                    self.v.counters.tree_leaked = self.v.counters.tree_leaked.saturating_add(left);
+                }
+            }
+            Err(e) => {
+                let left = t.blocks.saturating_sub(n);
+                self.v.counters.tree_leaked = self.v.counters.tree_leaked.saturating_add(left);
+                crate::serial_println!("[DESOFS] disk {}: {} blocks of a dropped tree stay used until the next mount (read error: {})", disk, left, e);
+            }
+        }
     }
 
     fn take(&mut self, a: u64) -> Dirty {
@@ -1220,6 +1514,29 @@ impl<'a> Tx<'a> {
             self.drop_tree(&r, node.depth(), Kind::Data)?;
         }
         Ok(())
+    }
+
+    /// Tests: the blocks drop_data would drop for `node` with newest snapshot `snap` (0 = none),
+    /// only counted – the same walk and rule as the removal.
+    #[cfg(selftest)]
+    fn count_data(&mut self, node: &NodeBuf, snap: u64) -> R<u64> {
+        let keep = |b: u64| snap != 0 && b <= snap;
+        if node.depth() == 0 {
+            let mut n = 0;
+            for i in 0..4 {
+                if let Some(o) = node.direct(i)? {
+                    if !keep(o.birth) {
+                        n += 1;
+                    }
+                }
+            }
+            return Ok(n);
+        }
+        let mut n = 0;
+        if let Some(r) = node.root()? {
+            self.tree_walk(&r, node.depth(), snap, false, &mut n)?;
+        }
+        Ok(n)
     }
 
     fn read_data_block(&mut self, node: &NodeBuf, index: u64) -> R<Vec<u8>> {
@@ -1818,12 +2135,22 @@ impl<'a> Tx<'a> {
             }
         }
         // 5. Adopt the new state; blocks dropped by the previous commit are now free.
-        let v = &mut *self.v;
-        for a in v.pending_free.drain(..) {
-            v.map.set(a, M_FREE);
-            v.free += 1;
+        self.v.counters.last_freed = 0;
+        let blocks = core::mem::take(&mut self.v.pending_free);
+        for &a in blocks.iter() {
+            self.v.free_one(a);
         }
+        drop(blocks);
+        let trees = core::mem::take(&mut self.v.pending_trees);
+        for t in trees.iter() {
+            self.free_tree(t);
+        }
+        drop(trees);
+        let dropped = self.dropped.len() as u64 + self.dropped_trees.iter().map(|t| t.blocks).sum::<u64>();
+        let v = &mut *self.v;
+        v.counters.last_dropped = dropped;
         v.pending_free = core::mem::take(&mut self.dropped);
+        v.pending_trees = core::mem::take(&mut self.dropped_trees);
         v.free_nodes.extend(self.freed_nodes.drain(..));
         v.slot_gen[slot] = Some(self.gn);
         v.gn = self.gn;

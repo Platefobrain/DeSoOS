@@ -16,8 +16,8 @@ What it can do (details and design in `../ARCHITECTURE.md`, section "DeSoFS"):
 - power loss at any moment leaves the state before or after the last operation – never a mix;
 - `rename` (`SYS_RENAME` / `SYS_RENAMEAT`, ABI 1.2) in one transaction – a file replaced at its target in the same
   commit; `write_atomic` (`desolib`) replaces a whole file atomically through a temporary file `.~<16 hex>.dsotmp`,
-  and a read-write mount removes such files left by a power loss, in batches of 32 (the name is reserved –
-  `FORMAT.md` §8);
+  and a read-write mount removes such files left by a power loss, in batches of 32, down to 64 directory levels,
+  with memory known in advance (the name is reserved – `FORMAT.md` §8);
 - `/.deso` at the root of a volume belongs to the system: on the system volume (`/disk`) it holds the last known
   good time (`../time/LKG.md`); the VFS refuses every change there by programs and by the shell's file commands –
   only the kernel writes it. It is an ordinary directory in the format (nothing in `FORMAT.md` changes).

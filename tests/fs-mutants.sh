@@ -20,6 +20,14 @@
 #                     table differs from abi.toml; renametest would refuse it too)
 #   tmponebatch       the whole cleanup in one transaction           -> DESOFS TEST 36 (100 files at
 #                     once do not fit – refused, the files stay)
+#   tmpnodepth        the walk without its depth limit               -> DESOFS TEST 36 case f (the
+#                     temporary file 70 levels down removed, no subtree skipped)
+#   tmpbatchbytes     a batch without its limit in bytes             -> DESOFS TEST 36 case j (32
+#                     long paths in one batch, over 32 KiB)
+#   dropflat          a removed file's tree dropped block by block   -> DESOFS TEST 36 case l (the
+#                     memory of removing 8 MiB grows with the file)
+#   nofreeguard       freeing without checking the block map         -> DESOFS TEST 36 case l (a
+#                     block freed twice counted twice)
 # RESTART TEST (the cleanup at a real second start) needs the host's test servers – it runs in
 # tests/test.sh; the kernel's mount at start (fs::mount_disk) is in DESOFS TEST 36 here.
 # Logs: logs/fs-mutant-NAME.log (QEMU) and logs/fs-mutants.out (the builds).  A mutant not caught
@@ -83,8 +91,12 @@ declare -A WANT=(
   [tmpcleanall]="[DESOFS TEST] FAIL: temporary files: cleanup in batches"
   [renameatnoright]="[ABI TEST] FAIL: the rights table differs"
   [tmponebatch]="[DESOFS TEST] FAIL: temporary files: cleanup in batches"
+  [tmpnodepth]="[DESOFS TEST] FAIL: temporary files: cleanup in batches: f depth"
+  [tmpbatchbytes]="[DESOFS TEST] FAIL: temporary files: cleanup in batches: j batch bytes"
+  [dropflat]="[DESOFS TEST] FAIL: temporary files: cleanup in batches: l unlink memory"
+  [nofreeguard]="[DESOFS TEST] FAIL: temporary files: cleanup in batches: l double free"
 )
-ALL="renamenoncommit renametwocommits tmpnoclean tmpcleanall renameatnoright tmponebatch"
+ALL="renamenoncommit renametwocommits tmpnoclean tmpcleanall renameatnoright tmponebatch tmpnodepth tmpbatchbytes dropflat nofreeguard"
 MUTANTS="${*:-$ALL}"
 for m in $MUTANTS; do
   [ -n "${WANT[$m]:-}" ] || { echo "unknown mutant: $m ($ALL)"; exit 1; }

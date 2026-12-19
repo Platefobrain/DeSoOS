@@ -2,6 +2,150 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.94.1 — 2026-12-19 (the cleanup with bounded memory, removing a large file without memory growing with it, a stronger mv test)
+
+Plan: `claude/V0941-PLAN-ver11.md` (from the review of v0.94.0: the cleanup's walk kept every pending subdirectory's
+full path – its memory grew with the tree; the `mv` test took any failure of `cp` as "no space"; and from the first
+run of this version: removing a large file needed memory growing with the file).
+
+**The walk** (`kernel/fs/desofs/temp.rs`) keeps one frame per directory level (the listing position to come back to
+and the length of the path before the level) and one path buffer; it goes down into a directory as soon as it meets
+it and comes back to the next entry's position (or the next page's after the last entry of a page). At most 64
+levels below the root (`WALK_DEPTH`, 65 frames): a deeper directory is not opened and counts as one skipped subtree
+(`too_deep`), with `[DESOFS] disk N: temporary-file cleanup skipped K subtrees deeper than 64 levels` at every mount
+(read-only ones too – `temp::scan`) and in `desofs info`. A temporary file in such a subtree stays until removed or
+moved up (documented in `FORMAT.md` §8, `docs/abi/README.md`, `SDK.md`, ARCHITECTURE).
+
+**A batch** holds at most 32 paths and 32 KiB of heap blocks (`BATCH_BYTES`, counted with `alloc_cost` – the kernel's
+allocator rounds up to a power of two up to 32 KiB). A batch heavier than 24 KiB (`READ_RESERVE`) is removed before
+the next directory read. `removed` / `batches` count only committed batches (as before). A listing page is 16
+entries (was 32). `temp::clean_by` – the cleanup with the removal passed in (the tests: "on paper", or recording the
+batches).
+
+**Memory of the walk, every buffer alive at once:** the path buffer 32 KiB, the batch at most 32 KiB, the page being
+built (16 names and its vector) 6 KiB, frames and the batch's vector 3 KiB, and inside a directory read 12 KiB of
+blocks (the directory block, the node-table block of an entry and a pointer block on the way to it) – 85 KiB
+together, so the batch goes before a read when it is over 24 KiB: 77 KiB at most inside a read, 73 KiB outside
+(`WALK_HEAP_MAX` = 80 KiB, measured). The path buffer and the frames live through the whole walk: a batch's
+transaction comes on top of 67 KiB (removed before a read) or 73 KiB (a full batch).
+
+**Removing a large file** (`kernel/fs/desofs/vol.rs`; MEM TEST's control C found `SYS_unlink` on DeSoFS needing
+70 688 B for 8 MiB – the dropped list had 8 B per block, so the memory grew with the file, with no upper bound):
+a committed subtree a transaction no longer uses (a removed file's data, what a truncation cuts off) is one entry
+(`TreeDrop`: root pointer, level, leaf kind, the newest snapshot then, the blocks counted) in a second list next to
+the single blocks. The walk at the removal only counts (the snapshot rule of `drop_block`); the count reaches
+`used_delta` and the entry in one step after the whole walk – a read error on the way aborts the transaction with
+nothing dropped. The next commit frees the entry by the same walk under the snapshot it recorded (a snapshot made
+later never holds these blocks); a count that differs is `tree drop mismatch` (a panic in the test image). A read
+error while freeing: what was freed stays free, the rest stays used until the next mount, which builds the block map
+from the disk (`[DESOFS] disk N: K blocks of a dropped tree stay used until the next mount`, `tree_leaked`). Freeing
+checks the map: a block already free is never counted twice (`double_free`; a panic in the test image). `rescan`
+(snapshot deleted / restored) also clears the waiting subtrees. Entries per transaction: unlink 1, a cleanup batch
+up to 32, a truncation up to 415 (~29 KiB; before: 8 B per cut block). Unchanged: on disk nothing, and which blocks
+are free when. The freeing walk holds one pointer block per level (at most 20 KiB) in the call that commits next.
+Known, out of scope: after a mount or a rescan the waiting blocks are still a flat list from the walk.
+
+**DESOFS TEST 36** (no new line): f – 70 levels of 255-byte names (one subtree skipped, 65 frames), f2 – the same on
+a read-only disk (counted, the warning kept), f3 – a second mount and the subtree's root (level 65) moved up; g – 300
+subdirectories (at most 3 frames); h/i – the position to come back to after a batch committed below and after a
+subdirectory ending a page; j – paths of 15 KiB in batches of 2, j2 – a write error at the 3rd batch's commit (2
+batches counted, both files of the 3rd there after a new mount, whatever landed), j3 – no space for the 3rd batch
+(exactly the filler's blocks come back, then the rest removed), j4 – the worst moment for the memory (a batch of
+exactly 24 KiB while pages of 255-byte names are read 64 levels down); k – a removed file's blocks come back exactly
+at the next commit, not before, on the volume and through the VFS; l – removing large files: l1 1 MiB and 8 MiB take
+the same memory (within 4 KiB, at most 64 KiB – the quota of unlink, the block cache unchanged by reads), l2 snapshots (only the blocks
+younger than the snapshot; a newer snapshot or the snapshot deleted before the next commit – rescan: free = the map =
+a fresh walk, a new file over the freed blocks intact), l3 power loss at every write point of a removal and two
+commits, l3b a read error while freeing (free again after the next mount and after rescan), l3c a read error in the
+removal's walk (unlink and a batch of two aborted whole), l4 8 MiB through the VFS, l5 a block freed twice really
+tried (the same block, the same subtree, a subtree's root also as a block) – counted once. Memory measured with
+heapacct's peak (`rise`) on fresh copies of one image after the same warm-up of the block cache (unchanged during a
+measurement, else "not clean"): A the walk and the batch "on paper" ≤ 80 KiB, B the largest batch's transaction
+alone, C the whole ≤ max(A, 73 KiB) + B + 8 KiB (8 KiB: the budget for what the volume keeps between batches – the
+lists of blocks the last commit dropped, free node numbers; the walk at the batch that made the peak ≤ 73 + 4 KiB; the
+volume's lists flat across batches). Exact free-block counts are taken after the same commit
+(one byte written again to an anchor file) with the layout under them checked (another live node in the removed
+file's node-table block, the directory's blocks and the node table's depth unchanged) and with the COW balance of
+every commit from the volume's counters: free after = free before − allocated + freed, freed = what the commit
+before dropped, and a removal net exactly the file's blocks. New in `Volume` (self-test only): `file_blocks`,
+`file_blocks_after`, `file_dspt`, `node_number`, `node_table_depth`, `dir_blocks`, `last_commit`, `newest_snap`,
+`pending_trees_len`, `pending_tree_blocks`, `pending_free_len`, `pending_free_bad`, `map_free`, `walk_free`,
+`is_free`, `test_pending_dup`, `expect_double_free`; counters `last_dropped`, `last_freed`, `double_free`,
+`tree_leaked`; `test_crash`'s disk can report itself read-only and fail the reads of one block.
+
+**FILE TEST 10 / renametest:** before `cp`, the test copies the 8 MiB file itself – the copy must end with exactly
+`ERROR_NO_SPACE` after more than 0 and before 8 MiB, and again with exactly the same number of bytes after the partial
+copy is removed (the anchor commit before each; the working directory's size, names and the size of the file the
+same before both). renametest works in `<dir>/rt` and removes it whole; the kernel compares the main volume's free
+blocks before and after (the same anchor commit, the root's entries and blocks and the node table checked) – they
+must be equal.
+
+`tests/fs-mutants.sh`: 10 mutants (`tmpnodepth` – no depth limit, caught by case f; `tmpbatchbytes` – no byte limit,
+caught by case j; `dropflat` – a removed file's tree dropped block by block, caught by l1; `nofreeguard` – freeing
+without the map check, caught by l5). Version 0.94.1. Tests: TCG 52/52 (443), KVM 51/52 (NTP TEST case 4 – the clock, v0.94.2), fs-mutants 10/10, mem-mutants 19/19 (docs/RELEASE.md).
+
+rename / renameat heap (the review's question): the peak in the first run of this version was 29 KiB on TCG and KVM
+(`rise`; `alloc_max` 273 / 272 KiB is the sum of all allocations of the call, not a need) – the quota stays 128 KiB
+here, lowering it waits for this version's runs.
+
+Found while coding (asked and decided, not in the plan):
+- The commit before a free-block count is the anchor byte, not mkdir + rmdir of the plan: node numbers come back LIFO,
+  so the directory would take the removed file's number, possibly in another node-table block.
+- The node table's depth is checked under every exact count as well (it never shrinks).
+- 80 KiB counted in allocator blocks: the plan's table counted bytes; with the allocator's powers of two the worst
+  shape is about 80 KiB, so the page went from 32 to 16 entries and the worst moment is measured (j4); the batch
+  limit counts heap blocks. `tx_blocks_max` left out of `Clean` (it read every batch's bound during the measured
+  cleanups) – the largest batch's bound comes from measurement B.
+- l1 / l4: the upper bound of a removal's memory is the quota of `SYS_UNLINK` (64 KiB), not the plan's 32 KiB – the
+  second run measured `SYS_unlink` on DeSoFS at 33 KiB with the call's own overhead; the main condition (8 MiB within
+  4 KiB of 1 MiB) unchanged.
+- The plan's mutant `rescankeep` (rescan keeps the waiting subtrees) cannot be caught: the commit right before every
+  rescan has already freed them and drops none of its own, so the list is always empty there. The clearing stays as a
+  safeguard and l2 checks the list is empty; no mutant (10, not 11).
+
+Second run (with the large-file part): TCG and KVM 51/52 – DESOFS 36 case j, measurement C 480 592 B: A, B and C ran
+on test_crash's power-loss disk, which keeps every written sector in a heap map, so C counted 20 batches' disk
+writes as the cleanup's heap. A, B and C now run on RAM-disk copies of the image (their writes take no heap). Control
+C of MEM TEST passed: `SYS_unlink` on DeSoFS peak 33 KiB (was 70 688 B). fs-mutants: the control start failed on the
+same line; mem-mutants 19/19.
+
+Third run: TCG and KVM – case j, C 103 760 B over its limit 99 904 B (A 70 144 B, B 25 664 B). The diagnostic run
+showed why: at the batch that made the peak the walk held 73 776 B (the table's 73 KiB for a full batch – more than A,
+which the old condition C ≤ A + B + 4 KiB took as the walk's most) and that batch's transaction 29 984 B, 4.3 KiB more
+than the same batch alone – the heap the volume keeps between batches (the lists of the last commit's dropped blocks,
+free node numbers), which measurement B starts without. Decided (Dawid): C ≤ max(A, 73 KiB) + B + 8 KiB, the 8 KiB
+being the budget for that volume state, the walk at the peak batch ≤ 73 + 4 KiB, A ≤ 80 KiB unchanged, and the dropped
+lists must stay flat across batches (`Volume::state_heap` after each batch). The FAIL line gives the walk and the
+transaction at the peak; the cases f–l all run even after one fails (their failures joined in one line). In that run
+every other case passed on TCG, case l included. KVM also had NTP TEST case 4 (the clock 21 s ahead of the host's –
+nothing of this version; to repeat).
+
+Fourth run: TCG 52/52, 443 tests, short soak PASS; `fs-mutants.sh` 10/10. KVM 51/52 – NTP TEST case 4 again (the clock
+29 s ahead of the host's; 21, 25, 29 s in three runs), while v0.94.0 from GitHub passed it on KVM on the same machine
+right after (and failed LARGE TEST 5/11 once – a block with another's pattern, an open rare case of the large-block
+area). Not explained yet – a guess from the code (KVM re-delivering PIT interrupts after CPU 0 ran with interrupts off,
+each counted as a tick after HPET already caught up) is unconfirmed. Diagnostics (Dawid's "dawaj", outside the plan):
+the `[RESULT-CLOCK]` line at the end of the self-tests (`rtc::clock_report`) – the uptime's tick count against HPET
+since the first tick of both (`time::pit_vs_hpet_ms`), the ticks added for lost PIT interrupts, the longest gap and the
+gaps over 2 ms, the wall clock without the time service's correction against the RTC read at that moment, the
+correction and how many times the wall clock was set; `test.sh` prints it after `[RESULT-NTP]`. First KVM run with it:
+PIT 528 067 ms against HPET 495 016 ms (+33 s), the wall clock 32 s ahead of the RTC, 43 310 ticks added for lost
+interrupts, the longest gap 10 s (the clamp), 3 731 gaps over 2 ms, no correction – the uptime's tick count itself
+runs ahead. Next diagnostic (Dawid's "dawaj"): the gap log keeps the 16 longest gaps of the boot (was the first 16)
+with the suite running when each began; `[RESULT-CLOCK] gap …` lines (longest first: µs, start, suite, other
+interrupts, where the probe NMI found CPU 0, kernel addresses on its stack), `test.sh` prints them.
+
+Closing (Dawid's decision, variant A): v0.94.1 closes with KVM 51/52 – NTP TEST case 4 is the old clock error found
+with `[RESULT-CLOCK]`: after a gap without PIT interrupts the ticks are caught up from HPET, then the hypervisor
+re-delivers the missed interrupts and each counts once more (`HPET_ACC_US` absorbs only 5 ms); the longest gap 10 s in
+LOCK TEST 6/7 (the PIT masked on purpose), ~30 ms gaps while CPU 0's PIT interrupt waits for the BKL in DeSoFS
+operations. Fixed in v0.94.2 (plan `claude/V0941-ZEGAR-PLAN-ver11.md`); the name and node cache moves to v0.94.3. The
+diagnostics stay.
+
+First run of this version (before the large-file part): TCG 49/52, KVM 50/52 – case f3 was a plan error (moving level
+66 left an empty level-65 directory, still a skipped subtree), MEM TEST control C caught `SYS_unlink` (above), LOCK
+TEST 7/7 on TCG the known rare case.
+
 ## v0.94.0 — 2026-12-19 (rename for programs, write_atomic, the cleanup of temporary files)
 
 Plan: `claude/V094-PLAN-ver4.md` (v0.94.0 of the three v0.94 releases; the name and node cache is v0.94.1, `desofs

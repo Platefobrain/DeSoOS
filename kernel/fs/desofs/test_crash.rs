@@ -58,6 +58,10 @@ pub(super) struct Log {
     /// Fail the n-th write / flush (0 = never); after a failure everything fails.
     pub(super) fail_write: u64,
     pub(super) fail_flush: u64,
+    /// The disk reports itself read-only (a volume mounted on it is read-only from the start).
+    pub(super) read_only: bool,
+    /// Reads of this block fail (an unreadable block – DESOFS TEST 36, l3b / l3c).
+    pub(super) fail_read: Option<u64>,
     failed: bool,
 }
 
@@ -92,10 +96,16 @@ impl BlockDevice for CrashDev {
         self.blocks * SECTORS_PER_BLOCK
     }
     fn read_only(&self) -> bool {
-        false
+        self.log.as_ref().map(|l| l.borrow().read_only).unwrap_or(false)
     }
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), BlockError> {
         block::check_range(self.sector_count(), lba, buf.len())?;
+        if let Some(bad) = self.log.as_ref().and_then(|l| l.borrow().fail_read) {
+            let (first, last) = (lba / SECTORS_PER_BLOCK, (lba + (buf.len() / SECTOR_SIZE) as u64).saturating_sub(1) / SECTORS_PER_BLOCK);
+            if (first..=last).contains(&bad) {
+                return Err(BlockError::Io);
+            }
+        }
         for (k, s) in buf.chunks_mut(SECTOR_SIZE).enumerate() {
             let sec = lba + k as u64;
             let o = (sec % SECTORS_PER_BLOCK) as usize * SECTOR_SIZE;

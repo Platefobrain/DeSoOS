@@ -237,8 +237,10 @@ never crossing a block boundary):
 - **Reserved file names** (v0.94, nothing in the format changes): a file named `.~` + 16 lowercase hexadecimal digits +
   `.dsotmp` (25 bytes, e.g. `.~0123456789abcdef.dsotmp`) is an unfinished temporary file of `write_atomic`
   (`desolib`: written next to its target, then renamed over it in one commit). A read-write mount removes every
-  such file, in batches of at most 32 per commit (`kernel/fs/desofs/temp.rs`); a read-only mount only counts them
-  (`desofs info`). Only files – a directory of that name, a name with an uppercase digit, another length or another
+  such file down to 64 directory levels below the root, in batches of at most 32 per commit and 32 KiB of paths
+  (`kernel/fs/desofs/temp.rs`); a read-only mount only counts them (`desofs info`). A directory deeper than 64 levels
+  is not walked (a warning at every mount): such a file in it stays until it is removed by hand or its directory is
+  moved up – it only takes space. Only files – a directory of that name, a name with an uppercase digit, another length or another
   ending is an ordinary name. Nothing else may use the pattern: such a file can disappear at the next mount.
 
 Conditions on directories and their relations: size a multiple of 4096, every block below the size exists; every

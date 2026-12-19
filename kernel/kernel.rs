@@ -491,6 +491,8 @@ pub extern "sysv64" fn kernel_main(
         if !selftest::looping() {
             fs::desofs::restart::prepare();
         }
+        // The clocks compared – [RESULT-CLOCK].
+        drivers::rtc::clock_report();
         // Heap measurement of the whole run – the [MEM] lines and [RESULT-MEM].
         memory::heapacct::report();
         serial_println!("[DeSo OS] Self-tests finished");

@@ -976,7 +976,7 @@ pub fn free_tail_bytes() -> usize {
 // ------------------------------------------------------------
 
 #[cfg(selftest)]
-mod watch {
+pub(crate) mod watch {
     use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
     /// A block from this size on is "large" (counted, and looked at the heap for).
