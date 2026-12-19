@@ -1695,6 +1695,13 @@ fn cmd_desofs(args: &str, out: &mut dyn Write, ctx: &mut Context) {
             for w in &r.warnings {
                 let _ = writeln!(out, "  warning: {}", w);
             }
+            // write_atomic's unfinished temporary files: a read-write mount removes them.
+            if let Ok(n) = on_volume(disk, |v| crate::fs::desofs::temp::count(v).map_err(|e| alloc::format!("{}", e))) {
+                let _ = writeln!(out, "  unfinished temporary files (.~<16 hex>.dsotmp): {}", n);
+            }
+            if let Some((removed, left, batches, ms)) = crate::fs::desofs::temp::last(disk) {
+                let _ = writeln!(out, "  the last read-write mount removed {} of them in {} batches ({} ms), {} left", removed, batches, ms, left);
+            }
             if r.snapshots > 0 {
                 if let Ok((_, list)) = crate::fs::desofs::snapshot_usage(disk, false) {
                     let names: alloc::vec::Vec<String> = list.iter().map(|s| alloc::format!("{} (generation {})", s.name, s.created_gen)).collect();
@@ -1745,7 +1752,8 @@ fn cmd_desofs(args: &str, out: &mut dyn Write, ctx: &mut Context) {
                 return;
             }
             match crate::fs::desofs::vol::Volume::mount(disk) {
-                Ok(v) => {
+                Ok(mut v) => {
+                    crate::fs::desofs::temp::after_mount(disk, &mut v);
                     let ro = v.read_only_reason().map(String::from);
                     let _ = crate::fs::mkdir(at);
                     match crate::fs::mount(at, alloc::boxed::Box::new(crate::fs::Locked::new(v))) {

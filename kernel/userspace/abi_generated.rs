@@ -4,8 +4,8 @@
 #![allow(dead_code)]
 
 pub const ABI_MAJOR: u16 = 1;
-pub const ABI_MINOR: u16 = 1;
-pub const SYSCALL_COUNT: usize = 65;
+pub const ABI_MINOR: u16 = 2;
+pub const SYSCALL_COUNT: usize = 67;
 /// kernel/userspace/sysrights.rs text() as the description gives it.
 pub const RIGHTS_TEXT: &str = concat!(
     "0 exit -\n",
@@ -72,6 +72,8 @@ pub const RIGHTS_TEXT: &str = concat!(
     "62 screen_info - 0:4000:0\n",
     "63 screen_present - 0:4000:2 1:20:10\n",
     "64 screen_event - 0:4000:8\n",
+    "65 rename path\n",
+    "66 renameat - 0:1000:2 3:1000:2\n",
 );
 
 /// Every syscall number and every constant with a kernel path against the kernel's value;
@@ -150,6 +152,8 @@ pub fn check() -> Result<usize, &'static str> {
     c!(crate::userspace::syscalls::SYS_SCREEN_INFO, 62, "SYS_SCREEN_INFO");
     c!(crate::userspace::syscalls::SYS_SCREEN_PRESENT, 63, "SYS_SCREEN_PRESENT");
     c!(crate::userspace::syscalls::SYS_SCREEN_EVENT, 64, "SYS_SCREEN_EVENT");
+    c!(crate::userspace::syscalls::SYS_RENAME, 65, "SYS_RENAME");
+    c!(crate::userspace::syscalls::SYS_RENAMEAT, 66, "SYS_RENAMEAT");
     c!(crate::userspace::syscalls::ERROR_NOT_PERMITTED, -1, "ERROR_NOT_PERMITTED");
     c!(crate::userspace::syscalls::ERROR_NOT_FOUND, -2, "ERROR_NOT_FOUND");
     c!(crate::userspace::syscalls::ERROR_NO_PROCESS, -3, "ERROR_NO_PROCESS");
@@ -178,6 +182,7 @@ pub fn check() -> Result<usize, &'static str> {
     c!(crate::userspace::syscalls::ERROR_NOT_IMPLEMENTED, -38, "ERROR_NOT_IMPLEMENTED");
     c!(crate::userspace::syscalls::ERROR_NOT_EMPTY, -39, "ERROR_NOT_EMPTY");
     c!(crate::userspace::syscalls::ERROR_MESSAGE_TOO_LARGE, -90, "ERROR_MESSAGE_TOO_LARGE");
+    c!(crate::userspace::syscalls::ERROR_NOT_SUPPORTED, -95, "ERROR_NOT_SUPPORTED");
     c!(crate::userspace::syscalls::ERROR_TIMED_OUT, -110, "ERROR_TIMED_OUT");
     c!(crate::userspace::syscalls::ERROR_ABI, -200, "ERROR_ABI");
     c!(crate::userspace::process::kind::CONSOLE, 1, "KIND_CONSOLE");
@@ -290,7 +295,7 @@ pub const RESERVED: [usize; 1] = [21];
 /// Every handle argument of every rights row: (syscall, register, kinds mask, rights always needed,
 /// [(1 + flags register, bit, right needed when the bit is set); 2]) – ABI TEST 1/3 drives the kernel's
 /// gate (sysrights::check_with) with each one missing, of a wrong kind and short of each right.
-pub const GATE: [(u64, usize, u16, u32, [(usize, u64, u32); 2]); 36] = [
+pub const GATE: [(u64, usize, u16, u32, [(usize, u64, u32); 2]); 38] = [
     (1, 0, 0xe, 0x2, [(0, 0x0, 0x0), (0, 0x0, 0x0)]),
     (2, 0, 0xe, 0x1, [(0, 0x0, 0x0), (0, 0x0, 0x0)]),
     (4, 0, 0xfffe, 0x0, [(0, 0x0, 0x0), (0, 0x0, 0x0)]),
@@ -327,6 +332,8 @@ pub const GATE: [(u64, usize, u16, u32, [(usize, u64, u32); 2]); 36] = [
     (63, 0, 0x4000, 0x2, [(0, 0x0, 0x0), (0, 0x0, 0x0)]),
     (63, 1, 0x20, 0x10, [(0, 0x0, 0x0), (0, 0x0, 0x0)]),
     (64, 0, 0x4000, 0x8, [(0, 0x0, 0x0), (0, 0x0, 0x0)]),
+    (66, 0, 0x1000, 0x2, [(0, 0x0, 0x0), (0, 0x0, 0x0)]),
+    (66, 3, 0x1000, 0x2, [(0, 0x0, 0x0), (0, 0x0, 0x0)]),
 ];
 
 /// The kernel heap class of every syscall number (abi.toml `heap`): HEAP_NONE, HEAP_GATED (reserves
@@ -336,9 +343,9 @@ pub const HEAP_NONE: u8 = 0;
 pub const HEAP_GATED: u8 = 1;
 pub const HEAP_BOUNDED: u8 = 2;
 pub const HEAP_SPLIT: u8 = 3;
-pub const HEAP_CLASS: [u8; 65] = [0, 1, 1, 1, 2, 0, 0, 0, 0, 1, 2, 0, 2, 1, 1, 1, 1, 1, 3, 1, 1, 0, 1, 1, 2, 1, 1, 1, 2, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 2, 1, 0, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 3, 1, 0, 0, 1, 0, 0, 2, 2];
+pub const HEAP_CLASS: [u8; 67] = [0, 1, 1, 1, 2, 0, 0, 0, 0, 1, 2, 0, 2, 1, 1, 1, 1, 1, 3, 1, 1, 0, 1, 1, 2, 1, 1, 1, 2, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 2, 1, 0, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 3, 1, 0, 0, 1, 0, 0, 2, 2, 1, 1];
 /// KiB (0 for none / split).
-pub const HEAP_MAX_KIB: [u32; 65] = [0, 256, 112, 64, 16, 0, 0, 0, 0, 16, 16, 0, 16, 16, 16, 32, 112, 64, 0, 16, 48, 0, 16, 16, 16, 32, 160, 160, 16, 16, 0, 32, 48, 16, 48, 256, 32, 0, 16, 16, 16, 256, 16, 16, 64, 0, 32, 0, 16, 16, 16, 32, 16, 32, 16, 16, 0, 80, 0, 0, 48, 0, 0, 16, 16];
+pub const HEAP_MAX_KIB: [u32; 67] = [0, 256, 112, 64, 16, 0, 0, 0, 0, 16, 16, 0, 16, 16, 16, 32, 112, 64, 0, 16, 48, 0, 16, 16, 16, 32, 160, 160, 16, 16, 0, 32, 48, 16, 48, 256, 32, 0, 16, 16, 16, 256, 16, 16, 64, 0, 32, 0, 16, 16, 16, 32, 64, 32, 16, 64, 0, 80, 0, 0, 48, 0, 0, 16, 16, 128, 128];
 /// The bounded sum the description was checked against (tools/abigen.py): CPUs, processes, KiB per call off the
 /// CPU, the largest bounded split branch, the limit – the kernel checks the same at start (selftest).
 pub const HEAP_SUM: (usize, usize, u32, u32, u32) = (16, 1024, 1, 16, 4096);

@@ -2,6 +2,122 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.94.0 — 2026-12-19 (rename for programs, write_atomic, the cleanup of temporary files)
+
+Plan: `claude/V094-PLAN-ver4.md` (v0.94.0 of the three v0.94 releases; the name and node cache is v0.94.1, `desofs
+check` in parts v0.94.2).
+
+**Point 0 – the two-writer pipe test (FILE TEST 2/10).** Writer k's byte at position `seq` is now `k·128 + mix(seq)`
+(two rounds of the MurmurHash3 finalizer, 7 bits), no longer `k·128 + seq % 128` – a swap of two 128-byte blocks of
+one writer passed unnoticed before. The property is checked, not assumed: in the first 256 KiB of a stream no two
+aligned blocks of 8, 16, …, 1024, 4096 B are equal (blocks sorted by a hash, neighbours compared byte by byte –
+`pattern_pairs` in the line; a repeat would be a FAIL telling to change the constants), and a 64 KiB buffer with
+128-byte blocks 3 and 7 swapped, one lost and one doubled is caught at the first byte that moved. pipetest: 27 → 29
+checks.
+
+**ABI 1.2** (`abi/abi.toml`, `abi/abi-1.2.lock` written by `abigen.py --new-lock`; the 1.0 and 1.1 locks unchanged):
+- `SYS_RENAME` (65: `from`, `from_len`, `to`, `to_len`; a path call – refused in the file sandbox) and `SYS_RENAMEAT`
+  (66: `from_dir`, `from`, `from_len`, `to_dir`, `to`, `to_len`; both handles `DIR` with `WRITE`; paths as `openat`)
+  call `fs::rename` (DeSoFS: one transaction, an existing file replaced in it). Without the BKL, heap `gated` 128 KiB.
+- **`ERROR_NOT_SUPPORTED` (-95)** – new: the file system cannot (FAT32, ramfs, two file systems). The plan had
+  `ERROR_NOT_IMPLEMENTED` there; abigen's rule since ABI 1.0 keeps that code for reserved numbers only ("no such
+  call"), so Dawid chose a new constant (2026-12-19). A program treats both alike: it falls back.
+- The codes: `rename_error` maps `Unsupported` → `ERROR_NOT_SUPPORTED` and `Busy` → `ERROR_BUSY` for the two new calls
+  only; `fs_error` is unchanged (the older calls keep `ERROR_IO` for those – their codes are in the locks). The full
+  table (from `fs::rename` / `Volume::rename`, checked in the code): `docs/abi/README.md`.
+- `order` of both calls = `FILE TEST: renametest` (not abiprobe: abiprobe runs on the RAM file system, where no rename
+  succeeds – agreed with Dawid); abiprobe gets the probe "rename on ramfs: not supported" and the gate of `renameat`.
+- `abigen.py`: the mutation "added as the next minor without its lock" moves to 1.3. `--check` (step 4) also compares
+  the package format's `SYSTEM_ABI` in `tools/desopkg.py` and `user/lib/pkgfmt.rs` with `abi.toml`'s version (two copies
+  written by hand; left at 1.1 they stopped the build – below); two new mutations; `--test` 36/36.
+- The package format follows: `SYSTEM_ABI` = 1.2 in `user/lib/pkgfmt.rs` and `tools/desopkg.py` (programs built today
+  carry the note 1.2 – with 1.1 there the build stopped at the vector "a real /bin program"). The two vectors "newer
+  than the system" (manifest `abi`, the program's ABI note) and the solver's package `lib 2.0.0` of a newer ABI
+  (`tests/pkg/pkgsolve-host.rs`) are now computed from `SYSTEM_ABI` (1.3), not written.
+- Heap quotas after the first run (TCG and KVM, MEM TEST control C): `write_atomic_at` creates its temporary file with
+  `openat` + `O_CREATE` on DeSoFS – a transaction, 25 696 B held, over the 16 KiB of `SYS_OPENAT`. `heap_max` of
+  `SYS_OPENAT` and `SYS_MKDIRAT` 16 → 64 KiB, the same as `SYS_OPEN` / `SYS_MKDIR` (the same work, only the start of
+  the path differs; `SYS_MKDIRAT`'s 64 KiB is taken from `SYS_MKDIR`, not measured). The heap fields are in no lock.
+- `heapacct`'s list of calls over their quota (`OVER`, lock "heapacct over") is an `IrqSpinLock`: the first call over
+  its quota without the BKL (`openat`) made it a lock taken with and without the BKL – `[LOCK]` FAIL in the same run.
+- The package `witaj` (`tests/pkg/witaj/main.rs` – PKG TEST, `tests/repo-build-test.sh` and the real repository's
+  `tools/deso-repo.sh build`) still said `extern crate libdeso`: the rename to desolib (v0.93.1) left it out, and no
+  package build ran since – `pkg-test.sh` built 0 of 6 versions, `repo-build-test.sh` 0/12. Now `desolib`.
+  `docs/pkg/FORMAT.md`: the system's ABI minor for `abi` is 2 (ABI 1.2).
+- Kernel: `kernel/userspace/syscalls.rs` (numbers, `sys_rename`, `sys_renameat`, `rename_error`), `sysrights.rs` (the
+  table has 67 numbers; `renameat` with two handle rows), `prof.rs` (names, 80 categories); generated files.
+- The ABI note of programs is 1.2 (a 1.1 system refuses them with `ERROR_ABI`); `tests/sdk-test.sh` expects the 1.2
+  note; programs for 1.0 and 1.1 run unchanged.
+
+**desolib** (`sdk/desolib/src/fs.rs`): `rename`, `renameat` (in the file sandbox a relative `rename` goes through the
+directory handle, like `open`), and **`write_atomic(path, data)`**, `write_atomic_at(dir, name, data)` and their
+`_report` variants (`AtomicError { error, temp_left }`):
+1. a temporary file `.~<16 hex>.dsotmp` in the target's directory (64 random bits from `getrandom`; an existing name →
+   a new one, up to 4 tries – `stat` then `O_CREATE`, as the ABI has no exclusive create; agreed with Dawid);
+2. all of the data written into it (64 KiB per call – several transactions, none visible under the target's name);
+3. `rename` over the target – one transaction.
+After an error the temporary file is removed as a best effort, and the result is always **the first error** – never
+the removal's; `temp_left` = the removal failed too. Atomic on DeSoFS; on FAT32 / ramfs the rename gives
+`ERROR_NOT_SUPPORTED`, the temporary file goes, the target is untouched – no silent fallback to a plain write (D5).
+`errors.rs`: the text and name of `ERROR_NOT_SUPPORTED`.
+
+**`mv`** (`user/bin/mv.rs`): `rename` first; copy + remove only on `ERROR_NOT_SUPPORTED` (or `ERROR_NOT_IMPLEMENTED` – a
+system before 1.2); any other refusal is printed and nothing is copied. Directories are still refused, as before.
+
+**The cleanup of temporary files** (new `kernel/fs/desofs/temp.rs`): the name pattern is reserved (`docs/desofs/FORMAT.md`
+§8 – nothing in the format changes). `fs::mount_disk` and `desofs mount` call `temp::after_mount` before the volume goes
+into the VFS: read-write – a walk over every directory (one listing page of 32 per level), every such file removed in
+transactions of at most 32 (`Volume::remove_batch`: one `write_op`, its bound the sum of the removals' bounds),
+`[DESOFS] disk N: removed K unfinished temporary files in B batches (M ms)`; a refused batch stops the cleanup with a
+warning and the mount goes on; read-only – only counted. Resumable after a power loss (each batch is its own commit; no
+state on disk). `desofs info` shows the count and the last cleanup (`temp::last`).
+
+**Durability written down:** `docs/ARCHITECTURE.md` "What is on disk when a call returns" (DeSoFS / FAT32 / ramfs –
+after a call, after a power loss, rename, write_atomic) and the same in `docs/abi/README.md`.
+
+**Tests** (52 suites; 438 → **443** tests):
+- DESOFS TEST 32 → 36 (new `kernel/fs/desofs/test_atomic.rs`; the kernel's copy of write_atomic on a `Volume`):
+  33–35 a recorded write_atomic cut by `test_crash.rs`'s three modes (every write point and torn superblock; 12 random
+  subsets per flush interval; a write or flush failing at each position) in six cases (target there or not, 0 B, 1 B,
+  64 KiB + 1, 1 MiB, the temporary file in another directory); every image is mounted and cleaned as at boot and must
+  hold, by its generation, the old contents (before the rename's commit; the temporary file removed exactly when it
+  was committed) or the new ones, with exact counts and the rest unchanged. For 1 MiB the data commits are cut at their
+  flushes only and the failures only in the rename's commit (time on TCG); every line gives its time in ms.
+  35 also: the first error wins where the two differ (a full volume: NoSpace, and with a removal failing as Busy:
+  NoSpace + temp_left). **Correction to the plan's table (§6a):** a failed commit answers `ReadOnly` (`Tx::fail` – the
+  volume turned read-only), not an I/O error, so in mode 3 the first error is `ERROR_READ_ONLY` for a program – the
+  same code the removal then gets; the test checks the failed step's own error and `temp_left = true`.
+  36 the cleanup: 100 temporary files in 3 directories next to 6 look-alike names and a directory named like one – 4
+  batches; power loss at every write point of the cleanup (the next mount removes exactly the rest); batches of 32
+  where one transaction for all 100 would not fit; not even one batch fitting (stopped, the volume writable, all
+  removed after space was freed); the kernel's own mount (`fs::mount_disk`).
+- FILE TEST 9 → 10: new `/bin/renametest` (`user/tests/renametest.rs`) on three RAM disks with DeSoFS the kernel mounts
+  for it – `/rntest` (16 MiB), `/rntest-ro` (read-only: a switchable RAM disk), `/rntest-small` (64 blocks: its reserve is
+  16 blocks, so a rename – which may use the reserve – can run out of space; on a large volume it never does): every
+  rename rule with its code, `renameat` across two handles, without `WRITE`, above a handle, with a file handle; a
+  sandboxed child (`SYS_RENAME` refused, `renameat`, the library's relative `rename` and `write_atomic` through its
+  handle); `write_atomic` new / replace / 0 B / 1 MiB / subdirectory / `_at`, refused on the RAM file system with no
+  temporary file left, `ERROR_NO_SPACE` + `temp_left = false` on a full volume; `mv` of 8 MiB on a volume where `cp` of
+  it fails for space (so the move cannot have copied – instead of timing the `mv` process), a rename of 8 MiB < 50 ms,
+  `mv` from `/` (a copy), `mv` refused for another reason (nothing copied). FILE TEST in the first start has no `/disk`
+  (disk 0 is empty until RESTART TEST part 1) – hence the RAM disks (agreed with Dawid).
+- RESTART TEST: part 1 leaves `/disk/.~0123456789abcdef.dsotmp` and a look-alike (`…abcdeg…`); part 2's 2/7 checks the
+  mount at start removed exactly that one file in one batch and kept the look-alike; `[RESULT-FS] tmp_clean_ms` – the
+  cleanup's walk at the remount after the benchmark (1000+ files).
+- abiprobe: "rename on ramfs: not supported" (both names unchanged).
+- **`tests/fs-mutants.sh`** (new, `DESO_FS_MUTANT` in `build.sh`, `--cfg fs_mutant`): a control start and 6 mutants in
+  a new phase "fs" (`opt/deso/phase` = "fs": ABI TEST, DESOFS TEST, FILE TEST alone) – `renamenoncommit`,
+  `renametwocommits`, `tmpnoclean`, `tmpcleanall`, `renameatnoright`, `tmponebatch`. Deviation from the plan: the
+  control start does not include RESTART TEST (it needs the host's NTS / TLS test servers); the mount path RESTART
+  checks is in DESOFS TEST 36 (`fs::mount_disk`), and RESTART TEST still runs in `test.sh`.
+- `kernel/fs/desofs/test_crash.rs`: the log's counters visible to `test_atomic.rs` (nothing else changed);
+  `test_write::params` public (FILE TEST formats its RAM disks with it).
+
+Docs: `docs/abi/README.md` (ABI 1.2, the rename table, durability), `docs/abi/SDK.md` (write_atomic, the note 1.2),
+`docs/abi/SYSCALLS.md` (generated), `docs/ARCHITECTURE.md`, `docs/desofs/FORMAT.md` (the reserved names),
+`docs/desofs/README.md`, `kernel/fs/desofs/README.md`, `sdk/README.md`, `docs/GUIDE.md`, `user/README.md`,
+`tests/README.md`, `tools/README.md`, `docs/RELEASE.md`, README (0.94.0, 443 tests, ABI 1.2). Tests not run yet.
+
 ## v0.93.1 — 2026-12-18 (the program library is `desolib`)
 
 The program library is renamed `libdeso` → **`desolib`** (like `desogui`, `desocrypto`, `desotls`, `desofs`). Name and

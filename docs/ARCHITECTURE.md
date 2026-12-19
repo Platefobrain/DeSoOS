@@ -877,6 +877,27 @@ execute `hlt`.
   The serial port gets the same output and does not report its size: there a line wider than the serial
   terminal wraps and its redraws mix rows (Linux keeps a size per terminal – `TIOCGWINSZ`).
 
+### What is on disk when a call returns
+
+| file system | after an operation returns | power loss during one | rename | `write_atomic` |
+|---|---|---|---|---|
+| **DeSoFS** | every operation is one transaction committed before it returns (new blocks, flush, superblock, flush; `sync` does nothing) | the state before or after the operation, never between | yes – one transaction (`SYS_RENAME` / `SYS_RENAMEAT`, ABI 1.2) | **atomic replace** |
+| **FAT32** | file and directory data written at once; FAT sectors buffered and written at the end of the operation; the device flushed only by `sync` | an in-between state is possible (e.g. a directory entry without its FAT chain) – FAT32 has no journal | **no** – `ERROR_NOT_SUPPORTED` | **refused** (`ERROR_NOT_SUPPORTED`, the target untouched) |
+| **ramfs** (`/`) | memory only | nothing is left after a restart | **no** – `ERROR_NOT_SUPPORTED` | **refused** |
+
+One `write` call writes at most 64 KiB (`MAX_IO` – a short write); `desolib` writes more in a loop and each call is its
+own DeSoFS transaction, so a plain write of a large file can be cut short by a power loss. `write_atomic` (`desolib`,
+`sdk/desolib/src/fs.rs`) is the answer: a temporary file `.~<16 hex>.dsotmp` in the target's directory (64 random bits
+from `getrandom`; an existing name → a new one, 4 tries; `stat` then `O_CREATE` – the ABI has no exclusive create),
+all of the data written into it, then `rename` over the target – one transaction. The same directory, because a
+program in the file sandbox has only a directory handle, and a rename inside one DeSoFS volume is always one
+transaction. On FAT32 / ramfs the rename is refused: the temporary file is removed and `ERROR_NOT_SUPPORTED` returned –
+no quiet fallback to a non-atomic write, and no check of the file system type beforehand (ABI 1.1 does not tell it, and
+no call is added for that – the cost is one needless write). After an error the temporary file is removed as a best
+effort; the result is always the **first** error (creating, writing, renaming), never the removal's, and
+`write_atomic_report` adds `temp_left` – the removal failed too (e.g. the volume turned read-only after a failed
+commit; a failed commit itself answers `ERROR_READ_ONLY`). Such files go at the next read-write mount (DeSoFS below).
+
 ## Hardware and data safety
 
 - **ACPI** – tables only (no AML): MADT (cores, I/O APIC), MCFG (PCIe ECAM), HPET.
@@ -2184,7 +2205,8 @@ Stage 2a (v0.61.0) writes – `vol.rs` (`Volume`, a `FileSystem`, mounted throug
   block removed (errata E4); directories reuse deleted entries and never shrink (stable readdir cursor);
 - **rename:** one commit; replaces a file or an empty directory, refuses a directory into itself, file ↔ directory,
   a non-empty target; new `rename` in the VFS (`FileSystem`, `ConcurrentFs`, `Locked`, `fs::rename`: same file system
-  only, mount points busy) – ramfs and FAT32 answer "unsupported", the kernel-shell `mv` then copies;
+  only, mount points busy) – ramfs and FAT32 answer "unsupported", the kernel-shell `mv` then copies (programs got the
+  call in v0.94.0 – below);
 - **errors:** a write or flush error, or a directory entry that does not match its node, turns the volume read-only;
   a bad data block fails that one read; allocations are fallible.
 `desofs format` writes chapter 14 (blocks 0–15 zeroed first; refuses a read-only disk and a whole disk with a
@@ -2392,6 +2414,40 @@ superblock sectors and 16 random parts (mountable, good superblock untouched, re
 in parts of 7 with 50 removes and 50 creates in between, wrong cursors refused, ramfs through the VFS. Checked by
 mutation: no data checksum, no orphan rule, no E3 pass, repair into the good slot, repair without the full check, a
 cursor that skips an entry, no cursor validation – each makes the suite fail.
+
+### Rename for programs, write_atomic, the cleanup of temporary files (v0.94.0)
+
+- **ABI 1.2:** `SYS_RENAME` (65, a path call – refused in the file sandbox) and `SYS_RENAMEAT` (66, two directory
+  handles, both `WRITE`; paths as `openat` – relative, never above the handle) call `fs::rename`. Its answers map to
+  codes through `rename_error` (`kernel/userspace/syscalls.rs`): `Unsupported` → **`ERROR_NOT_SUPPORTED`** (new, -95)
+  and `Busy` → `ERROR_BUSY`; the rest through `fs_error`, which is not changed (it gives `ERROR_IO` for those two – the
+  older calls' codes are in the 1.0 / 1.1 locks). The full table is in `docs/abi/README.md`. Both calls run without the
+  BKL (like the other path calls), heap class `gated`, 128 KiB (an estimate from unlink's 64 + mkdir's 64; control C
+  checks it in every run). `ERROR_NOT_IMPLEMENTED` keeps its one meaning ("no such call" – abigen's rule); a program
+  falls back on either (`/bin/mv`: rename first, copy + remove only on those two).
+- **The cleanup** (`kernel/fs/desofs/temp.rs`): `.~<16 lowercase hex>.dsotmp` is reserved for write_atomic's temporary
+  files (`FORMAT.md` §8 – nothing in the format changes). `fs::mount_disk` and `desofs mount` call `temp::after_mount`
+  on a freshly mounted volume before it goes into the VFS: read-write – every directory walked (a stack of directory
+  paths with listing positions, one page of 32 entries per level; DeSoFS positions stay valid while entries are removed),
+  every such **file** removed in transactions of at most 32 (`Volume::remove_batch` – one ordinary `write_op`, its bound
+  the sum of the removals' bounds; removals may use the reserve), a line `[DESOFS] disk N: removed K unfinished
+  temporary files in B batches (M ms)`; read-only – only counted (`desofs info` shows the count and the last cleanup).
+  Resumable: each batch is committed on its own, a power loss leaves the rest to the next mount, which walks again –
+  there is no "cleanup in progress" on disk. A refused batch (no space, an I/O error) stops the cleanup with a warning;
+  the mount goes on. The cost is one read of every directory block per mount (`[RESULT-FS] tmp_clean_ms` – RESTART TEST,
+  the 64 MiB test volume after the benchmark's 1000 files). Should it prove slow on large volumes: a list of temporary
+  files in the format (a later version).
+- **Tests:** DESOFS TEST 33–35 cut a recorded write_atomic (the kernel's copy in `test_atomic.rs`: create, 64 KiB
+  writes, rename – one commit each) by `test_crash.rs`'s three modes (every write point and torn superblock; 12 random
+  subsets per flush interval; a write or flush failing at each position) in six cases (the target there or not, 0 B,
+  1 B, 64 KiB + 1, 1 MiB, the temporary file in another directory); every image is mounted and cleaned as at boot and
+  must hold the old or the new contents by its generation (the rename's commit decides), the temporary file removed
+  exactly when it was committed and not renamed, exact counts. 36: 100 temporary files next to look-alike names –
+  4 batches; power loss between batches; batches of 32 where one transaction for 100 would not fit; not even one batch
+  fitting; the kernel's own mount (`fs::mount_disk`). FILE TEST 10: `/bin/renametest` through real syscalls on three
+  RAM disks (16 MiB, read-only, 64 blocks); RESTART TEST: a temporary file left before the restart is gone after it,
+  a look-alike kept. `tests/fs-mutants.sh`: 6 mutants (rename not committed, a replace as two commits, no cleanup,
+  a cleanup of every dot name, renameat without WRITE, the cleanup in one transaction).
 
 ## Cryptography – DeSoCrypto (`common/desocrypto/`)
 

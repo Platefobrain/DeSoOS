@@ -33,7 +33,7 @@ macro_rules! ensure {
 
 const TIME: u64 = 1_700_000_000;
 
-pub(super) fn params() -> Params<'static> {
+pub fn params() -> Params<'static> {
     Params { uuid: core::array::from_fn(|i| 0xA0 + i as u8), time: TIME, label: "DESOFS-FMT" }
 }
 

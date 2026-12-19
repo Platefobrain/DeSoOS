@@ -1,4 +1,4 @@
-# DeSo OS <img src="https://img.shields.io/badge/version-0.93.1-1f6feb?style=for-the-badge" alt="Version 0.93.1">
+# DeSo OS <img src="https://img.shields.io/badge/version-0.94.0-1f6feb?style=for-the-badge" alt="Version 0.94.0">
 <p>
   Written from scratch in Rust: its own boot loader, kernel, file system, TCP/IP, TLS 1.3, authenticated time and a
   graphical desktop
@@ -46,10 +46,10 @@ It has been tested in QEMU and on a real 16-thread AMD laptop with xHCI USB, an 
 | Kernel | higher-half kernel, 4-level paging, NX / SMEP, preemptive SMP scheduler (up to 16 CPUs), ring 3 processes | [ARCHITECTURE](docs/ARCHITECTURE.md) |
 | IPC and services | handles, channels, shared memory; drivers run in user space, supervised by `init` (restart with backoff, a heartbeat for hung services, `services start` / `stop`) | [ARCHITECTURE](docs/ARCHITECTURE.md#user-space-services) |
 | Permissions (DCP) | a process may do exactly what its handles allow; file and network sandboxes | [ARCHITECTURE](docs/ARCHITECTURE.md#syscalls-and-handles) |
-| ABI | ABI 1.1 – every system call and constant written down and frozen; an SDK for programs outside the repository | [abi/](docs/abi/README.md) |
+| ABI | ABI 1.2 – every system call and constant written down and frozen (1.2: rename for programs); an SDK for programs outside the repository | [abi/](docs/abi/README.md) |
 | GUI | a desktop with windows: the window service `windowd` in user space, Ctrl+Alt+F2 / F1 | [gui/](docs/gui/README.md) |
 | Sound | HD Audio driver `audiod` in user space (QEMU and Realtek ALC257 on real hardware); `tone`, `play`, `volume`, headphone jack detection, the "audio 1.0" protocol | [audio/](docs/audio/README.md) |
-| Files | VFS, ramfs, FAT32 and DeSoFS – its own copy-on-write file system with SHA-256 over every block and snapshots | [desofs/](docs/desofs/README.md) |
+| Files | VFS, ramfs, FAT32 and DeSoFS – its own copy-on-write file system with SHA-256 over every block, snapshots, atomic rename and safe file replacement (`write_atomic`) | [desofs/](docs/desofs/README.md) |
 | Hardware | ACPI, PCI, NVMe, virtio-blk, GPT, USB xHCI (keyboard, mouse, sticks, hubs) | [ARCHITECTURE](docs/ARCHITECTURE.md#usb) |
 | DMA isolation | AMD-Vi IOMMU: a service's device reaches only its own buffers | [iommu/](docs/iommu/README.md) |
 | Network | Intel e1000/e1000e, Realtek RTL8111/8168; ARP, IPv4, ICMP, UDP, DHCP, DNS, TCP | [ARCHITECTURE](docs/ARCHITECTURE.md#network) |
@@ -58,7 +58,7 @@ It has been tested in QEMU and on a real 16-thread AMD laptop with xHCI USB, an 
 | Time | authenticated time with NTS from three operators, the last known good time | [time/](docs/time/README.md) |
 | Packages | `desopkg` – signed programs from DecodeSoft's repository | [pkg/](docs/pkg/README.md) |
 | Kernel heap | every system call has a heap class; gated calls reserve their quota first, waiting calls hold none, every run is checked against the quotas – no program can use up the kernel heap | [SECURITY](docs/SECURITY.md) |
-| Tests | 52 self-test suites, 438 tests, stress and soak tests, in QEMU or on real hardware | [tests/](tests/README.md) |
+| Tests | 52 self-test suites, 443 tests, stress and soak tests, in QEMU or on real hardware | [tests/](tests/README.md) |
 
 ## Quick start
 

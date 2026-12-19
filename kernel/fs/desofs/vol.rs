@@ -450,6 +450,47 @@ impl Volume {
         if self.ro.is_some() { Err(FsError::ReadOnly) } else { Ok(()) }
     }
 
+    /// New blocks removing `paths` in one transaction may need (each removal's own bound
+    /// added up – removals in one directory share blocks, so this is an upper bound).
+    fn remove_batch_bound(tx: &mut Tx, paths: &[String]) -> R<u64> {
+        let mut need = 0u64;
+        for p in paths {
+            let (_, _, loc) = tx.lookup(p)?;
+            let pd = match loc {
+                Some((pn, _, _)) => tx.get_node(pn)?.map(|b| b.depth()).unwrap_or(0),
+                None => 0,
+            };
+            need = need.saturating_add(tx.dir_cost(pd) + 2 * tx.node_cost());
+        }
+        Ok(need)
+    }
+
+    /// Removes files `paths` in ONE transaction (all or nothing) – the cleanup of unfinished
+    /// temporary files (temp.rs) works in batches of these.  Space as for any removal (the
+    /// reserve may be used: it frees space).
+    pub fn remove_batch(&mut self, paths: &[String]) -> R<()> {
+        self.write_op(
+            |tx| Ok((Self::remove_batch_bound(tx, paths)?, true)),
+            |tx| {
+                for p in paths {
+                    tx.remove(p)?;
+                }
+                Ok(())
+            },
+        )
+    }
+
+    /// Tests: the blocks `remove_batch(paths)` would ask for (its bound + the new root block).
+    #[cfg(selftest)]
+    pub fn remove_batch_need(&mut self, paths: &[String]) -> R<u64> {
+        self.read_op(|tx| Self::remove_batch_bound(tx, paths)).map(|n| n + 1)
+    }
+
+    /// A snapshot view (not the live volume).
+    pub fn is_view(&self) -> bool {
+        self.view.is_some()
+    }
+
     /// Runs a writing operation as one transaction.
     fn write_op<T>(&mut self, bound: impl FnOnce(&mut Tx) -> R<(u64, bool)>, op: impl FnOnce(&mut Tx) -> R<T>) -> R<T> {
         self.check_writable()?;
@@ -1955,18 +1996,32 @@ impl FileSystem for Volume {
         )
     }
     fn rename(&mut self, from: &str, to: &str) -> R<()> {
-        self.write_op(
-            |tx| {
-                let (_, _, loc) = tx.lookup(from)?;
-                let sd = match loc {
-                    Some((pn, _, _)) => tx.get_node(pn)?.map(|p| p.depth()).unwrap_or(0),
-                    None => 0,
-                };
-                let (_, dpb, _) = tx.parent_of(to)?;
-                Ok((tx.dir_cost(sd) + 2 * tx.dir_cost(dpb.depth()) + 3 * tx.node_cost(), true))
-            },
-            |tx| tx.rename(from, to),
-        )
+        // Mutant (fs-mutants.sh): the rename works on the tree but is never committed.
+        #[cfg(fs_mutant = "renamenoncommit")]
+        return self.read_op(|tx| tx.rename(from, to));
+        #[cfg(not(fs_mutant = "renamenoncommit"))]
+        {
+            // Mutant: a replace as two commits – the target removed first, then the rename.
+            #[cfg(fs_mutant = "renametwocommits")]
+            {
+                let file = |v: &mut Volume, p: &str| matches!(v.stat(p), Ok(m) if m.kind == FileType::File);
+                if from != to && file(self, from) && file(self, to) {
+                    self.remove(to)?;
+                }
+            }
+            self.write_op(
+                |tx| {
+                    let (_, _, loc) = tx.lookup(from)?;
+                    let sd = match loc {
+                        Some((pn, _, _)) => tx.get_node(pn)?.map(|p| p.depth()).unwrap_or(0),
+                        None => 0,
+                    };
+                    let (_, dpb, _) = tx.parent_of(to)?;
+                    Ok((tx.dir_cost(sd) + 2 * tx.dir_cost(dpb.depth()) + 3 * tx.node_cost(), true))
+                },
+                |tx| tx.rename(from, to),
+            )
+        }
     }
     fn stats(&mut self) -> Option<FsStats> {
         let usable = self.free.saturating_sub(self.reserve());

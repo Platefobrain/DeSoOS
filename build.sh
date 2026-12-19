@@ -98,6 +98,19 @@ if [ -n "${DESO_MEM_MUTANT:-}" ]; then
   MEM_MUTANT_CFG=(--cfg "mem_mutant=\"$DESO_MEM_MUTANT\"")
 fi
 MEM_MUTANT_CHECK='cfg(mem_mutant, values("noadmit", "noreserve", "leakreserve", "doublerelease", "ungated", "smallquota", "sleepheld", "bigbounded", "holdwait", "nolargepath", "leaklarge", "noflush", "freebeforeflush", "noguard", "doublecount", "flushlocked", "noalign", "norollback", "budgetskip"))'
+# DESO_FS_MUTANT (tests/fs-mutants.sh): one rule of rename / write_atomic / the cleanup of its
+# temporary files switched off – only with --selftest, only a known name; the kernel gets it.
+FS_MUTANT_CFG=()
+FS_MUTANTS="renamenoncommit renametwocommits tmpnoclean tmpcleanall renameatnoright tmponebatch"
+if [ -n "${DESO_FS_MUTANT:-}" ]; then
+  case " $FS_MUTANTS " in
+    *" $DESO_FS_MUTANT "*) ;;
+    *) echo "DESO_FS_MUTANT: one of $FS_MUTANTS (got: $DESO_FS_MUTANT)"; exit 1 ;;
+  esac
+  [ "$MODE" = "selftest" ] || { echo "DESO_FS_MUTANT only with --selftest"; exit 1; }
+  FS_MUTANT_CFG=(--cfg "fs_mutant=\"$DESO_FS_MUTANT\"")
+fi
+FS_MUTANT_CHECK='cfg(fs_mutant, values("renamenoncommit", "renametwocommits", "tmpnoclean", "tmpcleanall", "renameatnoright", "tmponebatch"))'
 # DESO_AUDIO_MUTANT (tests/audio-mutants.sh): one rule of the sound service switched off – only
 # with --selftest, only a known name; audiod gets it.
 AUDIO_MUTANT_CFG=()
@@ -392,12 +405,14 @@ rustc \
   --check-cfg "$IOMMU_MUTANT_CHECK" \
   --check-cfg "$GUI_MUTANT_CHECK" \
   --check-cfg "$MEM_MUTANT_CHECK" \
+  --check-cfg "$FS_MUTANT_CHECK" \
   --cfg desocrypto_no_simd \
   "${SELFTEST_CFG[@]}" \
   "${RELIAB_CFG[@]}" \
   "${IOMMU_MUTANT_CFG[@]}" \
   "${GUI_MUTANT_CFG[@]}" \
   "${MEM_MUTANT_CFG[@]}" \
+  "${FS_MUTANT_CFG[@]}" \
   -o build/kernel.elf \
   kernel/kernel.rs
 

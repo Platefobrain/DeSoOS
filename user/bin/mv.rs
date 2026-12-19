@@ -1,4 +1,6 @@
-// mv <source> <target> – moves a file (copy + delete; also between / and /disk).
+// mv <source> <target> – moves a file: one rename on the same file system (DeSoFS: one
+// transaction, nothing copied); a copy + delete only where rename is not supported (between / and
+// /disk, FAT32, the RAM file system – or a system before ABI 1.2).
 #![no_std]
 #![no_main]
 
@@ -30,6 +32,15 @@ fn main(args: deso::Args) -> i32 {
             return 1;
         }
         _ => {}
+    }
+    let to = copy::target(src, dst);
+    match deso::rename(src, &to) {
+        0 => return 0,
+        deso::ERROR_NOT_SUPPORTED | deso::ERROR_NOT_IMPLEMENTED => {}
+        e => {
+            eprintln!("mv: {} -> {}: {}", src, to, deso::strerror(e));
+            return 1;
+        }
     }
     if let Err(e) = copy::copy_file(src, dst) {
         eprintln!("mv: {}", e);

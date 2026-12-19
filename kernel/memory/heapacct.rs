@@ -763,8 +763,9 @@ pub fn over_quota(nr: usize, need: u64) -> bool {
 /// control C names the row, these lines name the call.
 const OVER_CALLS: usize = 8;
 const OVER_LEN: usize = 200;
-static OVER: crate::sched::spin::SpinLock<([[u8; OVER_LEN]; OVER_CALLS], [u8; OVER_CALLS], usize)> =
-    crate::sched::spin::SpinLock::new("heapacct over", crate::sched::spin::level::HEAPACCT, ([[0; OVER_LEN]; OVER_CALLS], [0; OVER_CALLS], 0));
+/// Irq: noted from calls with and without the BKL.
+static OVER: crate::sched::spin::IrqSpinLock<([[u8; OVER_LEN]; OVER_CALLS], [u8; OVER_CALLS], usize)> =
+    crate::sched::spin::IrqSpinLock::new("heapacct over", crate::sched::spin::level::HEAPACCT, ([[0; OVER_LEN]; OVER_CALLS], [0; OVER_CALLS], 0));
 
 pub fn over_room() -> bool {
     OVER.lock().2 < OVER_CALLS

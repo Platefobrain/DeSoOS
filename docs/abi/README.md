@@ -6,7 +6,7 @@ later systems without being rebuilt (programs live on `/disk/bin` since v0.80; p
 | File | What |
 |---|---|
 | [`abi/abi.toml`](../../abi/abi.toml) | **the one source of truth** – every system call (number, arguments in order with types, result, errors, rights, status, since, how it is tested) and every constant (errors, handle kinds and rights, flags, slots, loader limits) |
-| [`abi/abi-1.0.lock`](../../abi/abi-1.0.lock), [`abi/abi-1.1.lock`](../../abi/abi-1.1.lock) | the frozen ABI 1.0 and 1.1 – one readable line per entry with its SHA-256, and a total; written once, never edited (1.1's lock holds 1.0's entries unchanged plus the new ones) |
+| [`abi/abi-1.0.lock`](../../abi/abi-1.0.lock), [`abi/abi-1.1.lock`](../../abi/abi-1.1.lock), [`abi/abi-1.2.lock`](../../abi/abi-1.2.lock) | the frozen ABI 1.0, 1.1 and 1.2 – one readable line per entry with its SHA-256, and a total; written once, never edited (each lock holds the previous one's entries unchanged plus the new ones) |
 | [`SYSCALLS.md`](SYSCALLS.md) | the system calls and constants for people – generated |
 | `sdk/desolib/src/abi.rs` | the constants of the program library `desolib` – generated; the library defines no other public constant |
 | `kernel/userspace/abi_generated.rs` | the kernel's half of ABI TEST: the rights table as text and every constant with its kernel path – generated |
@@ -17,6 +17,68 @@ later systems without being rebuilt (programs live on `/disk/bin` since v0.80; p
 | [`tools/abigen.py`](../../tools/abigen.py) | checks the description, generates the three files, guards the locks; Python 3 standard library only |
 
 Never edit a generated file – change `abi/abi.toml` and run `python3 tools/abigen.py`.
+
+## ABI 1.2 – rename (v0.94)
+
+ABI 1.2 = ABI 1.1 with additions only – a 1.0 or 1.1 program runs unchanged. New:
+
+- **`SYS_RENAME`** (65: `from`, `from_len`, `to`, `to_len`) – moves / renames a file or a directory in one step on the
+  same file system; a path call (refused in the file sandbox). On DeSoFS one transaction: an existing file at `to` –
+  or an empty directory, for a directory – is replaced in that same transaction, so after a power loss there is the old
+  name or the new one, never neither;
+- **`SYS_RENAMEAT`** (66: `from_dir`, `from`, `from_len`, `to_dir`, `to`, `to_len`) – the same inside two directory
+  handles (both need `WRITE`; the paths are relative and never climb above their handle, as `openat`) – for a program
+  in the file sandbox;
+- **`ERROR_NOT_SUPPORTED`** (-95, Unix `EOPNOTSUPP`) – the file system cannot do it: rename on FAT32 or the RAM file
+  system (`/`), or across two file systems. A program treats it as a system before 1.2 (`ERROR_NOT_IMPLEMENTED`):
+  it falls back (`mv` copies and removes). `ERROR_NOT_IMPLEMENTED` keeps its one meaning – "no such call";
+- in `desolib`: `rename`, `renameat`, and **`write_atomic` / `write_atomic_at`** (with `_report` variants) – a file
+  replaced so that a power loss leaves the old contents or the new, whole (below, "What is on disk when a call
+  returns").
+
+| rename | DeSoFS | error | code |
+|---|---|---|---|
+| a file to a new name (same or another directory) | moved, one transaction | – | 0 |
+| a file onto an existing file | replaced: the target goes in the **same** transaction | – | 0 |
+| a file onto an existing directory | refused | `IsADirectory` | `ERROR_IS_DIRECTORY` |
+| a directory onto an existing file | refused | `NotADirectory` | `ERROR_NOT_DIRECTORY` |
+| a directory onto an empty directory | replaced (the empty target goes in the same transaction) | – | 0 |
+| a directory onto a non-empty directory | refused | `NotEmpty` | `ERROR_NOT_EMPTY` |
+| a directory into itself or below | refused (the parent chain is checked) | `InvalidName` | `ERROR_INVALID_ARGUMENT` |
+| a name onto itself (the same node) | nothing, success | – | 0 |
+| no source / no target directory | refused | `NotFound` | `ERROR_NOT_FOUND` |
+| a mount point or `/` | refused | `Busy` | `ERROR_BUSY` |
+| two file systems, ramfs, FAT32 | refused | `Unsupported` | `ERROR_NOT_SUPPORTED` |
+| a sealed node, `/.deso` | refused | `Immutable` / `Reserved` | `ERROR_NOT_PERMITTED` |
+| a read-only volume | refused | `ReadOnly` | `ERROR_READ_ONLY` |
+| no space for the transaction | refused, nothing changed | `NoSpace` | `ERROR_NO_SPACE` |
+
+`Busy` and `Unsupported` are mapped by the two new calls themselves; the older calls keep `ERROR_IO` for them (their
+codes are in the 1.0 / 1.1 locks). A rename may use the volume's reserve (it frees space), so on DeSoFS it runs out of
+space only on a volume full to the last blocks. Tests: FILE TEST 10/10 (`/bin/renametest` – every row with its code,
+`renameat` with two handles and without `WRITE`, a sandboxed child, `write_atomic`, `mv`), DESOFS TEST 33–36 (power
+loss), abiprobe ("rename on ramfs: not supported", the gate of `renameat`); the argument order of both calls is
+FILE TEST's (`order = "FILE TEST: renametest"` – abiprobe runs on the RAM file system, where no rename succeeds).
+
+Programs built with today's `desolib` carry the note 1.2 – a 1.1 system refuses them with `ERROR_ABI` ("needs DeSo OS
+ABI 1.2, this system 1.1"); programs built for 1.0 and 1.1 run on 1.2.
+
+## What is on disk when a call returns
+
+| file system | after an operation returns | power loss during one | rename | `write_atomic` |
+|---|---|---|---|---|
+| **DeSoFS** | every operation is one transaction committed before it returns (blocks, flush, superblock, flush; `sync` does nothing) | the state before or after the operation, never between | yes, one transaction | **atomic replace** |
+| **FAT32** | file and directory data written at once; FAT sectors buffered and written at the end of the operation; the device flushed only by `sync` | an in-between state is possible (e.g. a directory entry without its FAT chain) – FAT32 has no journal | **no** (`ERROR_NOT_SUPPORTED`) | **refused** |
+| **ramfs** (`/`) | memory only | nothing is left after a restart | **no** | **refused** |
+
+One `write` writes at most 64 KiB (`MAX_IO`, a short write); `desolib` writes more in a loop – each call is its own
+transaction, so a plain write of a large file can be cut short by a power loss.  `write_atomic(path, data)` writes a
+temporary file `.~<16 hex digits>.dsotmp` in the target's directory and renames it over the target in one transaction;
+on FAT32 and ramfs the rename is refused, the temporary file removed and `ERROR_NOT_SUPPORTED` returned with the target
+untouched (no silent fallback to a plain write). The error is always the first one (creating, writing or renaming the
+temporary file) – never the removal's after it; `write_atomic_report` also says whether a temporary file was left (its
+removal failed too, e.g. on a volume that turned read-only). Such files are removed when the volume is next mounted
+read-write (the name is reserved – [FORMAT.md](../desofs/FORMAT.md)).
 
 ## ABI 1.1 – the first minor (v0.86)
 
@@ -62,11 +124,11 @@ and the same rule – only additions within a major ([SERVICES.md](SERVICES.md))
 ## The program library and the ABI note
 
 Every program links to **`desolib`** (`sdk/desolib`, one crate): modules `sys` (the raw system call, start and end,
-processes, memory, keys, the heap, output), `errors`, `handles`, `fs`, `chan`, `svc`, `net`, `time`, `dev`, `screen`
-(ABI 1.1), and
+processes, memory, keys, the heap, output), `errors`, `handles`, `fs` (rename and `write_atomic`: ABI 1.2), `chan`,
+`svc`, `net`, `time`, `dev`, `screen` (ABI 1.1), and
 `abi` – the constants, generated from `abi/abi.toml`; everything is also at the crate root (`deso::open`,
 `deso::ERROR_NOT_FOUND`). The library defines no constant of its own (the host test refuses one). `unstable`
-(`--cfg feature="unstable"`) promises nothing and is empty in 1.0 and 1.1.
+(`--cfg feature="unstable"`) promises nothing and is empty in 1.0, 1.1 and 1.2.
 
 The library puts **an ABI note** into every program, and `sdk/desolib/link.ld` gives it its own `PT_NOTE` header (in
 the read-only segment; `strip` keeps it):
@@ -83,7 +145,7 @@ The kernel reads it from the program headers alone, before anything is mapped:
 |---|---|
 | no `DeSo` note of type 1 | a program from before ABI 1.0 – runs as 1.0 |
 | exactly one valid note, the same major, minor ≤ the system's | runs |
-| a newer minor / another major | refused: `ERROR_ABI`, "needs DeSo OS ABI 1.3, this system 1.1" |
+| a newer minor / another major | refused: `ERROR_ABI`, "needs DeSo OS ABI 1.3, this system 1.2" |
 | flags ≠ 0 | refused (`ERROR_ABI`) |
 | the note twice (also in two `PT_NOTE`s) | refused (`ERROR_ABI`) |
 | a damaged note – ours or another owner's: a length past its `PT_NOTE`, bytes left over, our note with `descsz` ≠ 8 | refused (`ERROR_ABI`) |
@@ -101,8 +163,8 @@ order of headers and sections in the file does not matter. The loader also refus
 1. **Within one major version only add.** Nothing is renumbered, changed or removed: not a number, an argument (its
    position, name or type), a right, a constant's type or value, whether a call names a path. A call that should go
    becomes `status = "deprecated"` and keeps working until the next major version.
-2. **Every addition is a new minor version.** The new entry gets `since = "1.1"` (the next minor), `[abi] version`
-   becomes `"1.1"`, and `python3 tools/abigen.py --new-lock` writes `abi/abi-1.1.lock`. The ABI version is not the
+2. **Every addition is a new minor version.** The new entry gets `since = "1.3"` (the next minor), `[abi] version`
+   becomes `"1.3"`, and `python3 tools/abigen.py --new-lock` writes `abi/abi-1.3.lock`. The ABI version is not the
    DeSo OS version.
 3. **Locks are never rewritten.** `--new-lock` refuses an existing lock and refuses to write a new one while an older
    lock fails – a lock update can never approve a break. Every lock is checked on every test run.
@@ -144,12 +206,13 @@ ABI 1.0 lock: FAILED (1 changes)
 
 1. The kernel: the call in `kernel/userspace/syscalls.rs` (a new number = the next free one), its row in
    `kernel/userspace/sysrights.rs`.
-2. `abi/abi.toml`: a `[[syscall]]` with `since = "1.1"`, its arguments, errors, `handles` (the same as the row),
+2. `abi/abi.toml`: a `[[syscall]]` with `since = "1.3"` (the next minor), its arguments, errors, `handles` (the same as the row),
    `test_class`, `test`, `order` and `heap` (+ `heap_max` – measured: `tests/memcal.sh`, `[MEM-CAL]` held × 1.5);
-   `[abi] version = "1.1"`.
-3. `python3 tools/abigen.py` (the generated files), `python3 tools/abigen.py --new-lock` (`abi/abi-1.1.lock`).
+   `[abi] version = "1.3"`.
+3. `python3 tools/abigen.py` (the generated files), `python3 tools/abigen.py --new-lock` (`abi/abi-1.3.lock`).
 4. The library wrapper in the fitting module of `sdk/desolib/src/` and a probe in `user/tests/abiprobe.rs` (with an
-   argument-order case `p.order("SYS_...", ...)` for 2 or more arguments).
+   argument-order case `p.order("SYS_...", ...)` for 2 or more arguments – or, when no call can succeed on the RAM file
+   system abiprobe runs on, `order = "<SUITE> TEST: <program>"`, as `SYS_RENAME` in 1.2).
 5. `tests/test.sh` – the host checks and ABI TEST must pass.
 
 ## Tests
@@ -161,14 +224,14 @@ ABI 1.0 lock: FAILED (1 changes)
 | 1 locks | every `abi/abi-*.lock` is intact (each line's SHA-256 and the total) and matches the description – the human diff above on any difference; every frozen SDK `sdk/compat/abi-X.Y` equals its `sdk/compat/abi-X.Y.lock` file by file (`COMPAT CHANGED / ADDED / REMOVED: …`) |
 | 2 description | `abi.toml` is complete: no holes in the numbers, every argument typed, handle arguments match the rights rows, errors are `ERROR_*` constants, every stable entry has a test, every call with 2 or more arguments says where its argument order is tested, no value outside its type; every call has a heap class by rule 6 and the `bounded` sum is at most 4 MiB |
 | 3 generator | two runs give the same bytes, and they are the files in the tree |
-| 4 code = description | the syscall numbers in `kernel/userspace/syscalls.rs`; the argument registers each dispatch arm reads = the number of arguments; `desolib` defines no constant by hand (only the generated `abi.rs`) and re-exports `abi`; every test and order reference points at something that exists (probe label, suite, a program the suite runs that calls the function, a `p.order` case) |
-| 5 mutations | 34 changes, each must be caught: renumbered call, arguments swapped, argument type changed / added, right changed, error value changed, entry removed, added without a new minor, added as the next minor (1.2) without its lock, a line of the 1.1 lock edited, an entry of 1.1 renumbered, a hole in the numbers, an entry without a test, a test that does not exist, a suite that does not exist, a suite that does not run the program, a program that does not call the function, a 2-argument call without `order`, an order case missing in abiprobe, a lock line edited / removed, a generated file edited, a constant copied by hand into the library, a library constant not described, the library not re-exporting `abi`, the kernel renumbered, the kernel reading another argument, a file of the frozen SDK or its program edited, its lock edited, a `gated` call without `ERROR_OUT_OF_MEMORY`, a call without `heap`, a `none` call with `heap_max`, a `bounded` quota that puts the sum over 4 MiB |
+| 4 code = description | the syscall numbers in `kernel/userspace/syscalls.rs`; the argument registers each dispatch arm reads = the number of arguments; `desolib` defines no constant by hand (only the generated `abi.rs`) and re-exports `abi`; every test and order reference points at something that exists (probe label, suite, a program the suite runs that calls the function, a `p.order` case); the package format's `SYSTEM_ABI` (`tools/desopkg.py`, `user/lib/pkgfmt.rs` – which programs a package may carry) = `abi.toml`'s version |
+| 5 mutations | 36 changes, each must be caught: renumbered call, arguments swapped, argument type changed / added, right changed, error value changed, entry removed, added without a new minor, added as the next minor (1.3) without its lock, a line of the 1.1 lock edited, an entry of 1.1 renumbered, a hole in the numbers, an entry without a test, a test that does not exist, a suite that does not exist, a suite that does not run the program, a program that does not call the function, a 2-argument call without `order`, an order case missing in abiprobe, a lock line edited / removed, a generated file edited, a constant copied by hand into the library, a library constant not described, the library not re-exporting `abi`, the kernel renumbered, the kernel reading another argument, a file of the frozen SDK or its program edited, its lock edited, a `gated` call without `ERROR_OUT_OF_MEMORY`, a call without `heap`, a `none` call with `heap_max`, a `bounded` quota that puts the sum over 4 MiB, `SYSTEM_ABI` of the package tool / library left on the old ABI |
 
 ABI TEST in QEMU is the kernel's half: `1/3` the kernel's rights table (`sysinfo rights`) byte for byte, the table's size,
 the reserved numbers without a row, every syscall number and constant value through its kernel path, and the kernel's
 gate itself (`sysrights::check_with`) on every handle argument of every row in turn – the others valid, this one
 missing or of a wrong kind (`ERROR_INVALID_HANDLE`), short of each right it needs or of a condition's right
-(`ERROR_ACCESS_DENIED`), all valid (passes): every handle argument of every row (36 in 1.1); and the generated heap
+(`ERROR_ACCESS_DENIED`), all valid (passes): every handle argument of every row (38 in 1.2); and the generated heap
 table (`HEAP_CLASS`, `HEAP_MAX_KIB`) keeps rule 6 and the `bounded` sum – the kernel's own check at start; `2/3` `/bin/abiprobe` – built on the
 generated constants, it puts a handle that does not exist into the first handle argument of every row
 (`ERROR_INVALID_HANDLE` – the later handles of a row, e.g. `SYS_BLK_ATTACH`'s channel and buffer, are reached only with
@@ -177,9 +240,9 @@ real handles before them, which a program cannot get, so 1/3 does them), uses a 
 ordinary calls with known results, a child that exits with 7, and the argument order of the 32 calls `abi.toml` gives
 to it – the kernel checks every one printed "abiprobe: order ok" and that abiprobe left none of its directories behind
 (it removes them before and after its cases, whatever they gave); `3/3` the ABI note – every `/bin` program carries
-this system's ABI (1.1), 33 hand-built ELF files (every row of the table above, 1.0 and this system's minor, the note at
+this system's ABI (1.2), 33 hand-built ELF files (every row of the table above, 1.0 and this system's minor, the note at
 the end of the file and before the code, between foreign notes), overlapping segments, and through `exec`: a 1.0
-program, one of this system's minor and one without a note run, one of the next minor (1.2) is refused with
+program, one of this system's minor and one without a note run, one of the next minor (1.3) is refused with
 `ERROR_ABI` and the reason.
 
 The screen calls of ABI 1.1 have SCREEN TEST (`/bin/screentest` through the real init – the handle, drawing, the

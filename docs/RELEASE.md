@@ -102,15 +102,18 @@ timings move by ±15% from run to run on the same build).
 - power loss is tested on RAM disks that model a disk cache (anything since the last flush may or may not land, in
   any order, by 512-byte sector); a disk that ignores flushes or lies about them is not covered – no file system
   can be; the random draws use a fixed seed (the same images every run)
-- only disk 0 is mounted at start (`/disk`); other disks by hand (`desofs mount` → `/desofs`); `rename` exists for
-  the kernel (VFS, kernel-shell `mv`), not yet as a syscall – the user-space `mv` still copies
+- only disk 0 is mounted at start (`/disk`); other disks by hand (`desofs mount` → `/desofs`); `rename` (ABI 1.2)
+  only within one DeSoFS volume – FAT32 and ramfs cannot (`ERROR_NOT_SUPPORTED`), `mv` copies there, and `/bin/mv`
+  still refuses to move a directory; `write_atomic` is atomic only on DeSoFS (refused elsewhere)
+- the cleanup of `write_atomic`'s temporary files reads every directory block at every read-write mount (no list of
+  them on the disk) – measured on the 64 MiB test volume only (`tmp_clean_ms`)
 - every operation still walks the path from the root and finds a name by reading the directory block by block (35
   block reads to read a small file, 58 to create one); the block cache (v0.69.0) saves the disk reads but not the
   SHA-256 of each block (checked on every hit too) – a cache of looked-up names and nodes would save both (not
   done: it needs invalidation on every change); the cache cannot see a disk block that goes bad after it was
   cached until the copy leaves the cache – `desofs check` reads the disk itself
 - every operation is its own commit (2 flushes): a `write_file` is truncate + write = two commits, so a power loss
-  between them leaves an empty file – safe replacement is write to a new file + `rename`
+  between them leaves an empty file – safe replacement is `write_atomic` (a temporary file + `rename`, v0.94.0)
 - format 1: volumes up to 64 GiB (the map of the walk needs 18 MiB there); linear directory search; no hard links,
   no preallocation
 - the walk re-reads metadata shared between roots instead of storing pointers; inside later roots (snapshots, the
@@ -326,6 +329,35 @@ timings move by ±15% from run to run on the same build).
 - soak leak checks compare kernel counters and handle counts at checkpoints (with tolerances: free frames 1 MiB,
   kernel heap 512 KiB, the console scrollback counted apart) – no per-allocation tracking like kmemleak; a slow leak
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
+
+---
+
+## v0.94.0 — 2026-12-19
+
+**Status: rename for programs (ABI 1.2: `SYS_RENAME`, `SYS_RENAMEAT`, `ERROR_NOT_SUPPORTED`), `write_atomic` in
+desolib, the cleanup of its temporary files at mount, `mv` by rename; a stronger pattern in the two-writer pipe test.**
+
+### Tests
+
+| | Machine | Suites | Time |
+|---|---|---|---|
+| TCG | QEMU q35, 4 CPUs, 512 MiB, `-accel tcg,thread=multi -cpu max` | 52/52, **443 tests PASS**, restart, USB restart, one stick, short soak PASS | 823 s (restart 26 s, soak 130 s) |
+| KVM | QEMU q35, 4 CPUs, 512 MiB, `-accel kvm -cpu host` | 52/52, **443 tests PASS**, restart, USB restart, one stick, short soak PASS | 678 s (restart 14 s, soak 126 s) |
+
+- `tests/fs-mutants.sh` (KVM): control ABI 3/3, DESOFS 36/36, FILE 10/10; **6/6 mutants caught** (renamenoncommit,
+  renametwocommits, tmpnoclean, tmpcleanall, renameatnoright, tmponebatch).
+- `tests/sdk-test.sh` 18/18 (programs with the note 1.2; the frozen SDK of ABI 1.0 builds and runs),
+  `tests/pkg-test.sh` 6/6 (196 + 279 checks, 4 power losses), `tests/repo-build-test.sh` 12/12,
+  `abigen.py --test` 36/36 with locks 1.0, 1.1 and 1.2. `mem-mutants.sh` and `iommu-mutants.sh` not run for this
+  version (no change in their code; the only kernel heap change is the lock kind of the over-quota list).
+- The first runs found, before this result (all in the CHANGELOG): the package format's `SYSTEM_ABI` left at 1.1
+  (the build stopped), the 16 KiB quota of `openat` against a DeSoFS create (25 696 B) and the lock "heapacct over"
+  taken with and without the BKL, the package `witaj` still on `libdeso` since v0.93.1.
+- New figure: `[RESULT-FS] tmp_clean_ms` – the cleanup's walk of the 64 MiB test volume at a mount after the
+  benchmark's 1000 small files (RESTART TEST 7/7): **445 ms (TCG), 107 ms (KVM)**, 0 files removed.
+- `[RESULT-MEM]`: `quota_ok=yes` both; `large_live_max_kib` 47 600 / 47 712 – 21 504 in the first runs of this
+  version, which ran DESOFS TEST 33–36 too; the cause is not known yet (within the limit, `large_fallbacks=4` as
+  before). KVM `fact_user_ns` 3 654 545 (one sample; ~94 000 on TCG).
 
 ---
 

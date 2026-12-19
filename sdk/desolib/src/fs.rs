@@ -148,3 +148,190 @@ pub fn unlink(path: &str) -> i64 {
         None => r,
     }
 }
+
+// ------------------------------------------------------------
+// Rename (ABI 1.2)
+// ------------------------------------------------------------
+
+/// Renames / moves `from` to `to` in one step on the same file system: on DeSoFS one
+/// transaction – an existing file at `to` (or an empty directory, for a directory) is replaced
+/// in it, so after a power loss there is either the old or the new name, never neither.
+/// ERROR_NOT_SUPPORTED: FAT32, the RAM file system (`/`), or two file systems – copy instead
+/// (as `mv` does); a system before ABI 1.2 answers ERROR_NOT_IMPLEMENTED, the same case for a
+/// program.  In the file sandbox relative paths go into the directory handle given to the
+/// program (`renameat`).
+pub fn rename(from: &str, to: &str) -> i64 {
+    let r = syscall6(SYS_RENAME, from.as_ptr() as u64, from.len() as u64, to.as_ptr() as u64, to.len() as u64, 0, 0);
+    if r == ERROR_ACCESS_DENIED && !from.starts_with('/') && !to.starts_with('/') {
+        if let Some(d) = find_dir() {
+            return renameat(d, from, d, to);
+        }
+    }
+    r
+}
+
+/// `rename` inside directory handles (both need WRITE); the paths are relative to their handle
+/// and never leave it.
+pub fn renameat(from_dir: u64, from: &str, to_dir: u64, to: &str) -> i64 {
+    syscall6(SYS_RENAMEAT, from_dir, from.as_ptr() as u64, from.len() as u64, to_dir, to.as_ptr() as u64, to.len() as u64)
+}
+
+// ------------------------------------------------------------
+// Replacing a file safely (write_atomic)
+// ------------------------------------------------------------
+
+/// Why `write_atomic_report` failed: the first error (of creating the temporary file, writing
+/// it or the rename), never the error of removing the temporary file after it; `temp_left`:
+/// that removal did not work either, so a temporary file (`.~<16 hex>.dsotmp` next to the
+/// target) is still there – the target is untouched all the same, and the next read-write mount
+/// of the volume removes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AtomicError {
+    pub error: i64,
+    pub temp_left: bool,
+}
+
+/// Where the file is: a path, or a name inside a directory handle.
+#[derive(Clone, Copy)]
+enum Place {
+    Path,
+    Dir(u64),
+}
+
+/// Longest path a call takes.
+const PATH_MAX: usize = 255;
+/// `.~` + 16 hex digits + `.dsotmp`.
+const TEMP_LEN: usize = 25;
+
+/// The temporary name for `target` in `buf`: the target's directory part, then
+/// `.~<16 hex>.dsotmp`.
+fn temp_name<'a>(target: &str, rnd: u64, buf: &'a mut [u8; PATH_MAX]) -> Result<&'a str, i64> {
+    let dir = match target.rfind('/') {
+        Some(i) => &target[..i + 1],
+        None => "",
+    };
+    if dir.len() + TEMP_LEN > PATH_MAX {
+        return Err(ERROR_INVALID_ARGUMENT);
+    }
+    buf[..dir.len()].copy_from_slice(dir.as_bytes());
+    let mut k = dir.len();
+    buf[k..k + 2].copy_from_slice(b".~");
+    k += 2;
+    for i in (0..16).rev() {
+        let d = ((rnd >> (i * 4)) & 15) as u8;
+        buf[k] = if d < 10 { b'0' + d } else { b'a' + d - 10 };
+        k += 1;
+    }
+    buf[k..k + 7].copy_from_slice(b".dsotmp");
+    k += 7;
+    core::str::from_utf8(&buf[..k]).map_err(|_| ERROR_INVALID_ARGUMENT)
+}
+
+fn place_stat(at: Place, p: &str) -> Result<Stat, i64> {
+    match at {
+        Place::Path => stat(p),
+        Place::Dir(d) => statat(d, p),
+    }
+}
+
+fn place_open(at: Place, p: &str, flags: u64) -> i64 {
+    match at {
+        Place::Path => open(p, flags),
+        Place::Dir(d) => openat(d, p, flags),
+    }
+}
+
+fn place_unlink(at: Place, p: &str) -> i64 {
+    match at {
+        Place::Path => unlink(p),
+        Place::Dir(d) => unlinkat(d, p),
+    }
+}
+
+fn place_rename(at: Place, from: &str, to: &str) -> i64 {
+    match at {
+        Place::Path => rename(from, to),
+        Place::Dir(d) => renameat(d, from, d, to),
+    }
+}
+
+/// Removes the temporary file after an error (a best effort): whether it is still there.
+fn drop_temp(at: Place, tmp: &str) -> bool {
+    let r = place_unlink(at, tmp);
+    r != 0 && r != ERROR_NOT_FOUND
+}
+
+fn atomic(at: Place, target: &str, data: &[u8]) -> Result<(), AtomicError> {
+    let fail = |error: i64| AtomicError { error, temp_left: false };
+    let mut buf = [0u8; PATH_MAX];
+    // 1. A new temporary file in the target's directory (a fresh random name if one exists).
+    let mut created: Option<(u64, usize)> = None;
+    for _ in 0..4 {
+        let mut r = [0u8; 8];
+        getrandom(&mut r).map_err(fail)?;
+        let tmp = temp_name(target, u64::from_le_bytes(r), &mut buf).map_err(fail)?;
+        match place_stat(at, tmp) {
+            Ok(_) => continue,
+            Err(ERROR_NOT_FOUND) => {}
+            Err(e) => return Err(fail(e)),
+        }
+        let len = tmp.len();
+        let fd = place_open(at, tmp, O_WRITE | O_CREATE | O_TRUNC);
+        if fd < 0 {
+            let tmp = core::str::from_utf8(&buf[..len]).unwrap_or("");
+            return Err(AtomicError { error: fd, temp_left: drop_temp(at, tmp) });
+        }
+        created = Some((fd as u64, len));
+        break;
+    }
+    let Some((fd, len)) = created else { return Err(fail(ERROR_ALREADY_EXISTS)) };
+    let tmp = core::str::from_utf8(&buf[..len]).unwrap_or("");
+    // 2. All of it (several writes – the name the program reads is not this one yet).
+    let mut done = 0;
+    let mut first = 0i64;
+    while done < data.len() {
+        let w = write(fd, &data[done..]);
+        if w <= 0 {
+            first = if w < 0 { w } else { ERROR_IO };
+            break;
+        }
+        done += w as usize;
+    }
+    close(fd);
+    if first != 0 {
+        return Err(AtomicError { error: first, temp_left: drop_temp(at, tmp) });
+    }
+    // 3. One rename puts it in place of the target.
+    let r = place_rename(at, tmp, target);
+    if r < 0 {
+        return Err(AtomicError { error: r, temp_left: drop_temp(at, tmp) });
+    }
+    Ok(())
+}
+
+/// Replaces (or creates) file `path` with `data` so that a power loss at any moment leaves
+/// either the old contents or the new, whole – never a part.  A temporary file in the same
+/// directory is written first and then renamed over the target in one step.  Atomic on
+/// DeSoFS; refused elsewhere: on FAT32 and the RAM file system the rename gives
+/// ERROR_NOT_SUPPORTED, the temporary file is removed and the target is untouched (no silent
+/// fallback to a plain write – call `write` for a write that is not atomic).  The error is
+/// always the first one (`write_atomic_report` also says whether a temporary file was left).
+pub fn write_atomic(path: &str, data: &[u8]) -> Result<(), i64> {
+    atomic(Place::Path, path, data).map_err(|e| e.error)
+}
+
+/// `write_atomic` with the full report of a failure.
+pub fn write_atomic_report(path: &str, data: &[u8]) -> Result<(), AtomicError> {
+    atomic(Place::Path, path, data)
+}
+
+/// `write_atomic` of `name` inside directory handle `dir` (READ and WRITE – the temporary file
+/// is checked, created, renamed and, after an error, removed through the handle).
+pub fn write_atomic_at(dir: u64, name: &str, data: &[u8]) -> Result<(), i64> {
+    atomic(Place::Dir(dir), name, data).map_err(|e| e.error)
+}
+
+/// `write_atomic_at` with the full report of a failure.
+pub fn write_atomic_at_report(dir: u64, name: &str, data: &[u8]) -> Result<(), AtomicError> {
+    atomic(Place::Dir(dir), name, data)
+}

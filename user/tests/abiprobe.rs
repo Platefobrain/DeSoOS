@@ -378,6 +378,12 @@ fn main(args: Args) -> i32 {
     let missing = b"/abiprobe-missing";
     p.err("open a missing file", sys(abi::SYS_OPEN, [missing.as_ptr() as u64, missing.len() as u64, abi::O_READ, 0, 0, 0]), abi::ERROR_NOT_FOUND);
     p.err("stat a missing file", sys(abi::SYS_STAT, [missing.as_ptr() as u64, missing.len() as u64, b, 0, 0, 0]), abi::ERROR_NOT_FOUND);
+    // rename on the RAM file system (`/`): the file system cannot – ERROR_NOT_SUPPORTED, both
+    // names as they were (the real renames: FILE TEST, /bin/renametest on DeSoFS).
+    let (ra, rb) = (b"/bin/hello", b"/bin/hello-renamed");
+    let n = sys(abi::SYS_RENAME, [ra.as_ptr() as u64, ra.len() as u64, rb.as_ptr() as u64, rb.len() as u64, 0, 0]);
+    let still = sys(abi::SYS_STAT, [ra.as_ptr() as u64, ra.len() as u64, b, 0, 0, 0]) == 0 && sys(abi::SYS_STAT, [rb.as_ptr() as u64, rb.len() as u64, b, 0, 0, 0]) == abi::ERROR_NOT_FOUND;
+    p.want("rename on ramfs: not supported", n, n == abi::ERROR_NOT_SUPPORTED && still, "ERROR_NOT_SUPPORTED, both names unchanged");
     let dir = sys(abi::SYS_DIR_OPEN, [b"/".as_ptr() as u64, 1, abi::O_READ, 0, 0, 0]);
     p.val("dir_open /", dir, true);
     if dir >= 0 {

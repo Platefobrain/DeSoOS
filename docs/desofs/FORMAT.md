@@ -234,6 +234,12 @@ never crossing a block boundary):
   reading may appear or not (also a new file in the place of a removed one); an entry that existed the whole time
   appears exactly once. No snapshot view (as in POSIX).
 - `rename` is one commit (both directories) – atomic.
+- **Reserved file names** (v0.94, nothing in the format changes): a file named `.~` + 16 lowercase hexadecimal digits +
+  `.dsotmp` (25 bytes, e.g. `.~0123456789abcdef.dsotmp`) is an unfinished temporary file of `write_atomic`
+  (`desolib`: written next to its target, then renamed over it in one commit). A read-write mount removes every
+  such file, in batches of at most 32 per commit (`kernel/fs/desofs/temp.rs`); a read-only mount only counts them
+  (`desofs info`). Only files – a directory of that name, a name with an uppercase digit, another length or another
+  ending is an ordinary name. Nothing else may use the pattern: such a file can disappear at the next mount.
 
 Conditions on directories and their relations: size a multiple of 4096, every block below the size exists; every
 occupied entry points to an existing node with the same type; the node found from directory D has parent = D (files

@@ -56,7 +56,7 @@ pub const MAX_INDEX_DAYS: u64 = 30;
 pub const DAY: u64 = 86_400;
 
 /// The ABI of the system desopkg runs on (abi/abi.toml's version; tools/desopkg.py SYSTEM_ABI).
-pub const SYSTEM_ABI: (u16, u16) = (1, 1);
+pub const SYSTEM_ABI: (u16, u16) = (1, 2);
 pub const ARCH: &str = "x86_64";
 
 /// The signed message's domain line (FORMAT.md §4).

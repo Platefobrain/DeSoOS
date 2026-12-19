@@ -424,7 +424,7 @@ programs; `run <program> <n>` starts n copies (1..16), e.g. `run xmm 16 &`.
   syscalls), ACPI, GPT, block layer, console, kernel shell, self-tests.
 - `user/` - user-space programs (`bin/` programs, `drivers/`, `services/`, `tests/` – all of them `/bin/<name>`)
   and the code they share (`lib/`).
-- `sdk/` - the SDK (copy it anywhere, `docs/abi/SDK.md`): the program library `desolib` (ABI 1.1: system calls,
+- `sdk/` - the SDK (copy it anywhere, `docs/abi/SDK.md`): the program library `desolib` (ABI 1.2: system calls,
   handles, files, channels, services, time, the screen, output) and the linker script with the ABI note – every program links to
   it –, the window library `desogui` (`sdk/desogui`: the "gui 1.0" client, drawing, the DeSo Console font – the kernel
   console takes the font from there too), two templates (a plain program, a program with a window) and `deso-build.sh`
@@ -436,7 +436,7 @@ programs; `run <program> <n>` starts n copies (1..16), e.g. `run xmm 16 &`.
 - `docs/` - documentation of the whole system: architecture, release reports, DeSoFS (`docs/desofs/FORMAT.md` – the
   on-disk format).
 - `abi/` - the ABI description `abi.toml` (system calls, handles and rights, constants, the loader's limits) and the
-  locks (`abi-1.0.lock`, `abi-1.1.lock`) that freeze it; `docs/abi/README.md`, the start contract `docs/abi/STARTUP.md`, the
+  locks (`abi-1.0.lock`, `abi-1.1.lock`, `abi-1.2.lock`) that freeze it; `docs/abi/README.md`, the start contract `docs/abi/STARTUP.md`, the
   service protocols `docs/abi/SERVICES.md`.
 - `build.sh`, `run-qemu.sh`, `make-usb.sh` - build, run in QEMU, write a USB stick.
 - `tools/` - host tools: `mkusb.py` (GPT + ESP + DeSoFS), `mkdesofs.py` (an empty DeSoFS), `abigen.py` (the ABI:

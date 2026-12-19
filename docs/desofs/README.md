@@ -14,6 +14,10 @@ What it can do (details and design in `../ARCHITECTURE.md`, section "DeSoFS"):
   superblock's whole state when one tree is damaged;
 - `desofs snapshot create / list / mount / delete / restore` – up to 31 snapshots, nothing copied when one is made;
 - power loss at any moment leaves the state before or after the last operation – never a mix;
+- `rename` (`SYS_RENAME` / `SYS_RENAMEAT`, ABI 1.2) in one transaction – a file replaced at its target in the same
+  commit; `write_atomic` (`desolib`) replaces a whole file atomically through a temporary file `.~<16 hex>.dsotmp`,
+  and a read-write mount removes such files left by a power loss, in batches of 32 (the name is reserved –
+  `FORMAT.md` §8);
 - `/.deso` at the root of a volume belongs to the system: on the system volume (`/disk`) it holds the last known
   good time (`../time/LKG.md`); the VFS refuses every change there by programs and by the shell's file commands –
   only the kernel writes it. It is an ordinary directory in the format (nothing in `FORMAT.md` changes).
@@ -27,7 +31,9 @@ Where things are:
 | `tools/mkdesofs.py` | the production formatter on the host (an empty volume, chapter 14 – the kernel's `desofs format` byte for byte; random uuid, the current time, ≤ 64 GiB); `tools/mkusb.py` uses it for partition 2 of `make-usb.sh --with-disk` |
 | `FORMAT.md` | the on-disk format |
 
-Tests: DESOFS TEST 1–32 (reading, writing, power loss, check / repair, snapshots, the block cache), RESTART TEST
-(data on `/disk` after a real restart, the last known good time read back, `[RESULT-FS]` speed figures), INIT TEST 9
+Tests: DESOFS TEST 1–36 (reading, writing, power loss, check / repair, snapshots, the block cache, write_atomic
+through power loss, the cleanup of its temporary files), FILE TEST 10 (`/bin/renametest`: rename, renameat,
+write_atomic, mv through real syscalls), RESTART TEST (data on `/disk` after a real restart, a temporary file removed
+at that mount, the last known good time read back, `[RESULT-FS]` speed figures), INIT TEST 9
 (`desofs` through the user shell), LKG TEST (the LKG record on a volume, power loss during its save, `/.deso`
 protected).

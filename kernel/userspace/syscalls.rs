@@ -370,6 +370,16 @@ pub const SYS_SCREEN_PRESENT: u64 = 63;
 /// waiting), ERROR_INVALID_ARGUMENT (len < 16 – nothing read), ERROR_INVALID_ADDRESS,
 /// ERROR_NOT_PERMITTED (init's own SCREEN), ERROR_BUSY (another copy owns the screen).
 pub const SYS_SCREEN_EVENT: u64 = 64;
+/// rename(from, from_len, to, to_len): moves / renames a file or directory in one step on the
+/// same file system (fs::rename – DeSoFS: one transaction; an existing file at `to`, or an
+/// empty directory for a directory, is replaced in that same transaction).  A path call
+/// (refused in the file sandbox).  0; ERROR_NOT_SUPPORTED (FAT32, the RAM file system, two file
+/// systems), ERROR_BUSY (a mount point or /), the file system's errors (fs_error).
+pub const SYS_RENAME: u64 = 65;
+/// renameat(from_dir, from, from_len, to_dir, to, to_len): rename inside directory handles
+/// (both WRITE; relative paths that do not climb above their handle, as openat) – for a
+/// program in the file sandbox.  Results as SYS_RENAME.
+pub const SYS_RENAMEAT: u64 = 66;
 /// readdir_part: the cursor value after the last part.
 pub const DIR_END: u64 = u64::MAX;
 /// Maximum number of entries in the spawn_ex map.
@@ -424,6 +434,9 @@ pub const ERROR_NOT_EMPTY: i64 = -39;
 pub const ERROR_NOT_IMPLEMENTED: i64 = -38;
 /// No reply in time (ublk – usbd did not respond).
 pub const ERROR_TIMED_OUT: i64 = -110;
+/// The file system cannot do this (rename on FAT32 or the RAM file system, rename across two
+/// file systems) – a program falls back, as for a kernel without the call (ERROR_NOT_IMPLEMENTED).
+pub const ERROR_NOT_SUPPORTED: i64 = -95;
 /// The program needs an ABI this system does not give (exec – ELF ABI note; DeSo-only
 /// codes start at -200, below every Unix number).
 pub const ERROR_ABI: i64 = -200;
@@ -450,6 +463,30 @@ fn fs_error(e: FsError) -> i64 {
         FsError::Immutable | FsError::Reserved => ERROR_NOT_PERMITTED,
         _ => ERROR_IO,
     }
+}
+
+/// rename / renameat: the two VFS answers fs_error leaves as ERROR_IO (they stay so for the
+/// older calls – their codes are in the 1.0 / 1.1 locks) get their own codes here.
+fn rename_error(e: FsError) -> i64 {
+    match e {
+        FsError::Unsupported => ERROR_NOT_SUPPORTED,
+        FsError::Busy => ERROR_BUSY,
+        e => fs_error(e),
+    }
+}
+
+/// rename(from, from_len, to, to_len).
+fn sys_rename(p: &mut Process, f: &SyscallFrame) -> SysResult {
+    let from = user_path(p, f.rdi, f.rsi)?;
+    let to = user_path(p, f.rdx, f.r10)?;
+    fs::rename(&from, &to).map(|_| 0).map_err(rename_error)
+}
+
+/// renameat(from_dir, from, from_len, to_dir, to, to_len) – both paths inside their handles.
+fn sys_renameat(p: &mut Process, f: &SyscallFrame) -> SysResult {
+    let from = dir_path(p, f.rdi, f.rsi, f.rdx, false)?;
+    let to = dir_path(p, f.r10, f.r8, f.r9, false)?;
+    fs::rename(&from, &to).map(|_| 0).map_err(rename_error)
 }
 
 // ------------------------------------------------------------
@@ -1898,6 +1935,7 @@ fn bkl_free_slot(frame: &SyscallFrame) -> Option<usize> {
         SYS_BRK | SYS_MMAP | SYS_MUNMAP => Some(4),
         SYS_OPEN | SYS_CLOSE | SYS_STAT | SYS_READDIR | SYS_MKDIR | SYS_UNLINK | SYS_CHDIR | SYS_GETCWD => Some(3),
         SYS_DIR_OPEN | SYS_OPENAT | SYS_READDIRAT | SYS_STATAT | SYS_MKDIRAT | SYS_UNLINKAT | SYS_READDIR_PART => Some(3),
+        SYS_RENAME | SYS_RENAMEAT => Some(3),
         // Processes – zombie table under its own lock
         // (task list: under the scheduler lock).
         SYS_SPAWN | SYS_SPAWN_EX | SYS_WAIT | SYS_KILL | SYS_GETPPID => Some(4),
@@ -2074,6 +2112,8 @@ extern "sysv64" fn syscall_dispatch(frame: &mut SyscallFrame) {
         SYS_MKDIRAT => dir_path(p, a0, a1, a2, false).and_then(|path| fs::mkdir(&path).map(|_| 0).map_err(fs_error)),
         SYS_UNLINKAT => dir_path(p, a0, a1, a2, false).and_then(|path| unlink(&path)),
         SYS_UNLINK => user_path(p, a0, a1).and_then(|path| unlink(&path)),
+        SYS_RENAME => sys_rename(p, frame),
+        SYS_RENAMEAT => sys_renameat(p, frame),
         SYS_READKEY => sys_readkey(p, a0, a1),
         SYS_TASKS => sys_tasks(p, a0, a1),
         SYS_SYSINFO => sys_sysinfo(p, a0, a1, a2, frame.r10),

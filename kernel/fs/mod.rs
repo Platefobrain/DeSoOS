@@ -1261,7 +1261,9 @@ pub enum DiskMount {
 pub fn mount_disk(disk: usize, path: &str) -> DiskMount {
     if desofs::has_marker(disk) {
         return match desofs::vol::Volume::mount(disk) {
-            Ok(v) => {
+            Ok(mut v) => {
+                // Unfinished temporary files of write_atomic go before anyone sees the volume.
+                desofs::temp::after_mount(disk, &mut v);
                 let ro = v.read_only_reason().map(String::from);
                 let _ = mkdir(path);
                 match mount(path, Box::new(Locked::new(v))) {

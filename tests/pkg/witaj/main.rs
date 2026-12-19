@@ -8,8 +8,8 @@
 #![no_main]
 
 #[macro_use]
-extern crate libdeso;
-use libdeso as deso;
+extern crate desolib;
+use desolib as deso;
 
 entry!(main);
 

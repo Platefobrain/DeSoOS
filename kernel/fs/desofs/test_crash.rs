@@ -53,11 +53,11 @@ pub(super) enum Ev {
 pub(super) struct Log {
     pub(super) on: bool,
     pub(super) ev: Vec<Ev>,
-    writes: u64,
-    flushes: u64,
+    pub(super) writes: u64,
+    pub(super) flushes: u64,
     /// Fail the n-th write / flush (0 = never); after a failure everything fails.
     pub(super) fail_write: u64,
-    fail_flush: u64,
+    pub(super) fail_flush: u64,
     failed: bool,
 }
 

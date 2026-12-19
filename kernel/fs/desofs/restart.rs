@@ -6,10 +6,12 @@
 //            mounted at /disk the way the kernel does at start (`fs::mount_disk`) and
 //            filled with a fixed set: files of 0 B to 1 MiB with a hole (depth 0-2),
 //            directories several levels deep, a directory of 300 entries with deleted
-//            ones, a rename that replaces a file, removed files.  The system then
-//            powers off normally;
+//            ones, a rename that replaces a file, removed files; an unfinished temporary
+//            file of write_atomic (`.~<16 hex>.dsotmp`) and a look-alike name next to it.
+//            The system then powers off normally;
 //   part 2 – a second start (fw_cfg opt/deso/phase=restart, only this group): the
-//            kernel must have mounted /disk as DeSoFS read-write by itself; every file
+//            kernel must have mounted /disk as DeSoFS read-write by itself and removed the
+//            temporary file at that mount (the look-alike stays); every file
 //            and directory equals the set byte for byte, the 300-entry directory read
 //            in parts, programs (ring 3) on /disk, a new file written and read; then
 //            the speed measurements ([RESULT-FS]) and `desofs check` of the volume.
@@ -139,6 +141,10 @@ fn write_set() -> T {
     made.map_err(|x| format!("snapshot: {}", x))?;
     new_file(AFTER_SNAP, &pattern(2000, 66))?;
     put("/disk/one", 0, &pattern(1, 67))?;
+    // An unfinished temporary file of write_atomic (as after a power loss before its rename)
+    // and a name that only looks like one.
+    new_file(ORPHAN, &pattern(3000, 68))?;
+    new_file(LOOKALIKE, &pattern(30, 69))?;
     // The last known good time on /disk: saved (the self-test switch), damaged on the volume
     // (reason 8), the memory emptied as after a restart – then the time service recovers
     // (bootstrap with the build date, NTS from two operators of tests/nts-server, the file
@@ -188,6 +194,10 @@ fn recover_lkg() -> T {
 
 const SNAP: &str = "before-restart";
 const AFTER_SNAP: &str = "/disk/after-snapshot";
+/// Removed by the mount at the second start.
+const ORPHAN: &str = "/disk/.~0123456789abcdef.dsotmp";
+/// Not a temporary file (a 'g' among the digits) – stays.
+const LOOKALIKE: &str = "/disk/.~0123456789abcdeg.dsotmp";
 
 /// Everything under /disk equals the expected set (extra entries allowed only in `allow`).
 fn compare_with(what: &str, allow: &[&str]) -> Result<(), String> {
@@ -307,11 +317,21 @@ fn auto_mounted() -> T {
     ensure!(m.iter().any(|(p, kind, _)| p == "/disk" && *kind == "desofs"), "/disk is not DeSoFS after the restart: {:?}", m);
     let r = super::probe(0);
     ensure!(r.state == super::State::ReadWrite, "disk 0: {:?}", r.state);
-    Ok(format!("the kernel mounted /disk as DeSoFS by itself, read-write (generation {}, {} nodes)", r.generation, r.nodes))
+    // The unfinished temporary file went at that mount, the look-alike stayed.
+    let last = super::temp::last(0);
+    ensure!(matches!(last, Some((1, 0, 1, _))), "the cleanup at mount: {:?} (want 1 removed in 1 batch, 0 left)", last);
+    ensure!(fs::stat(ORPHAN).is_err(), "{} is still there after the mount", ORPHAN);
+    ensure!(fs::read_file(LOOKALIKE).map_err(|x| e(LOOKALIKE, x))? == pattern(30, 69), "{} changed or went", LOOKALIKE);
+    Ok(format!(
+        "the kernel mounted /disk as DeSoFS by itself, read-write (generation {}, {} nodes); the unfinished temporary file removed at that mount (1 in 1 batch, {} ms), the look-alike name kept",
+        r.generation,
+        r.nodes,
+        last.map(|l| l.3).unwrap_or(0)
+    ))
 }
 
 fn contents() -> T {
-    compare_with("after the restart", &[AFTER_SNAP, "/disk/one"])?;
+    compare_with("after the restart", &[AFTER_SNAP, "/disk/one", LOOKALIKE])?;
     ensure!(fs::read_file(AFTER_SNAP).map_err(|x| e(AFTER_SNAP, x))? == pattern(2000, 66), "{} differs", AFTER_SNAP);
     ensure!(fs::read_file("/disk/one").map_err(|x| e("/disk/one", x))? == pattern(1, 67), "/disk/one is not the version written after the snapshot");
     Ok(format!("every file and directory equal byte for byte ({} + 290 entries; removed ones did not come back); the 300-entry directory read in parts of 32 by byte position", expected().len()))
@@ -327,7 +347,7 @@ fn programs() -> T {
     // Writing after the restart.
     new_file("/disk/after-restart", &pattern(5000, 55))?;
     ensure!(fs::read_file("/disk/after-restart").map_err(|x| e("after-restart", x))? == pattern(5000, 55), "file written after the restart differs");
-    compare_with("after a new file", &["/disk/after-restart", AFTER_SNAP, "/disk/one"])?;
+    compare_with("after a new file", &["/disk/after-restart", AFTER_SNAP, "/disk/one", LOOKALIKE])?;
     Ok(String::from("/bin/sha256sum reads /disk/mid with the right sum, /bin/ls lists the 290 entries in parts (readdir_part), a new file written and read back"))
 }
 
@@ -463,6 +483,10 @@ fn bench() -> T {
     ensure!(rep.errors == 0 && rep.warnings == 0 && rep.slots.iter().all(|s| s.data_ok != Some(true) || s.complete), "desofs check after the restart: {} errors, {} warnings: {:?}", rep.errors, rep.warnings, rep.lines);
     let m = fs::mount_disk(0, "/disk");
     ensure!(m == DiskMount::DeSoFs(None), "mount again: {:?}", m);
+    // The cleanup's walk at that mount: every directory of the volume (now with the benchmark's
+    // 1000 small files), nothing to remove.
+    let (tmp_removed, _, _, tmp_clean_ms) = super::temp::last(0).unwrap_or((u64::MAX, 0, 0, 0));
+    ensure!(tmp_removed == 0, "the mount after the check removed {} temporary files", tmp_removed);
     let kbs = |bytes: usize, t: u64| bytes as u64 * 1000 / 1024 / t.max(1);
     let vol_mib = super::probe(0).total_blocks * 4 / 1024;
     let tsc_khz = crate::arch::x86_64::clock::tsc_cpu().0.wrapping_sub(tsc0) / (ms() - ms0).max(1);
@@ -471,7 +495,7 @@ fn bench() -> T {
     }
     serial_println!("[RESULT-FS-PROF] tsc_khz={} probe_cycles={} cache_limit_kib={} cache_used_kib={}", tsc_khz, probe_cyc, super::cache::limit() / 1024, super::cache::used() / 1024);
     serial_println!(
-        "[RESULT-FS] ver={} disk=virtio vol_mib={} big_mib=8 chunk_kib=64 big_write_kbs={} big_read_kbs={} small_n=1000 small_b=100 small_create_ms={} small_read_ms={} check_ms={} check_blocks={}",
+        "[RESULT-FS] ver={} disk=virtio vol_mib={} big_mib=8 chunk_kib=64 big_write_kbs={} big_read_kbs={} small_n=1000 small_b=100 small_create_ms={} small_read_ms={} check_ms={} check_blocks={} tmp_clean_ms={}",
         crate::shell::VERSION,
         vol_mib,
         kbs(big.len(), t_w),
@@ -479,9 +503,10 @@ fn bench() -> T {
         t_sc,
         t_sr,
         t_ck,
-        rep.data_blocks
+        rep.data_blocks,
+        tmp_clean_ms
     );
-    Ok(format!("8 MiB written in {} ms, read in {} ms; 1000 small files created in {} ms, read in {} ms; desofs check of the volume: 0 errors, 0 warnings, complete ({} ms); mounted again", t_w, t_r, t_sc, t_sr, t_ck))
+    Ok(format!("8 MiB written in {} ms, read in {} ms; 1000 small files created in {} ms, read in {} ms; desofs check of the volume: 0 errors, 0 warnings, complete ({} ms); mounted again (the cleanup walked the whole volume in {} ms, nothing to remove)", t_w, t_r, t_sc, t_sr, t_ck, tmp_clean_ms))
 }
 
 fn report(n: usize, total: usize, name: &str, r: T) -> bool {

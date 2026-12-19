@@ -16,7 +16,7 @@
 # uses the call with real values and fails otherwise) or "none: <why>".
 
 [abi]
-version = "1.1"
+version = "1.2"
 
 [[syscall]]
 number = 0
@@ -883,7 +883,7 @@ path = false
 handles = [{ reg = 0, kinds = ["DIR"], need = [], conds = [{ reg = 3, bit = 1, right = "READ" }, { reg = 3, bit = 2, right = "WRITE" }] }]
 in_call = ""
 heap = "gated"
-heap_max = 16
+heap_max = 64
 test_class = "normal"
 test = ["abiprobe:gate", "abiprobe:SYS_OPENAT", "FILE TEST: dirtest"]
 order = "abiprobe"
@@ -934,7 +934,7 @@ path = false
 handles = [{ reg = 0, kinds = ["DIR"], need = ["WRITE"] }]
 in_call = ""
 heap = "gated"
-heap_max = 16
+heap_max = 64
 test_class = "stateful"
 test = ["abiprobe:gate", "abiprobe:mkdirat without WRITE", "FILE TEST: dirtest"]
 order = "abiprobe"
@@ -1085,6 +1085,40 @@ heap_max = 16
 test_class = "stateful"
 test = ["abiprobe:gate", "SCREEN TEST: screentest"]
 order = "SCREEN TEST: screentest"
+
+[[syscall]]
+number = 65
+name = "SYS_RENAME"
+since = "1.2"
+status = "stable"
+args = [{ name = "from", type = "ptr_in", meaning = "UTF-8 path of the file or directory" }, { name = "from_len", type = "len", meaning = "its length" }, { name = "to", type = "ptr_in", meaning = "UTF-8 path it gets (an existing file, or an empty directory for a directory, is replaced)" }, { name = "to_len", type = "len", meaning = "its length" }]
+returns = "0"
+errors = ["ERROR_ACCESS_DENIED", "ERROR_BUSY", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMENT", "ERROR_IO", "ERROR_IS_DIRECTORY", "ERROR_NOT_DIRECTORY", "ERROR_NOT_EMPTY", "ERROR_NOT_FOUND", "ERROR_NOT_PERMITTED", "ERROR_NOT_SUPPORTED", "ERROR_NO_SPACE", "ERROR_OUT_OF_MEMORY", "ERROR_READ_ONLY"]
+path = true
+handles = []
+in_call = ""
+heap = "gated"
+heap_max = 128
+test_class = "stateful"
+test = ["abiprobe:rename on ramfs: not supported", "FILE TEST: renametest"]
+order = "FILE TEST: renametest"
+
+[[syscall]]
+number = 66
+name = "SYS_RENAMEAT"
+since = "1.2"
+status = "stable"
+args = [{ name = "from_dir", type = "handle", meaning = "directory of the source" }, { name = "from", type = "ptr_in", meaning = "path below it" }, { name = "from_len", type = "len", meaning = "its length" }, { name = "to_dir", type = "handle", meaning = "directory of the target" }, { name = "to", type = "ptr_in", meaning = "path below it" }, { name = "to_len", type = "len", meaning = "its length" }]
+returns = "0"
+errors = ["ERROR_ACCESS_DENIED", "ERROR_BUSY", "ERROR_INVALID_ADDRESS", "ERROR_INVALID_ARGUMENT", "ERROR_INVALID_HANDLE", "ERROR_IO", "ERROR_IS_DIRECTORY", "ERROR_NOT_DIRECTORY", "ERROR_NOT_EMPTY", "ERROR_NOT_FOUND", "ERROR_NOT_PERMITTED", "ERROR_NOT_SUPPORTED", "ERROR_NO_SPACE", "ERROR_OUT_OF_MEMORY", "ERROR_READ_ONLY"]
+path = false
+handles = [{ reg = 0, kinds = ["DIR"], need = ["WRITE"] }, { reg = 3, kinds = ["DIR"], need = ["WRITE"] }]
+in_call = ""
+heap = "gated"
+heap_max = 128
+test_class = "stateful"
+test = ["abiprobe:gate", "FILE TEST: renametest"]
+order = "FILE TEST: renametest"
 
 [[const]]
 group = "error"
@@ -1403,6 +1437,17 @@ kernel = "crate::userspace::syscalls::ERROR_TIMED_OUT"
 lib = true
 meaning = ""
 since = "1.0"
+status = "stable"
+
+[[const]]
+group = "error"
+name = "ERROR_NOT_SUPPORTED"
+type = "i64"
+value = -95
+kernel = "crate::userspace::syscalls::ERROR_NOT_SUPPORTED"
+lib = true
+meaning = "the file system cannot do this (rename on FAT32 or the RAM file system, rename across file systems)"
+since = "1.2"
 status = "stable"
 
 [[const]]

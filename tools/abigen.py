@@ -91,6 +91,11 @@ LIB = "sdk/desolib/src/abi.rs"
 KERN = "kernel/userspace/abi_generated.rs"
 LIBDIR = "sdk/desolib/src"
 SYSCALLS_RS = "kernel/userspace/syscalls.rs"
+# The package format's copy of the system ABI (which programs a package may carry): must be abi.toml's version.
+PKG_ABI = (
+    ("tools/desopkg.py", re.compile(r"^SYSTEM_ABI = \((\d+), (\d+)\)$", re.M)),
+    ("user/lib/pkgfmt.rs", re.compile(r"^pub const SYSTEM_ABI: \(u16, u16\) = \((\d+), (\d+)\);$", re.M)),
+)
 
 
 class Fail(Exception):
@@ -947,6 +952,25 @@ def check_kernel_src(root, m):
     return len(arms)
 
 
+def check_pkg_abi(root, m):
+    """The package format's SYSTEM_ABI (tools/desopkg.py, user/lib/pkgfmt.rs) = abi.toml's version."""
+    msgs = []
+    for rel, rx in PKG_ABI:
+        p = os.path.join(root, rel)
+        if not os.path.exists(p):
+            msgs.append("%s missing (SYSTEM_ABI of the package format)" % rel)
+            continue
+        found = rx.findall(open(p, encoding="utf-8").read())
+        if len(found) != 1:
+            msgs.append("%s: SYSTEM_ABI found %d times, want once" % (rel, len(found)))
+        elif (int(found[0][0]), int(found[0][1])) != m["version"]:
+            msgs.append("%s: SYSTEM_ABI %s.%s, abi.toml says %d.%d (packages would refuse today's programs)" % (
+                rel, found[0][0], found[0][1], m["version"][0], m["version"][1]))
+    if msgs:
+        raise Fail("\n".join(msgs))
+    return len(PKG_ABI)
+
+
 def check_tests(root, m):
     """Every test reference points at something that exists: an abiprobe probe label, a kernel suite,
     a program the suite runs and that uses the call; every order "abiprobe" has its p.order case."""
@@ -1061,14 +1085,14 @@ def run_checks(root, out):
     step(1, "locks", lambda: "; ".join(check_locks(root, mm) + check_compat(root, mm)))
     step(3, "generator", lambda: "deterministic, %d bytes = the files in the tree" % check_generated(root, mm))
     step(4, "code = description",
-         lambda: "%s: %d syscall numbers and argument counts; %s: %d files, constants only from abi.rs; %d test references exist" % (
-             SYSCALLS_RS, check_kernel_src(root, mm), LIBDIR, check_lib(root, mm), check_tests(root, mm)))
+         lambda: "%s: %d syscall numbers and argument counts; %s: %d files, constants only from abi.rs; %d test references exist; SYSTEM_ABI of packages in %d files" % (
+             SYSCALLS_RS, check_kernel_src(root, mm), LIBDIR, check_lib(root, mm), check_tests(root, mm), check_pkg_abi(root, mm)))
     return ok
 
 
 def copy_tree(root):
     tmp = tempfile.mkdtemp(prefix="deso-abi-")
-    for rel in ("abi", "docs/abi", "tools", LIBDIR, COMPAT, "kernel") + USER_DIRS:
+    for rel in ("abi", "docs/abi", "tools", LIBDIR, COMPAT, "kernel", "user/lib") + USER_DIRS:
         src = os.path.join(root, rel)
         if os.path.isdir(src):
             shutil.copytree(src, os.path.join(tmp, rel))
@@ -1101,8 +1125,8 @@ MUTATIONS = [
      "ABI BREAK: SEEK_END removed", True),
     ("added without a new minor", TOML, '[[const]]\ngroup = "seek"', '[[const]]\ngroup = "seek"\nname = "SEEK_DATA"\ntype = "u64"\nvalue = 3\nkernel = ""\nlib = false\nmeaning = "x"\nsince = "1.0"\nstatus = "stable"\n\n[[const]]\ngroup = "seek"',
      "ABI ADD WITHOUT VERSION: SEEK_DATA", True),
-    ("added as the next minor without its lock", TOML, 'version = "1.1"', 'version = "1.2"\n\n[[const]]\ngroup = "seek"\nname = "SEEK_DATA"\ntype = "u64"\nvalue = 3\nkernel = ""\nlib = false\nmeaning = "x"\nsince = "1.2"\nstatus = "stable"',
-     "ABI 1.2 has no lock yet", True),
+    ("added as the next minor without its lock", TOML, 'version = "1.2"', 'version = "1.3"\n\n[[const]]\ngroup = "seek"\nname = "SEEK_DATA"\ntype = "u64"\nvalue = 3\nkernel = ""\nlib = false\nmeaning = "x"\nsince = "1.3"\nstatus = "stable"',
+     "ABI 1.3 has no lock yet", True),
     ("lock 1.1 line edited", "abi/abi-1.1.lock", "SYS_SCREEN_PRESENT number=63", "SYS_SCREEN_PRESENT number=64", "damaged", False),
     ("an entry of the newest minor renumbered", TOML, [('number = 62\nname = "SYS_SCREEN_INFO"', 'number = 63\nname = "SYS_SCREEN_INFO"'), ('number = 63\nname = "SYS_SCREEN_PRESENT"', 'number = 62\nname = "SYS_SCREEN_PRESENT"')], None,
      "ABI BREAK: SYS_SCREEN_INFO number: lock '62', now '63'", True),
@@ -1135,6 +1159,8 @@ MUTATIONS = [
     ("bounded sum over half the reserve", TOML, 'heap = "bounded"\nheap_max = 16\ntest_class = "normal"\ntest = ["abiprobe:gate", "abiprobe:close twice"', 'heap = "bounded"\nheap_max = 1024\ntest_class = "normal"\ntest = ["abiprobe:gate", "abiprobe:close twice"', "bounded calls may hold", False),
     ("kernel renumbered", SYSCALLS_RS, "pub const SYS_READ: u64 = 2;", "pub const SYS_READ: u64 = 21;", "SYS_READ = 21, abi.toml says 2", False),
     ("kernel reads another argument", SYSCALLS_RS, "SYS_CLOSE => sys_close(p, a0),", "SYS_CLOSE => sys_close(p, a0 | a1),", "SYS_CLOSE: the kernel reads 2 argument register(s)", False),
+    ("package tool left on the old ABI", "tools/desopkg.py", "SYSTEM_ABI = (1, 2)", "SYSTEM_ABI = (1, 1)", "tools/desopkg.py: SYSTEM_ABI 1.1, abi.toml says 1.2", False),
+    ("package library left on the old ABI", "user/lib/pkgfmt.rs", "pub const SYSTEM_ABI: (u16, u16) = (1, 2);", "pub const SYSTEM_ABI: (u16, u16) = (1, 1);", "user/lib/pkgfmt.rs: SYSTEM_ABI 1.1, abi.toml says 1.2", False),
 ]
 
 
@@ -1161,7 +1187,7 @@ def mutation_test(root, out):
                 m = load(tmp)
                 if regen:
                     write_generated(tmp, m)
-                for fn in (check_locks, check_compat, check_generated, check_kernel_src, check_lib, check_tests):
+                for fn in (check_locks, check_compat, check_generated, check_kernel_src, check_lib, check_tests, check_pkg_abi):
                     try:
                         fn(tmp, m)
                     except Fail as e:

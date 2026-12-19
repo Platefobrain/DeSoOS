@@ -305,6 +305,17 @@ pub extern "sysv64" fn kernel_main(
         let ok = selftest::finish();
         selftest::exit_if_autotest(ok);
     }
+    // tests/fs-mutants.sh: ABI TEST, DESOFS TEST and FILE TEST alone (every core, as in the
+    // full run), then the heap report.
+    #[cfg(selftest)]
+    if selftest::fs_phase() {
+        tests::abi_self_test();
+        fs::desofs::test::self_test();
+        tests::files_self_test();
+        memory::heapacct::report();
+        let ok = selftest::finish();
+        selftest::exit_if_autotest(ok);
+    }
     // tests/pkg-test.sh: desopkg against the test repository (every core: TLS and SHA-256).
     #[cfg(selftest)]
     if let Some(part) = selftest::pkg() {

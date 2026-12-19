@@ -2,7 +2,13 @@
 // than the buffer (64 KiB) through `cat` in a child, child output through a pipe; the
 // kernel's 4 KiB chunks (edges inside writes and reads, a full pipe in small writes, the only
 // chunk used again), two writers on one pipe at once, throughput.
-// Result: "pipetest: N checks OK pipe_kbs=K" and exit code 0, or an error description and code 1.
+// The two writers' pattern: writer k's byte at position seq of its stream is k·128 + mix(seq).
+// That a swap, a loss or a repeat of whole blocks changes the expected bytes is checked here,
+// not assumed: in the first 256 KiB of a stream no two aligned blocks of 8 .. 4096 B are equal
+// (so swapping two such blocks always shows), and a 64 KiB buffer with blocks swapped, lost or
+// doubled is found at the first byte that moved.  Blocks of 1 – 7 B and blocks past that window
+// are caught only by chance (a wrong byte matches with probability about 1/128).
+// Result: "pipetest: N checks OK pattern_pairs=P pipe_kbs=K" and exit code 0, or an error description and code 1.
 // Children (run by the test itself): `pipetest writer0|writer1` – 1 MiB to stdout, `pipetest
 // sink` – reads stdin to its end, checks the pattern, exits 0.
 #![no_std]
@@ -49,10 +55,61 @@ fn drain(fd: u64) -> Vec<u8> {
 }
 
 /// Two writers: 1 MiB each – 256 KiB in writes of 1 – 100 B (both append to the same last
-/// chunk), the rest 1 – 6000 B; writer k's bytes are k·128 + seq % 128.
+/// chunk), the rest 1 – 6000 B; writer k's bytes are k·128 + mix(seq).
 const WRITER_BYTES: usize = 1024 * 1024;
 /// Through a pipe to `pipetest sink` for the throughput.
 const SINK_BYTES: usize = 8 * 1024 * 1024;
+
+/// The low 7 bits of a mixed position (two rounds of the MurmurHash3 finalizer with odd
+/// multipliers): neighbouring positions give unrelated values, so equal blocks of a stream
+/// are rare – and the window the test relies on is checked to have none.
+fn mix(seq: u32) -> u8 {
+    let mut x = seq.wrapping_mul(0x9E37_79B1);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x85EB_CA77);
+    x ^= x >> 13;
+    (x & 127) as u8
+}
+
+/// The window in which equal blocks are ruled out, and the block sizes checked there.
+const MIX_WINDOW: usize = 256 * 1024;
+const MIX_BLOCKS: [usize; 9] = [8, 16, 32, 64, 128, 256, 512, 1024, 4096];
+
+/// No two aligned blocks of `MIX_BLOCKS` sizes in the first `MIX_WINDOW` bytes of a stream are
+/// equal.  Ok(pairs ruled out) or Err(size, first, second) of an equal pair.  The blocks are
+/// sorted by a hash and neighbours compared byte by byte, so every pair is covered without
+/// comparing each with each.
+fn mix_unique() -> Result<u64, (usize, usize, usize)> {
+    let stream: Vec<u8> = (0..MIX_WINDOW as u32).map(mix).collect();
+    let mut pairs = 0u64;
+    for &size in MIX_BLOCKS.iter() {
+        let count = MIX_WINDOW / size;
+        let mut keys: Vec<(u64, usize)> = (0..count)
+            .map(|i| {
+                let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                for &b in &stream[i * size..(i + 1) * size] {
+                    h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+                }
+                (h, i)
+            })
+            .collect();
+        keys.sort_unstable();
+        for w in keys.windows(2) {
+            let (a, b) = (w[0].1, w[1].1);
+            if w[0].0 == w[1].0 && stream[a * size..(a + 1) * size] == stream[b * size..(b + 1) * size] {
+                return Err((size, a.min(b), a.max(b)));
+            }
+        }
+        pairs += (count as u64) * (count as u64 - 1) / 2;
+    }
+    Ok(pairs)
+}
+
+/// The first position where `buf` (writer 0's stream from position 0) differs from the
+/// pattern, or None.
+fn first_wrong(buf: &[u8]) -> Option<usize> {
+    buf.iter().enumerate().position(|(i, &b)| b != mix(i as u32))
+}
 
 /// A small deterministic generator (sizes of writes).
 fn next(x: &mut u32) -> u32 {
@@ -70,7 +127,7 @@ fn writer(k: u8) -> i32 {
         let top = if seq < 256 * 1024 { 100 } else { 6000 };
         let len = ((next(&mut rnd) % top) as usize + 1).min(WRITER_BYTES - seq);
         for (j, x) in b[..len].iter_mut().enumerate() {
-            *x = k * 128 + ((seq + j) % 128) as u8;
+            *x = k * 128 + mix((seq + j) as u32);
         }
         let mut off = 0;
         while off < len {
@@ -265,6 +322,32 @@ fn main(args: Args) -> i32 {
     drop(big);
     drop(back);
 
+    // 6b. The two writers' pattern: no equal blocks in the window, and swapped, lost and doubled
+    // 128-byte blocks found at the first byte that moved (no pipe needed).
+    let uniq = mix_unique();
+    check!(n, uniq.is_ok(), "pattern: equal blocks {:?} (size, first, second) - change the constants of mix, not the test", uniq.err());
+    let pairs = uniq.unwrap_or(0);
+    let good: Vec<u8> = (0..64 * 1024u32).map(mix).collect();
+    let mut swapped = good.clone();
+    swapped[3 * 128..4 * 128].copy_from_slice(&good[7 * 128..8 * 128]);
+    swapped[7 * 128..8 * 128].copy_from_slice(&good[3 * 128..4 * 128]);
+    let mut lost = good.clone();
+    lost.drain(5 * 128..6 * 128);
+    let mut doubled = good.clone();
+    let again: Vec<u8> = good[5 * 128..6 * 128].to_vec();
+    doubled.splice(6 * 128..6 * 128, again);
+    doubled.truncate(good.len());
+    check!(
+        n,
+        first_wrong(&good).is_none() && first_wrong(&swapped) == Some(3 * 128) && first_wrong(&lost) == Some(5 * 128) && first_wrong(&doubled) == Some(6 * 128),
+        "swapped / lost / doubled 128 B blocks: first wrong byte {:?} / {:?} / {:?} (want 384 / 640 / 768), untouched {:?}",
+        first_wrong(&swapped),
+        first_wrong(&lost),
+        first_wrong(&doubled),
+        first_wrong(&good)
+    );
+    drop((good, swapped, lost, doubled));
+
     // 7. Two writers on one pipe at once (two children, stdout on the same pipe): 2 MiB in all,
     // each writer's bytes whole and in order; any interleaving is allowed.
     let (r, w) = pipe().unwrap();
@@ -282,7 +365,7 @@ fn main(args: Args) -> i32 {
         }
         for b in &chunk[..got as usize] {
             let k = (*b >> 7) as usize;
-            if (*b & 127) as usize != seq[k] % 128 {
+            if *b & 127 != mix(seq[k] as u32) {
                 bad += 1;
             }
             seq[k] += 1;
@@ -332,7 +415,7 @@ fn main(args: Args) -> i32 {
     let kbs = (SINK_BYTES as u64 / 1024) * 1000 / ms as u64;
 
     unlink(PATH);
-    println!("pipetest: {} checks OK pipe_kbs={}", n, kbs);
+    println!("pipetest: {} checks OK pattern_pairs={} pipe_kbs={}", n, pairs, kbs);
     0
 }
 

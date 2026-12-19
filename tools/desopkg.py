@@ -67,7 +67,7 @@ MAX_GEN_PROGRAMS = 256
 MAX_INDEX_DAYS = 30
 DAY = 86400
 U64_MAX = 2**64 - 1
-SYSTEM_ABI = (1, 1)
+SYSTEM_ABI = (1, 2)
 ARCH = "x86_64"
 SIG_DOMAIN = b"DESO-INDEX-SIGNATURE-V1\n"
 OPS = ("install", "update", "remove", "reinstall")
@@ -1580,7 +1580,8 @@ def build_vectors(bin_dir=None, fuzz=400):
     M("bad_version", "a space at the end of version", sub("version=1.2.0\n", "version=1.2.0 \n"))
     M("bad_version", "version with a sign", sub("version=1.2.0", "version=+1.2.0"))
     M("bad_arch", "arch=aarch64", sub("arch=x86_64", "arch=aarch64"))
-    M("bad_abi", "abi=1.2 (newer than the system)", sub("abi=1.0", "abi=1.2"))
+    newer = "%d.%d" % (SYSTEM_ABI[0], SYSTEM_ABI[1] + 1)
+    M("bad_abi", "abi=%s (newer than the system)" % newer, sub("abi=1.0", "abi=" + newer))
     M("bad_abi", "abi=2.0", sub("abi=1.0", "abi=2.0"))
     M("bad_abi", "abi=1.00", sub("abi=1.0", "abi=1.00"))
     M("bad_abi", "abi=1", sub("abi=1.0", "abi=1"))
@@ -1683,7 +1684,7 @@ def build_vectors(bin_dir=None, fuzz=400):
         P(expect, desc, make_pkg(m, p + hello))
 
     with_prog(b"#!/bin/sh\necho hi\n", "program that is not an ELF", "bad_elf")
-    with_prog(elf_program(1, 2), "program with ABI note 1.2", "bad_elf")
+    with_prog(elf_program(SYSTEM_ABI[0], SYSTEM_ABI[1] + 1), "program with an ABI note newer than the system", "bad_elf")
     with_prog(elf_program(2, 0), "program with ABI note 2.0", "bad_elf")
     with_prog(elf_program(1, 0, 1), "program with ABI note flags", "bad_elf")
     with_prog(elf_program(seg_flags=7), "program with a W+X segment", "bad_elf")

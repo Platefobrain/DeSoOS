@@ -35,6 +35,7 @@ pub fn strerror(e: i64) -> &'static str {
         ERROR_NOT_EMPTY => "directory not empty",
         ERROR_MESSAGE_TOO_LARGE => "message too large",
         ERROR_TIMED_OUT => "timed out",
+        ERROR_NOT_SUPPORTED => "not supported by this file system",
         ERROR_ABI => "program needs a newer system ABI",
         _ => "error",
     }
@@ -72,6 +73,7 @@ pub fn error_name(e: i64) -> &'static str {
         ERROR_NOT_EMPTY => "ERROR_NOT_EMPTY",
         ERROR_MESSAGE_TOO_LARGE => "ERROR_MESSAGE_TOO_LARGE",
         ERROR_TIMED_OUT => "ERROR_TIMED_OUT",
+        ERROR_NOT_SUPPORTED => "ERROR_NOT_SUPPORTED",
         ERROR_ABI => "ERROR_ABI",
         _ => "ERROR",
     }

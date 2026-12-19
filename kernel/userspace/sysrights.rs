@@ -106,8 +106,8 @@ const fn with(name: &'static str, args: &'static [Arg]) -> Option<Rule> {
 }
 
 /// Indexed by syscall number.
-pub static TABLE: [Option<Rule>; 65] = {
-    let mut t = [const { None }; 65];
+pub static TABLE: [Option<Rule>; 67] = {
+    let mut t = [const { None }; 67];
     t[SYS_EXIT as usize] = plain("exit");
     t[SYS_WRITE as usize] = with("write", &[h(0, STREAM, WRITE)]);
     t[SYS_READ as usize] = with("read", &[h(0, STREAM, READ)]);
@@ -174,6 +174,16 @@ pub static TABLE: [Option<Rule>; 65] = {
     t[SYS_SCREEN_INFO as usize] = with("screen_info", &[h(0, SCREEN, 0)]);
     t[SYS_SCREEN_PRESENT as usize] = with("screen_present", &[h(0, SCREEN, WRITE), h(1, SHM, MAP_READ)]);
     t[SYS_SCREEN_EVENT as usize] = with("screen_event", &[h(0, SCREEN, RECV)]);
+    t[SYS_RENAME as usize] = path("rename");
+    #[cfg(not(fs_mutant = "renameatnoright"))]
+    {
+        t[SYS_RENAMEAT as usize] = with("renameat", &[h(0, DIR, WRITE), h(3, DIR, WRITE)]);
+    }
+    // Mutant (fs-mutants.sh): renameat without the WRITE right on its handles.
+    #[cfg(fs_mutant = "renameatnoright")]
+    {
+        t[SYS_RENAMEAT as usize] = with("renameat", &[h(0, DIR, 0), h(3, DIR, 0)]);
+    }
     t
 };
 
