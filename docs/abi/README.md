@@ -55,7 +55,7 @@ ABI 1.2 = ABI 1.1 with additions only – a 1.0 or 1.1 program runs unchanged. N
 
 `Busy` and `Unsupported` are mapped by the two new calls themselves; the older calls keep `ERROR_IO` for them (their
 codes are in the 1.0 / 1.1 locks). A rename may use the volume's reserve (it frees space), so on DeSoFS it runs out of
-space only on a volume full to the last blocks. Tests: FILE TEST 10/10 (`/bin/renametest` – every row with its code,
+space only on a volume full to the last blocks. Tests: FILE TEST 10 (`/bin/renametest` – every row with its code,
 `renameat` with two handles and without `WRITE`, a sandboxed child, `write_atomic`, `mv`), DESOFS TEST 33–36 (power
 loss), abiprobe ("rename on ramfs: not supported", the gate of `renameat`); the argument order of both calls is
 FILE TEST's (`order = "FILE TEST: renametest"` – abiprobe runs on the RAM file system, where no rename succeeds).

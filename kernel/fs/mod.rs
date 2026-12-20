@@ -1501,7 +1501,7 @@ pub fn self_test() {
     check!(t!(read_file("/tmp/fat/Katalog/copy.txt"), "read copy") == b"from ramfs", "cross copy");
     let mut cwd = String::from("/tmp/fat");
     let mut out = String::new();
-    let mut ctx = crate::shell::Context { history: &[], cwd: &mut cwd };
+    let mut ctx = crate::shell::Context { history: &[], cwd: &mut cwd, progress: None };
     crate::shell::execute("echo line one > shell.txt", &mut out, &mut ctx);
     crate::shell::execute("echo line two >> shell.txt", &mut out, &mut ctx);
     check!(t!(read_file("/tmp/fat/shell.txt"), "read redirect") == b"line one\nline two\n", "redirection");

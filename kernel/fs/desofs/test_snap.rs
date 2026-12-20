@@ -69,7 +69,7 @@ fn ticks(v: &mut Volume, m: &mut Model, n: u32, seed: u32) -> Result<(), String>
 }
 
 fn full_check(d: usize, what: &str) -> Result<(), String> {
-    let rep = super::check::check(d, &mut |_, _| {}).map_err(|e| format!("{}: check: {}", what, e))?;
+    let rep = super::check::check(d, &mut |_, _| true).map_err(|e| format!("{}: check: {}", what, e))?;
     ensure!(rep.errors == 0 && rep.warnings == 0 && rep.slots.iter().all(|s| !s.sb_ok || s.complete), "{}: check: {} errors, {} warnings {:?}", what, rep.errors, rep.warnings, rep.lines);
     Ok(())
 }

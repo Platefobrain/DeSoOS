@@ -63,7 +63,7 @@ pub fn self_test() {
     check!(r.is_some(), "fdtest did not finish");
     let (kind, out) = r.unwrap();
     check!(kind == ExitKind::Exit(0) && out.contains("checks OK"), "fdtest: {:?} {:?}", kind, out.trim());
-    serial_println!("[FILE TEST] 1/10 dup, dup2, seek, shared position (also with a spawned child): {} PASS", out.trim());
+    serial_println!("[FILE TEST] 1/11 dup, dup2, seek, shared position (also with a spawned child): {} PASS", out.trim());
 
     // 2. Pipes: read / write, end of data, ERROR_CLOSED, 200 KiB through cat,
     // child output through a pipe, a waiting reader; chunk edges (4 KiB chunks), a full pipe
@@ -78,7 +78,7 @@ pub fn self_test() {
     // Every byte's budget given back: no pipe of the test is left with data.
     check!(wait_for(2_000, || crate::userspace::kbuf::stats().0 <= kb_p0), "pipes: IPC buffer budget not returned: {} before, {} after", kb_p0, crate::userspace::kbuf::stats().0);
     serial_println!(
-        "[FILE TEST] 2/10 pipes: EOF, ERROR_CLOSED, 200 KiB through cat, child output, blocking reader, chunk edges, the writers' pattern (no equal blocks, swaps found), two writers (prepared chunks unused {}, rounds repeated {}): {} PASS",
+        "[FILE TEST] 2/11 pipes: EOF, ERROR_CLOSED, 200 KiB through cat, child output, blocking reader, chunk edges, the writers' pattern (no equal blocks, swaps found), two writers (prepared chunks unused {}, rounds repeated {}): {} PASS",
         crate::userspace::pipe::PREPARED_UNUSED.load(R) - unused0,
         crate::userspace::pipe::RETRIES.load(R) - retry0,
         out.trim()
@@ -104,7 +104,7 @@ nofiles --dir-ro /nd cp x.txt y.txt\nnofiles --dir /nd cp x.txt y.txt\ncat /nd/y
     check!(out.matches("inside\n").count() == 2, "nofiles --dir: cat x.txt / the copy made inside: {:?}", out);
     check!(out.contains("cat: ../pipe.out: access denied"), "nofiles --dir-ro: a path above the directory: {:?}", out);
     check!(out.contains("access denied") && crate::fs::stat("/nd").is_err(), "nofiles --dir-ro cp must be refused, /nd removed: {:?}", out);
-    serial_println!("[FILE TEST] 3/10 shell: echo | cat, primes | cat | cat > file, help | cat, syntax error, nofiles --dir / --dir-ro PASS");
+    serial_println!("[FILE TEST] 3/11 shell: echo | cat, primes | cat | cat > file, help | cat, syntax error, nofiles --dir / --dir-ro PASS");
 
     // 4. Process memory: brk, mmap / munmap (also partial), lazy pages
     // (64 MiB region, a few pages used), kernel copying into
@@ -122,7 +122,7 @@ nofiles --dir-ro /nd cp x.txt y.txt\nnofiles --dir /nd cp x.txt y.txt\ncat /nd/y
         frames,
         crate::memory::free_frame_count()
     );
-    serial_println!("[FILE TEST] 4/10 process memory: brk, mmap/munmap, lazy pages, growing stack, allocator: {} PASS", out.trim());
+    serial_println!("[FILE TEST] 4/11 process memory: brk, mmap/munmap, lazy pages, growing stack, allocator: {} PASS", out.trim());
 
     // 5. System call fuzzer: children without handles call random
     // syscalls with extreme arguments; the kernel must not crash or
@@ -148,7 +148,7 @@ nofiles --dir-ro /nd cp x.txt y.txt\nnofiles --dir /nd cp x.txt y.txt\ncat /nd/y
         crate::memory::free_frame_count()
     );
     check!(crate::fs::stat("/fuzz").is_err(), "/fuzz could not be removed");
-    serial_println!("[FILE TEST] 5/10 syscall fuzzer: {}; {} junk entries removed PASS", out.trim(), junk);
+    serial_println!("[FILE TEST] 5/11 syscall fuzzer: {}; {} junk entries removed PASS", out.trim(), junk);
 
     // 6. Limits – process bomb, shared memory, memory
     // hog, filling ramfs, IPC buffers.  The program gets an error or dies,
@@ -219,7 +219,7 @@ nofiles --dir-ro /nd cp x.txt y.txt\nnofiles --dir /nd cp x.txt y.txt\ncat /nd/y
         check!(crate::fs::ramfs::bytes_used() == ram_a, "ramfs bytes after the chunk test: {} -> {}", ram_a, crate::fs::ramfs::bytes_used());
         serial_println!("[FILE TEST]   ramfs chunks: 300 KiB pattern, edges, truncate + extend, a write of 0 bytes past the end, a directory refused with 0 and 1 byte OK; 10 MiB of 4 KiB appends in {} ms", ms);
     }
-    serial_println!("[FILE TEST] 6/10 limits (processes, kernel memory reserve, ramfs, IPC buffers): {} PASS", out.trim());
+    serial_println!("[FILE TEST] 6/11 limits (processes, kernel memory reserve, ramfs, IPC buffers): {} PASS", out.trim());
 
     // 7. File sandbox: a child started with SPAWN_NO_FILES cannot use any path
     // (open, stat, readdir, mkdir, unlink, chdir, spawn) and works only with the
@@ -233,7 +233,7 @@ nofiles --dir-ro /nd cp x.txt y.txt\nnofiles --dir /nd cp x.txt y.txt\ncat /nd/y
     check!(denied >= 11, "sandbox refusals counted: {}", denied);
     check!(crate::fs::stat("/sandtest.tmp").is_err(), "sandtest left its file");
     let line = out.lines().find(|l| l.contains("checks OK")).unwrap_or("").trim();
-    serial_println!("[FILE TEST] 7/10 file sandbox: {} ({} path calls refused) PASS", line, denied);
+    serial_println!("[FILE TEST] 7/11 file sandbox: {} ({} path calls refused) PASS", line, denied);
 
     // 8. Directory handles: work inside one directory, no way out, rights, a
     // sandboxed child with only a read-only directory.
@@ -242,7 +242,7 @@ nofiles --dir-ro /nd cp x.txt y.txt\nnofiles --dir /nd cp x.txt y.txt\ncat /nd/y
     let (kind, out) = r.unwrap();
     check!(kind == ExitKind::Exit(0) && out.contains("checks OK"), "dirtest: {:?} {:?}", kind, out.trim());
     check!(crate::fs::stat("/dirtest").is_err() && crate::fs::stat("/dirtest-outside.txt").is_err(), "dirtest left its files");
-    serial_println!("[FILE TEST] 8/10 directory handles: {} PASS", out.trim());
+    serial_println!("[FILE TEST] 8/11 directory handles: {} PASS", out.trim());
 
     // 9. The kernel heap: empty files up to the ramfs limit (nodes count), IPC messages,
     // then children with thousands of memory areas until the heap reserve; allocating calls
@@ -265,14 +265,22 @@ nofiles --dir-ro /nd cp x.txt y.txt\nnofiles --dir /nd cp x.txt y.txt\ncat /nd/y
     let heap1 = crate::memory::heap::used_bytes();
     check!(heap1 <= heap0 + 2 * 1024 * 1024, "kernel heap not given back: {} KiB before, {} KiB after", heap0 / 1024, heap1 / 1024);
     let line = out.lines().find(|l| l.starts_with("oomtest:")).unwrap_or("").trim();
-    serial_println!("[FILE TEST] 9/10 kernel heap reserve: {} ({} calls refused, heap {} -> {} KiB) PASS", line, refused, heap0 / 1024, heap1 / 1024);
+    serial_println!("[FILE TEST] 9/11 kernel heap reserve: {} ({} calls refused, heap {} -> {} KiB) PASS", line, refused, heap0 / 1024, heap1 / 1024);
     // 10. rename, renameat, write_atomic and mv (ABI 1.2) on DeSoFS: three RAM disks – a
     // 16 MiB volume (8 MiB moved where a copy would not fit), a read-only one with a file and a
     // directory, a 64-block one (its small reserve lets a rename run out of space).
     match rename_volumes() {
-        Ok(line) => serial_println!("[FILE TEST] 10/10 rename and write_atomic on DeSoFS: {} PASS", line),
+        Ok(line) => serial_println!("[FILE TEST] 10/11 rename and write_atomic on DeSoFS: {} PASS", line),
         Err(e) => {
             serial_println!("[FILE TEST] FAIL: rename and write_atomic: {}", e);
+            return;
+        }
+    }
+    // 11. `desofs check` from a program: progress as it happens, kill stops it.
+    match check_kill() {
+        Ok(line) => serial_println!("[FILE TEST] 11/11 desofs check from a program: {} PASS", line),
+        Err(e) => {
+            serial_println!("[FILE TEST] FAIL: desofs check from a program: {}", e);
             return;
         }
     }
@@ -404,5 +412,47 @@ fn rename_volumes() -> Result<String, String> {
         crate::block::remove(d);
     }
     RO_SWITCH.store(false, core::sync::atomic::Ordering::SeqCst);
+    r
+}
+
+/// Test 11: a 128 MiB RAM disk with 96 MiB of files; /bin/dsfstest checkkill (with the SYSCTL
+/// handle, as init has it) – the child's check is read line by line, killed, checked again.
+fn check_kill() -> Result<String, String> {
+    use crate::fs::FileSystem;
+    let d = crate::block::register(alloc::boxed::Box::new(crate::block::RamDisk::new("dsfk", 128 * 2048))).ok_or("no room for a disk")?;
+    let r = (|| -> Result<String, String> {
+        crate::fs::desofs::format::format(d, &crate::fs::desofs::test_write::params()).map_err(|e| alloc::format!("format: {}", e))?;
+        {
+            let mut v = crate::fs::desofs::vol::Volume::mount(d)?;
+            let piece: alloc::vec::Vec<u8> = (0..64 * 1024u32).map(|i| (i * 31 + i / 4096) as u8).collect();
+            for f in 0..24 {
+                let p = alloc::format!("/f{}", f);
+                v.create(&p).map_err(|e| alloc::format!("create {}: {}", p, e))?;
+                for k in 0..64u64 {
+                    let mut c = piece.clone();
+                    c[0] = f as u8;
+                    c[1] = k as u8;
+                    v.write(&p, k * 64 * 1024, &c).map_err(|e| alloc::format!("write {}: {}", p, e))?;
+                }
+            }
+        }
+        let opts = SpawnOptions { stdin: Some(alloc::vec::Vec::new()), capture: true, sysctl: true, ..SpawnOptions::default() };
+        let ds = alloc::format!("{}", d);
+        let id = exec("/bin/dsfstest", &["dsfstest", "checkkill", &ds], "/", &opts).map_err(|e| alloc::format!("exec dsfstest: {:?}", e))?;
+        if !wait_for(300_000, || sched::task_info(id).is_none()) {
+            let _ = sched::request_exit(id);
+            return Err(String::from("dsfstest checkkill did not end in 300 s"));
+        }
+        let kind = exit_info(id).map(|e| e.kind);
+        let out = String::from_utf8_lossy(&captured_output(id).unwrap_or_default()).into_owned();
+        if kind != Some(ExitKind::Exit(0)) || !out.contains("checks OK") {
+            return Err(alloc::format!("dsfstest checkkill: {:?} {}", kind, out.trim()));
+        }
+        if crate::block::is_claimed(d) {
+            return Err(String::from("the disk is still claimed"));
+        }
+        Ok(String::from(out.lines().find(|l| l.contains("checks OK")).unwrap_or("").trim()))
+    })();
+    crate::block::remove(d);
     r
 }

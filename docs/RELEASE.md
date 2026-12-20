@@ -37,7 +37,6 @@ timings move by ±15% from run to run on the same build).
   `e_entry` without an interpreter (`deso-build.sh` refuses such a program; `docs/abi/STARTUP.md`)
 - the SDK builds Rust programs only (`no_std` + `desolib`); no C headers
 - system actions (`sysctl`) behind a single `SYSCTL` handle – no split into reboot / sync / stress / `desofs` (`desofs info` / `check` also need it); raw disk writes only from the kernel's emergency shell
-- `desofs check` runs inside one syscall: no progress until it ends and no Ctrl+C (64 MiB – a fraction of a second; a large disk will need progress and cancelling)
 - snapshots: no automatic ones, no snapshot of a single directory (one live file system per volume in format 1), no creation time (the format stores only the generation); `snapshot delete` / `restore` and `snapshot list` walk the volume (like a mount; one walk per snapshot for the list); a snapshot whose name came from another tool and breaks the stricter rules can be listed but not mounted or deleted through the shell
 - "in use" says how many handles, not which process (`ps`, `dcp` show it); mounting a file system over a directory inside a mount in use is not refused
 - PID = scheduler task number (0 = BSP idle, 1 = kernel startup task, then the idle tasks of the other cores – with 4 CPUs init has PID 5)
@@ -292,6 +291,12 @@ timings move by ±15% from run to run on the same build).
 **Files**
 - FAT32: no GPT, FAT12/16, sectors ≠ 512 B; files max 4 GiB; `mv` of directories not implemented; times in UTC
 - one lock for the whole VFS
+- DeSoFS volumes up to 64 GiB (format 1, kept until 1.0): a mount builds maps of the whole volume (18 MiB for 64 GiB,
+  288 MiB for 1 TiB); `desofs format` on a larger disk uses its first 64 GiB and says so; after 1.0 – a ro_compat
+  feature with a stored map hint (`docs/desofs/FORMAT.md` §9)
+- `desofs check` reads the whole volume in the kernel (no separate tool like `e2fsck`); Ctrl+C reaches it from the
+  user shell and the kernel shell (16 interruptible operations at once – beyond that only `kill`, and the check says
+  so); a check holds the disk (no mount, format or repair of it meanwhile)
 - OVMF (QEMU firmware) writes NvVars to the first FAT – also to `/disk` or the ESP of the NVMe disk (firmware behavior, not DeSo OS; `build/` is read-only)
 
 **Console**
@@ -333,6 +338,46 @@ timings move by ±15% from run to run on the same build).
 - soak leak checks compare kernel counters and handle counts at checkpoints (with tolerances: free frames 1 MiB,
   kernel heap 512 KiB, the console scrollback counted apart) – no per-allocation tracking like kmemleak; a slow leak
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
+
+---
+
+## v0.94.5 — 2026-12-20
+
+**Status: `desofs check` in pieces – progress as it goes, Ctrl+C and `kill` stop it (nothing written), without the Big
+Kernel Lock, the disk claimed in the block layer meanwhile; volumes > 64 GiB: format 1 keeps its 64 GiB limit until
+1.0; the foreground stack changed one change at a time (an entry of an ended process no longer left behind). ABI 1.2
+unchanged. TCG and KVM 52/52, 454 tests (DESOFS 38/38, FILE 11/11, CLOCK HOST 7/7); fs-mutants 15/15.**
+
+### Tests
+
+| | Machine | Suites | Time |
+|---|---|---|---|
+| TCG | QEMU q35, 4 CPUs, 512 MiB, `-accel tcg,thread=multi -cpu max` | 52/52, **454 tests PASS**, audio without MSI, restart, USB restart, one stick, short soak PASS (fourth run) | 899 s |
+| KVM | QEMU q35, 4 CPUs, 512 MiB, `-accel kvm -cpu host` | 52/52, **454 tests PASS**, audio without MSI, restart, USB restart, one stick, short soak PASS (fourth run) | 699 s |
+
+- `ACCEL=kvm tests/fs-mutants.sh`: **15/15 caught** – `checknostop` (DESOFS 38 c2: not stopped at 10 %), `checknoclaim`
+  (c5: a raw block write during a check); the control ABI 3/3, DESOFS 38/38, FILE 11/11 PASS.
+- CLOCK HOST TEST 7/7: the disk claim 3 117 executions (at most 3 preemptions), the four broken copies caught. The
+  first model with plain loads for the reads of the other word found both a check and a mount going on: loom models
+  SeqCst as acquire / release; those reads are now read-modify-writes (`fetch_add(0)`) – correct under either model.
+- FILE TEST 11: the first `... 10 %` line read by the program after 314 ms (TCG) / 77 ms (KVM), the child ended 23 / 6 ms
+  after `kill`. DESOFS 38: c2 stopped at 11 / 52 / 93 % of the data, the BKL taken in 0 ms during a check (c8), c10 42
+  allocations refused one by one with the heap back to 0 B, c11 2000 rounds with 0 overlaps and 0 writes to a claimed
+  disk, i7 4 tasks x 100 000 foreground changes – the stack empty.
+- `desofs check` of 64 MiB (`[RESULT-FS] check_ms`): 934 ms TCG / 297 ms KVM (v0.94.4: 890 / 282) – the question every
+  256 blocks costs within the noise.
+- Runs before the last: (1) TCG 47/52 – two mistakes in DESOFS 38 (c6 counted files of both trees; c5 left its
+  partition behind, which the next USB stick with the same disk number found → USB TEST 17), LOCK 7/7, SCREEN mouse, MEM
+  C (`SYS_close` preempted holding 4 KiB); (2) TCG 51/52 – the Ctrl+C cases refused a non-empty foreground stack; (3)
+  TCG / KVM 51/52 – only LOCK 7/7 mode 4; on KVM the foreground stack held a dead process's entry → the race fixed in
+  this version (CHANGELOG).
+
+### Known
+
+- LOCK TEST 7/7 mode 4 (a CPU's ticks stand still with interrupts off, then catch up by hundreds at once in the last
+  window, counted as work): failed in the third run on both TCG and KVM – more often than before; a plan on request.
+- MEM TEST control C, a bounded call preempted holding 4 KiB (`desofs_unmount` in v0.94.4, `SYS_close` in the first run
+  here): rare, open.
 
 ---
 

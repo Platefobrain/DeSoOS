@@ -2,6 +2,88 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.94.5 — 2026-12-20 (`desofs check` in pieces, the 64 GiB decision)
+
+Plan: `claude/V0945-PLAN-ver4.md` (D1–D8). ABI 1.2 and the DeSoFS format unchanged.
+
+**Check in pieces** (`kernel/fs/desofs/check.rs`, `mod.rs`; ARCHITECTURE "`desofs check` in pieces"):
+- `check(disk, progress)` and `walk_one` ask `progress(done, total) -> bool` every 256 blocks read (the walk with
+  (0, 0), the data with the data blocks done and to do; a last call done = total); `false` → "stopped", nothing
+  written; `repair` runs the same stoppable check before its one write.
+- The whole check without the BKL (`bkl::unlocked`); `repair` writes its superblock with the BKL again. Lock audit
+  (grep of `static`, `unsafe`, `crate::` in `check.rs`, `walk_one` / `Scan`): `Dev::open` / `Dev::read` – the block
+  layer (per-disk lock, the list of disks); `is_mounted` / `MOUNTED` – atomics; maps, vectors, strings – the heap;
+  `sha256`, `Superblock::parse`, `layout` – pure; `LIMIT_NODES` / `LIMIT_SHARED` – atomics (the only statics of
+  `check.rs`); `Scan` – no statics; the progress sink – `write_fd` under `bkl::with`. Nothing outside this list.
+- Every lack of memory in a check (its maps, the walk's maps) is "not enough memory for check", never damage; a data
+  block that cannot be read is an ERROR line "read error" with block, disk block and path – the check goes on.
+- `... N %` as it happens: `shell::sysctl` takes a sink, `sys_sysctl` writes each line to the caller's output handle;
+  the kernel shell to the console.
+- `desofs format` on a disk over 64 GiB says "formatted 64 GiB of N GiB (format 1 limit) - the rest of the disk is not
+  used" (D3: the limit stays until 1.0 – FORMAT.md §9, RELEASE limitations).
+
+**The disk claim** (`kernel/block/claimseq.rs`, new; `block/mod.rs`): a word `claim` per disk object; `block::claim`
+under the disk's lock (with the count of mounted volumes: `exclusive_enter`), a `Claim` token (private fields, not
+`Clone`, `Drop` gives back only its own number under the lock), `Claim::write` / `flush`; every write and flush of
+the layer through `on_disk_w` → `write_enter` (the claim asked under the lock the write runs under) → `Busy`.
+DeSoFS: `MOUNTED` per disk with `mount_enter` / `mount_leave`; check, repair and format claim the disk; refusals in
+words (mount, snapshot mount, info, second check / repair / format). Write-path audit (every call that reaches
+`BlockDevice::write` / `write_range` / `flush` / `flush_range`):
+- through `on_disk_w`: `block::write` / `flush`, `write_as` / `flush_as`, `write_part` / `flush_part` (USB grants),
+  a partition's writes and flushes into its parent, `Held::write` / `flush` (tests), `Claim::write` / `flush`,
+  `block::write_owner` (tests);
+- moved onto the layer: the kernel shell's raw `disk write` flush and two FAT32 flushes (were `with_device(.., d.flush())`);
+- left on `with_device` – only drivers' own self-tests (NVMe read-only check, virtio-blk flush, USB lock tests);
+  DESOFS TEST 38 c5 has a case for each path of the first list that a RAM disk can reach (the USB grant path is
+  covered by the same `on_disk_w`).
+- Mount ↔ check interleavings (SeqCst; the reads of the other word are RMWs, `fetch_add(0)`):
+
+  | order | check | mount |
+  |---|---|---|
+  | claim < count read < count up < claim read | goes on | refused |
+  | count up < claim read < claim < count read | refused | goes on |
+  | the two overlap either way | refused | refused (retry works) |
+
+  Never both go on; while the claim is held no write reaches the disk anyway.
+
+**Ctrl+C** (`console.rs`): `INTERRUPTIBLE` (16 words `pid << 1 | stop`, CAS only), `LINE_READER` (CAS pid → 0 at the
+process's exit), the kernel shell's task; `interrupt_foreground` – the top of the stack (its operation, else the
+process asked to end), an empty stack – the line reader's operation, then the kernel shell's group, then its own
+operation. Decision while coding (Dawid): the line reader is also recorded when `readkey` returns Enter – `sh` reads
+keys with `readkey`, not `read(0)`. No free entry: the check says "Ctrl+C is not available now (too many
+interruptible operations) - stop it with 'kill <pid>'"; `counters` → `interruptible_full`.
+
+**Tests** (454): DESOFS TEST 38/38 "check in pieces" (`test_pieces.rs`: c1–c11, r1, i1–i6); FILE TEST 11/11
+(`/bin/dsfstest checkkill`: a 128 MiB RAM disk, the child's check read line by line, killed in < 1 s, checked again);
+CLOCK HOST TEST 7/7 (loom on `claimseq.rs` with a loom `Mutex` as the disk's lock – an owner, a mount, an ordinary
+writer; two owners, one ending at once, a writer retrying; four broken copies caught). fs-mutants 13 → 15:
+`checknostop` (DESOFS 38 c2), `checknoclaim` (c5). Found here before delivery: loom with plain loads reported a check
+and a mount both going on (loom's SeqCst is acquire / release) – the reads became RMWs.
+
+Checked here: kernel typecheck (normal, self-test, `checknostop`, `checknoclaim`, an nc mutant, `renamenoncommit`),
+`dsfstest` typecheck, CLOCK HOST TEST 7/7 PASS.
+
+First run (TCG 47/52): FILE TEST 11/11 PASS ("... 10 %" after 317 ms, killed 21 ms after kill). Two mistakes in DESOFS
+TEST 38, fixed: c6 expected 1 in `files`, which counts the file in each superblock's tree (2); c5 removed its
+partitioned RAM disk but not its partition – the partition kept the parent's number, the next disk with that number
+(USB TEST's stick sdc) found it among its partitions and its FAT32 partition was "not mounted (no such disk)" → USB
+TEST check 17. Not from this version: LOCK TEST 7/7 mode 4 (the known +688 tick step), SCREEN TEST mouse (the
+computer in use), MEM TEST control C – `SYS_close` preempted holding 4 096 B (the same kind as v0.94.4's
+`desofs_unmount`, open).
+Second run (TCG 51/52): DESOFS TEST 38 refused its Ctrl+C cases – "the foreground stack is not empty" at that moment.
+The cases now take the stack off (selftest `console::foreground_take` / `foreground_restore`), put back after them
+what still lives, and name in the PASS line what was on it (to see whether it is a live process or an entry left
+behind).
+Third run: TCG 779 s / KVM 542 s 51/52 – only LOCK TEST 7/7 mode 4 (the known tick step, +410 / +701); DESOFS 38/38,
+FILE 11/11, fs-mutants 15/15. On KVM the foreground stack held a dead process's entry ("7415 (gone)") before the
+Ctrl+C cases – an entry left behind, which would keep Ctrl+C away from `sh` (step 2 needs an empty stack). Cause (from
+the code): `push_foreground` / `remove_foreground` ran on several CPUs at once without excluding each other, and a
+removal reads the whole stack and writes it back – two at once can bring back an entry just removed (a host model with
+4 threads x 100 000 rounds: 2 and 4 runs of 10 left entries). Fixed: changes of the stack one at a time (`FG_CHANGE`, a
+spin flag with interrupts off, nothing taken under it; the removal without allocating); the keyboard interrupt still
+reads without it. Test: DESOFS TEST 38 i7 (4 tasks x 100 000 at once, the stack empty after; the same host model with
+the flag: 0 of 10).
+
 ## v0.94.4 — 2026-12-20 (a progress line in the tests)
 
 Plan: `claude/V0944-PLAN-ver6.md` (Dawid's idea: a line like apt's at the bottom of the terminal). Only scripts in

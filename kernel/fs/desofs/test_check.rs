@@ -45,7 +45,7 @@ fn image(d: usize, blocks: u64) -> Vec<u8> {
 
 fn run_check(img: &[u8]) -> Result<CheckReport, String> {
     let d = disk_of(img);
-    let r = check::check(d, &mut |_, _| {});
+    let r = check::check(d, &mut |_, _| true);
     block::remove(d);
     r
 }
@@ -72,7 +72,7 @@ fn reference() -> Vec<u8> {
 pub fn t_check_clean() -> T {
     // A fresh volume.
     let d = formatted(256)?;
-    let r = check::check(d, &mut |_, _| {});
+    let r = check::check(d, &mut |_, _| true);
     block::remove(d);
     let r = r?;
     ensure!(r.errors == 0 && r.warnings == 0, "fresh volume: {}", text(&r));
@@ -93,14 +93,14 @@ pub fn t_check_clean() -> T {
         v.rename("/d/f0", "/top").map_err(|e| format!("{}", e))?;
         v.remove("/d/f1").map_err(|e| format!("{}", e))?;
         // A mounted volume is refused.
-        let m = check::check(d, &mut |_, _| {});
+        let m = check::check(d, &mut |_, _| true);
         ensure!(matches!(&m, Err(e) if e.contains("unmount first")), "check of a mounted volume: {:?}", m.as_ref().map(|r| r.errors));
-        let rp = check::repair(d, true);
+        let rp = check::repair(d, true, &mut |_, _| true);
         ensure!(matches!(&rp, Err(e) if e.contains("unmount first")), "repair of a mounted volume: {:?}", rp);
         drop(v);
         // In 64 KiB parts: one 4 MiB block may not be there on a fragmented heap.
         let before = super::disk_sha256(d);
-        let r = check::check(d, &mut |_, _| {})?;
+        let r = check::check(d, &mut |_, _| true)?;
         ensure!(super::disk_sha256(d) == before, "check changed the disk");
         ensure!(r.errors == 0 && r.warnings == 0, "after work: {}", text(&r));
         ensure!(r.lines.iter().any(|(_, l)| l.contains("live: 3 files, 3 directories, OK")), "live root counts: {}", text(&r));
@@ -268,17 +268,17 @@ pub fn t_repair() -> T {
     let r = (|| -> T {
         ensure!(matches!(probe(d).state, State::ReadOnly(_)), "damaged A should mount read-only");
         let b_before = image(d, 128)[2 * BLOCK..3 * BLOCK].to_vec();
-        let plan = check::repair(d, false)?;
+        let plan = check::repair(d, false, &mut |_, _| true)?;
         ensure!(plan.contains("superblock A gets a copy of superblock B") && plan.contains("5 -> 6"), "plan: {}", plan);
         ensure!(matches!(probe(d).state, State::ReadOnly(_)), "repair without 'yes' changed something");
-        check::repair(d, true)?;
+        check::repair(d, true, &mut |_, _| true)?;
         let after = image(d, 128);
         ensure!(after[2 * BLOCK..3 * BLOCK] == b_before[..], "the good superblock B was changed");
         let (a, b) = (Superblock::parse(rd(&after, 1)), Superblock::parse(rd(&after, 2)));
         let (Ok(a), Ok(b)) = (a, b) else { return Err(String::from("superblocks after repair")) };
         ensure!(a.root == b.root && a.generation == 6 && b.generation == 5 && a.uuid == b.uuid, "after repair: A gen {} B gen {}", a.generation, b.generation);
         walk_ok(d, "after repair")?;
-        let rep = check::check(d, &mut |_, _| {})?;
+        let rep = check::check(d, &mut |_, _| true)?;
         ensure!(rep.errors == 0, "check after repair: {}", text(&rep));
         // Writable and lasting.
         let mut v = mount(d)?;
@@ -299,9 +299,9 @@ pub fn t_repair() -> T {
     blk(&mut img, m.rt5)[HDR_SIZE + 60] ^= 1;
     let d = disk_of(&img);
     let r = (|| -> T {
-        let plan = check::repair(d, false)?;
+        let plan = check::repair(d, false, &mut |_, _| true)?;
         ensure!(plan.contains("superblock B gets a copy of superblock A") && plan.contains("generation 5 are lost"), "plan: {}", plan);
-        check::repair(d, true)?;
+        check::repair(d, true, &mut |_, _| true)?;
         walk_ok(d, "after repair of B")?;
         let mut v = mount(d)?;
         ensure!(read_all(&mut v, "/hello.txt")? == b"Hello DeSoFS\n", "older state expected");
@@ -314,7 +314,7 @@ pub fn t_repair() -> T {
     let refuse = |what: &str, img: &[u8], part: &str| -> Result<(), String> {
         let d = disk_of(img);
         let before = image(d, (img.len() / BLOCK) as u64);
-        let r = check::repair(d, true);
+        let r = check::repair(d, true, &mut |_, _| true);
         let after = image(d, (img.len() / BLOCK) as u64);
         block::remove(d);
         ensure!(matches!(&r, Err(e) if e.contains(part)), "{}: {:?}", what, r);
@@ -340,7 +340,7 @@ pub fn t_repair() -> T {
     // A read-only disk.
     let img = older_damaged();
     let ro = block::register(Box::new(RoDisk { inner: RamDisk::new("ro", (img.len() / 512) as u64) })).unwrap_or(usize::MAX);
-    let r = check::repair(ro, true);
+    let r = check::repair(ro, true, &mut |_, _| true);
     block::remove(ro);
     ensure!(matches!(&r, Err(e) if e.contains("read-only")), "read-only disk: {:?}", r);
     done.push("refused: both sound, both damaged, a sound tree with damaged data, generation u64::MAX, a read-only disk, a mounted volume (test 19) - nothing written");
@@ -351,8 +351,8 @@ pub fn t_repair() -> T {
         let img = older_damaged();
         let d = disk_of(&img);
         check::set_limits(nodes, shared);
-        let rep = check::check(d, &mut |_, _| {});
-        let rp = check::repair(d, true);
+        let rep = check::check(d, &mut |_, _| true);
+        let rp = check::repair(d, true, &mut |_, _| true);
         check::set_limits(None, None);
         let after = image(d, (img.len() / BLOCK) as u64);
         block::remove(d);
@@ -371,7 +371,7 @@ pub fn t_repair() -> T {
     let log = Rc::new(RefCell::new(Log::default()));
     log.borrow_mut().on = true;
     let d = attach(&base, blocks, BTreeMap::new(), Some(log.clone()));
-    let r = check::repair(d, true);
+    let r = check::repair(d, true, &mut |_, _| true);
     block::remove(d);
     r?;
     let ev = core::mem::take(&mut log.borrow_mut().ev);
@@ -388,7 +388,7 @@ pub fn t_repair() -> T {
             ensure!(!matches!(st, State::Refused(_)), "interrupted repair ({} of 8 sectors): refused: {:?}", k, st);
             let now = image(d, blocks);
             ensure!(now[2 * BLOCK..3 * BLOCK] == img[2 * BLOCK..3 * BLOCK], "interrupted repair touched the good superblock");
-            match check::repair(d, true) {
+            match check::repair(d, true, &mut |_, _| true) {
                 Ok(_) => {}
                 Err(e) if e.contains("nothing to repair") => {}
                 Err(e) => return Err(format!("repair again after an interruption ({}): {}", k, e)),
@@ -632,7 +632,7 @@ pub fn t_format_mounted() -> T {
         let mut cwd = String::from("/mt-ff");
         for cmd in [format!("desofs format {} yes", f)] {
             let mut out = String::new();
-            let mut ctx = crate::shell::Context { history: &[], cwd: &mut cwd };
+            let mut ctx = crate::shell::Context { history: &[], cwd: &mut cwd, progress: None };
             crate::shell::execute(&cmd, &mut out, &mut ctx);
             ensure!(out.contains("cannot unmount /mt-ff") && out.contains("nothing changed"), "{}: {:?}", cmd, out.trim());
             ensure!(disk_sum(f) == before, "{}: the disk changed after a failed unmount", cmd);

@@ -682,6 +682,7 @@ fn read_console_line(max: usize) -> Result<Vec<u8>, i64> {
             }
             Some(Key::Enter) => {
                 console::write_str("\n");
+                console::note_line_reader(sched::current_id());
                 line.push('\n');
                 return Ok(line.into_bytes());
             }
@@ -1772,6 +1773,10 @@ fn sys_readkey(p: &mut Process, ptr: u64, len: u64) -> SysResult {
             return Err(ERROR_INTERRUPTED);
         }
         if let Some(k) = console::poll_key() {
+            if k == console::Key::Enter {
+                // The shell took a line: its built-in command is what Ctrl+C stops next.
+                console::note_line_reader(sched::current_id());
+            }
             return Ok(encode_key(k));
         }
         console::set_input_line(line.clone());
@@ -1855,7 +1860,15 @@ fn sys_sysctl(p: &mut Process, h: u64, op: u64, arg: u64, fd: u64, name_ptr: u64
     // again afterwards – on the same directory, or on "/" when a successful unmount moved it.
     let mut cwd = p.cwd.clone();
     p.cwd_pin = fs::MountPin::none();
-    let out = crate::shell::sysctl(op, arg, name.as_deref(), &mut cwd);
+    // Progress lines (`desofs check`) go to the output handle while the action runs; the
+    // action itself may run without the BKL, the write takes it.
+    let out = {
+        let pw = &mut *p;
+        let mut progress = |s: &str| {
+            let _ = crate::sched::bkl::with(|| write_fd(pw, fd, s.as_bytes()));
+        };
+        crate::shell::sysctl(op, arg, name.as_deref(), &mut cwd, &mut progress)
+    };
     p.set_cwd(cwd);
     let out = out.ok_or(ERROR_INVALID_ARGUMENT)?;
     if !out.is_empty() {

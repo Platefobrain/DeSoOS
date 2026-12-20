@@ -488,7 +488,7 @@ fn bench() -> T {
     // The whole volume checked (unmounted first – check refuses a mounted volume).
     fs::unmount("/disk").map_err(|x| e("unmount /disk", x))?;
     let t0 = ms();
-    let rep = super::check::check(0, &mut |_, _| {})?;
+    let rep = super::check::check(0, &mut |_, _| true)?;
     let t_ck = ms() - t0;
     ensure!(rep.errors == 0 && rep.warnings == 0 && rep.slots.iter().all(|s| s.data_ok != Some(true) || s.complete), "desofs check after the restart: {} errors, {} warnings: {:?}", rep.errors, rep.warnings, rep.lines);
     let m = fs::mount_disk(0, "/disk");

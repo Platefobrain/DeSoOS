@@ -100,10 +100,6 @@ pub fn format(index: usize, p: &Params) -> Result<u64, String> {
 }
 
 fn format_inner(index: usize, p: &Params) -> Result<u64, String> {
-    let w = |block: u64, data: &[u8]| -> Result<(), String> {
-        crate::block::write(index, block * (BLOCK / crate::block::SECTOR_SIZE) as u64, data).map_err(|e| alloc::format!("write error at block {}: {}", block, e))
-    };
-    let flush = || crate::block::flush(index).map_err(|e| alloc::format!("flush error: {}", e));
     if crate::block::is_read_only(index) {
         return Err(String::from("the disk is read-only - nothing changed"));
     }
@@ -111,6 +107,13 @@ fn format_inner(index: usize, p: &Params) -> Result<u64, String> {
     if super::is_mounted(index) || !crate::fs::mounts_of_disk(index).is_empty() {
         return Err(String::from("the disk is mounted - unmount it first; nothing changed"));
     }
+    // The disk is ours until the end: no check, repair, mount or other format meanwhile, and
+    // our writes are the only ones that reach it.
+    let claim = super::claim_disk(index).map_err(|e| alloc::format!("{} - nothing changed", e))?;
+    let w = |block: u64, data: &[u8]| -> Result<(), String> {
+        claim.write(block * (BLOCK / crate::block::SECTOR_SIZE) as u64, data).map_err(|e| alloc::format!("write error at block {}: {}", block, e))
+    };
+    let flush = || claim.flush().map_err(|e| alloc::format!("flush error: {}", e));
     let partition = crate::block::with_device(index, |d| d.parent().is_some() || d.partition_kind().is_some()).map_err(|e| alloc::format!("disk {}: {}", index, e))?;
     if !partition && has_partition_table(index)? {
         return Err(String::from("the disk has a partition table - format a partition, not the whole disk"));

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The rules of rename, write_atomic, the cleanup of its temporary files and the name and node
-# cache must be caught by their tests when switched off:
+# The rules of rename, write_atomic, the cleanup of its temporary files, the name and node
+# cache and `desofs check` in pieces (its stop and the disk claim) must be caught by their tests
+# when switched off:
 #
 #   tests/fs-mutants.sh             (TCG; ACCEL=kvm tests/fs-mutants.sh – faster)
 #   tests/fs-mutants.sh tmpnoclean  (only the mutants named)
@@ -37,6 +38,10 @@
 #                     With these three the kernel runs DESOFS TEST 37 first (earlier steps break
 #                     too and the suite stops at its first failure); an earlier step that also
 #                     catches the mutant is shown as "also".
+#   checknostop       `desofs check` never asks whether to go on     -> DESOFS TEST 38 (c2: not
+#                     stopped at 10 %; Ctrl+C and kill do not stop it either)
+#   checknoclaim      a write to a claimed disk is let through        -> DESOFS TEST 38 (c5: a raw
+#                     block write during a check)
 # RESTART TEST (the cleanup at a real second start) needs the host's test servers – it runs in
 # tests/test.sh; the kernel's mount at start (fs::mount_disk) is in DESOFS TEST 36 here.
 # Logs: logs/fs-mutant-NAME.log (QEMU) and logs/fs-mutants.out (the builds).  A mutant not caught
@@ -107,8 +112,10 @@ declare -A WANT=(
   [ncnodeinval]="[DESOFS TEST] FAIL: name and node cache:"
   [ncnameinval]="[DESOFS TEST] FAIL: name and node cache:"
   [ncwriteinsert]="[DESOFS TEST] FAIL: name and node cache:"
+  [checknostop]="[DESOFS TEST] FAIL: check in pieces: c2:"
+  [checknoclaim]="[DESOFS TEST] FAIL: check in pieces: c5:"
 )
-ALL="renamenoncommit renametwocommits tmpnoclean tmpcleanall renameatnoright tmponebatch tmpnodepth tmpbatchbytes dropflat nofreeguard ncnodeinval ncnameinval ncwriteinsert"
+ALL="renamenoncommit renametwocommits tmpnoclean tmpcleanall renameatnoright tmponebatch tmpnodepth tmpbatchbytes dropflat nofreeguard ncnodeinval ncnameinval ncwriteinsert checknostop checknoclaim"
 MUTANTS="${*:-$ALL}"
 for m in $MUTANTS; do
   [ -n "${WANT[$m]:-}" ] || { echo "unknown mutant: $m ($ALL)"; exit 1; }
@@ -124,15 +131,15 @@ fi
 run_fs logs/fs-mutant-none.log
 CODE=$?
 if [ "$CODE" != 33 ] || ! grep -aq "^\[ABI TEST\] 3/3 .* PASS" logs/fs-mutant-none.log \
-  || ! grep -aq "^\[DESOFS TEST\] 37/37 .* PASS" logs/fs-mutant-none.log \
-  || ! grep -aq "^\[FILE TEST\] 10/10 .* PASS" logs/fs-mutant-none.log; then
+  || ! grep -aq "^\[DESOFS TEST\] 38/38 .* PASS" logs/fs-mutant-none.log \
+  || ! grep -aq "^\[FILE TEST\] 11/11 .* PASS" logs/fs-mutant-none.log; then
   grep -a -E "\[(ABI|DESOFS|FILE) TEST\] FAIL|FAIL|panic|PANIC" logs/fs-mutant-none.log | head -n 20 | cut -c1-300
   echo "FAIL - the control start without a mutant did not pass (QEMU code $CODE, logs/fs-mutant-none.log)"
   keep="logs/fs-mutant-none-FAIL-$(date +%Y%m%d-%H%M%S).log"
   cp logs/fs-mutant-none.log "$keep" && echo "kept: $keep"
   exit 1
 fi
-echo "control: ABI TEST 3/3, DESOFS TEST 37/37 and FILE TEST 10/10 PASS"
+echo "control: ABI TEST 3/3, DESOFS TEST 38/38 and FILE TEST 11/11 PASS"
 
 FAILED=0
 CAUGHT=0

@@ -320,9 +320,27 @@ pub fn clear_foreground() {
 // terminates only the topmost process (not e.g. the inner shell).
 static FG_STACK: [core::sync::atomic::AtomicU64; 16] = [const { core::sync::atomic::AtomicU64::new(0) }; 16];
 
+/// Changes of FG_STACK one at a time (all CPUs): a change reads the whole stack and writes it
+/// back, so two at once could bring back an entry just removed.  Held only for those few
+/// loads and stores, with interrupts off; nothing else is taken under it (no allocation).
+/// Readers (Ctrl+C in the keyboard interrupt) do not take it – they see the stack before or
+/// after a change, or for a moment an entry twice.
+static FG_CHANGE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+fn fg_change<R>(f: impl FnOnce() -> R) -> R {
+    crate::arch::x86_64::interrupts::without_interrupts(|| {
+        while FG_CHANGE.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+            core::hint::spin_loop();
+        }
+        let r = f();
+        FG_CHANGE.store(false, Ordering::Release);
+        r
+    })
+}
+
 /// Pushes process `id` on top of the foreground stack (spawn with the FOREGROUND flag).
 pub fn push_foreground(id: u64) {
-    crate::arch::x86_64::interrupts::without_interrupts(|| {
+    fg_change(|| {
         if let Some(slot) = FG_STACK.iter().find(|s| s.load(Ordering::SeqCst) == 0) {
             slot.store(id, Ordering::SeqCst);
         } else {
@@ -340,14 +358,17 @@ pub fn remove_foreground(id: u64) {
     if id == 0 {
         return;
     }
-    crate::arch::x86_64::interrupts::without_interrupts(|| {
-        let mut entries: alloc::vec::Vec<u64> = FG_STACK
-            .iter()
-            .map(|s| s.load(Ordering::SeqCst))
-            .filter(|&v| v != 0 && v != id)
-            .collect();
-        entries.resize(FG_STACK.len(), 0);
-        for (slot, v) in FG_STACK.iter().zip(entries) {
+    fg_change(|| {
+        let mut keep = [0u64; 16];
+        let mut n = 0;
+        for slot in FG_STACK.iter() {
+            let v = slot.load(Ordering::SeqCst);
+            if v != 0 && v != id {
+                keep[n] = v;
+                n += 1;
+            }
+        }
+        for (slot, v) in FG_STACK.iter().zip(keep) {
             slot.store(v, Ordering::SeqCst);
         }
         for slot in FOREGROUND.iter() {
@@ -356,19 +377,139 @@ pub fn remove_foreground(id: u64) {
     });
 }
 
+/// Self-tests: takes every entry off the foreground stack (bottom first) – given back with
+/// `foreground_restore`.
+#[cfg(selftest)]
+pub fn foreground_take() -> alloc::vec::Vec<u64> {
+    let mut all = [0u64; 16];
+    fg_change(|| {
+        for (a, s) in all.iter_mut().zip(FG_STACK.iter()) {
+            *a = s.swap(0, Ordering::SeqCst);
+        }
+    });
+    all.into_iter().filter(|&v| v != 0).collect()
+}
+
+#[cfg(selftest)]
+pub fn foreground_restore(ids: &[u64]) {
+    for &id in ids {
+        push_foreground(id);
+    }
+}
+
 /// Process at the top of the foreground stack (0 = none).
 #[allow(dead_code)]
 pub fn top_foreground() -> u64 {
     FG_STACK.iter().map(|s| s.load(Ordering::SeqCst)).filter(|&v| v != 0).last().unwrap_or(0)
 }
 
-/// From the keyboard / serial IRQ on Ctrl+C: if there are foreground
-/// processes – request their termination and return `true` (the key goes no further).
-/// First the top of the process stack (user-space shell);
-/// when empty – the group set by the kernel shell (`run n` = n processes).
+// ------------------------------------------------------------
+// Interruptible operations – Ctrl+C stops one long operation (`desofs check` / `repair`)
+// instead of ending its process.  The shell's own built-in commands run in the shell itself,
+// which is not on the foreground stack, so without this Ctrl+C would not reach them.
+// ------------------------------------------------------------
+//
+// Read by the keyboard interrupt, so atomics only, one word per entry: `pid << 1 | stop`.
+// The operation takes a free entry (0 -> pid << 1), Ctrl+C sets the stop bit only while the
+// entry still is that pid's (compare_exchange), the end of the operation empties it – a stop
+// never passes to another process or to the next operation.
+
+static INTERRUPTIBLE: [core::sync::atomic::AtomicU64; 16] = [const { core::sync::atomic::AtomicU64::new(0) }; 16];
+
+/// The process that last took a line from the console: an Enter from `readkey` (the user-space
+/// shell's own line editor) or a line from `read(0)`.  Its process removes it when it ends;
+/// process numbers never repeat.
+static LINE_READER: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// The kernel shell's task (its built-in commands are stopped the same way).
+static KERNEL_SHELL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Operations started when every entry was taken (Ctrl+C not available for them) – `counters`.
+pub static INTERRUPTIBLE_FULL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+pub fn note_line_reader(pid: u64) {
+    LINE_READER.store(pid, Ordering::SeqCst);
+}
+
+/// Process `pid` ends: it is no longer the line reader (only if it still is).
+pub fn forget_line_reader(pid: u64) {
+    let _ = LINE_READER.compare_exchange(pid, 0, Ordering::SeqCst, Ordering::SeqCst);
+}
+
+#[cfg_attr(not(selftest), allow(dead_code))]
+pub fn line_reader() -> u64 {
+    LINE_READER.load(Ordering::SeqCst)
+}
+
+#[cfg(selftest)]
+pub fn kernel_shell() -> u64 {
+    KERNEL_SHELL.load(Ordering::SeqCst)
+}
+
+pub fn set_kernel_shell(task: u64) {
+    KERNEL_SHELL.store(task, Ordering::SeqCst);
+}
+
+/// An interruptible operation of task `pid`; None – every entry is taken (Ctrl+C is not
+/// available for it; `kill` still is).
+pub struct Interruptible {
+    slot: usize,
+    word: u64,
+}
+
+pub fn interruptible_begin(pid: u64) -> Option<Interruptible> {
+    if pid == 0 || pid > u64::MAX >> 1 {
+        return None;
+    }
+    let word = pid << 1;
+    for (slot, e) in INTERRUPTIBLE.iter().enumerate() {
+        if e.compare_exchange(0, word, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            return Some(Interruptible { slot, word });
+        }
+    }
+    INTERRUPTIBLE_FULL.fetch_add(1, Ordering::SeqCst);
+    None
+}
+
+impl Interruptible {
+    /// Ctrl+C asked this operation to stop.
+    pub fn stopped(&self) -> bool {
+        INTERRUPTIBLE[self.slot].load(Ordering::SeqCst) == self.word | 1
+    }
+}
+
+impl Drop for Interruptible {
+    fn drop(&mut self) {
+        INTERRUPTIBLE[self.slot].store(0, Ordering::SeqCst);
+    }
+}
+
+/// Stops the interruptible operation of `pid`, if it has one; true – stopped.
+fn stop_of(pid: u64) -> bool {
+    if pid == 0 || pid > u64::MAX >> 1 {
+        return false;
+    }
+    let word = pid << 1;
+    INTERRUPTIBLE.iter().any(|e| e.compare_exchange(word, word | 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() || e.load(Ordering::SeqCst) == word | 1)
+}
+
+/// From the keyboard / serial IRQ on Ctrl+C: returns `true` when the key was used (it goes
+/// no further).  In this order:
+/// 1. the top of the process stack (user-space shell's foreground child): its interruptible
+///    operation is stopped (the process lives on), else the process is asked to end;
+/// 2. an empty stack: the interruptible operation of the process that last took a line from
+///    the console (the user-space shell running a built-in command);
+/// 3. the group set by the kernel shell (`run n` = n processes); none – the kernel shell's
+///    own interruptible operation.
+/// A process in the background (neither the top of the stack nor the last line reader) is
+/// never stopped by Ctrl+C.
 pub fn interrupt_foreground() -> bool {
     let top = top_foreground();
-    if top != 0 && crate::sched::request_exit(top) {
+    if top != 0 {
+        if stop_of(top) || crate::sched::request_exit(top) {
+            return true;
+        }
+    } else if stop_of(LINE_READER.load(Ordering::SeqCst)) {
         return true;
     }
     let mut any = false;
@@ -378,6 +519,9 @@ pub fn interrupt_foreground() -> bool {
             crate::sched::request_exit(id);
             any = true;
         }
+    }
+    if !any && top == 0 && stop_of(KERNEL_SHELL.load(Ordering::SeqCst)) {
+        return true;
     }
     any
 }

@@ -306,7 +306,10 @@ the damaged superblock; flush; only then allow writes. An interrupted repair lea
 Blocks of the damaged tree become unreachable and are eventually overwritten – if it was the newer state, its last
 changes are lost (like `zpool import -F`).
 
-Format-1 volume limit for now: **64 GiB** (larger later with a stored map hint, a ro_compat feature).
+Format-1 volume limit: **64 GiB, kept until 1.0** (decision of v0.94.5). The reason is memory: a mount builds two maps
+of the whole volume – 18 MiB for 64 GiB, 288 MiB for 1 TiB. `desofs format` on a larger disk uses its first 64 GiB and
+says so ("formatted 64 GiB of N GiB (format 1 limit) - the rest of the disk is not used"). The way after 1.0: a
+ro_compat feature with a stored map hint, so that a mount does not need the whole maps at once.
 
 ## 10. Commit
 

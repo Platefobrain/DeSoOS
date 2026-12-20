@@ -15,6 +15,11 @@
 //     snapshots: create (twice / a bad name refused), list, mount (read-only view), delete
 //     and restore refused while mounted, restore, delete; check (refused
 //     while mounted, then 0 errors), repair (nothing to repair).
+//   dsfstest checkkill <disk> – a DeSoFS volume with data: a child runs `desofs check` (sysctl)
+//     into a pipe; the first progress line arrives while the check still runs, `kill` ends the
+//     child in under a second (killed) and the check never reaches its result; then a whole
+//     check of the disk passes (the disk was let go).
+//   (dsfstest checkchild <disk> – that child.)
 // Result: "dsfstest: N checks OK" and code 0, or the first failure and code 1.
 #![no_std]
 #![no_main]
@@ -90,7 +95,7 @@ fn mounted() -> bool {
 fn main(args: Args) -> i32 {
     let mode = args.get(1).unwrap_or("");
     let Some(disk) = args.get(2).and_then(|d| d.parse::<u64>().ok()) else {
-        println!("usage: dsfstest refuse|work <disk>");
+        println!("usage: dsfstest refuse|work|checkkill <disk>");
         return 2;
     };
     let Some(sys) = find_sysctl() else {
@@ -100,6 +105,12 @@ fn main(args: Args) -> i32 {
     match mode {
         "refuse" => refuse(sys, disk),
         "work" => work(sys, disk),
+        "checkkill" => checkkill(sys, disk),
+        "checkchild" => {
+            sysctl(sys, SYSCTL_DESOFS_CHECK, disk, 1);
+            println!("checkchild: the check ended");
+            0
+        }
         _ => 2,
     }
 }
@@ -313,5 +324,60 @@ fn work(sys: u64, d: u64) -> i32 {
     check!(n, t.contains("result: 0 errors, 0 warnings"), "check after snapshots: {:?}", t);
 
     println!("dsfstest: {} checks OK (work)", n);
+    0
+}
+
+fn checkkill(sys: u64, d: u64) -> i32 {
+    let mut n = 0;
+    let Ok((r, w)) = pipe() else {
+        println!("dsfstest: FAIL: no pipe");
+        return 1;
+    };
+    let ds = format!("{}", d);
+    let pid = spawn_ex("/bin/dsfstest", &["dsfstest", "checkchild", &ds], &[(0, 0), (w, 1), (w, 2), (sys, 4)], 0);
+    close(w);
+    check!(n, pid > 0, "spawn the child: {}", pid);
+    let t0 = uptime_ms();
+    // The first progress line, while the check still runs (it is written as it happens).
+    let mut out = alloc::vec![0u8; 8192];
+    let mut len = 0;
+    let first = loop {
+        let k = read(r, &mut out[len..]);
+        if k <= 0 {
+            break None;
+        }
+        len += k as usize;
+        let t = core::str::from_utf8(&out[..len]).unwrap_or("");
+        if let Some(l) = t.lines().find(|l| l.trim_start().starts_with("...") && l.ends_with('%')) {
+            break Some(String::from(l.trim()));
+        }
+        if len == out.len() {
+            break None;
+        }
+    };
+    let seen = uptime_ms();
+    let so_far = String::from(core::str::from_utf8(&out[..len]).unwrap_or(""));
+    check!(n, first.is_some() && !so_far.contains("result:"), "no progress line before the end of the check: {:?}", so_far);
+    check!(n, kill(pid as u64) == 0, "kill the child");
+    let st = wait(pid as u64, 0);
+    let ended = uptime_ms();
+    check!(n, matches!(st, Ok((_, s)) if s & STATUS_SIGNALED != 0 && s & 0xFF == 9), "the child was not killed: {:?}", st);
+    check!(n, ended - seen < 1_000, "the child ended {} ms after kill", ended - seen);
+    while len < out.len() {
+        let k = read(r, &mut out[len..]);
+        if k <= 0 {
+            break;
+        }
+        len += k as usize;
+    }
+    close(r);
+    let all = String::from(core::str::from_utf8(&out[..len]).unwrap_or(""));
+    // The check never ended on its own; its "stopped" line arrives if the pipe write comes before the end.
+    check!(n, !all.contains("result:") && !all.contains("the check ended"), "the child's output after kill: {:?}", all);
+    let said = if all.contains(": stopped") && all.contains("nothing was changed") { "said stopped" } else { "no stop line" };
+    // The disk was let go: a whole check passes.
+    let t = sh(&format!("desofs check {}", d), Some(sys));
+    check!(n, t.contains("result: 0 errors, 0 warnings") && t.contains("100 %"), "check after the kill: {:?}", t);
+    println!("dsfstest: {} checks OK (checkkill: \"{}\" after {} ms, killed {} ms after kill, {})", n, first.unwrap_or_default(), seen - t0, ended - seen, said);
     0
 }

@@ -30,6 +30,8 @@ use super::{sha256, Dev};
 
 type Res<T> = Result<T, String>;
 
+pub(crate) use super::STOPPED;
+
 /// Kind of a report line.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Level {
@@ -131,10 +133,16 @@ impl U64s {
     fn new(len: u64) -> Option<U64s> {
         let n = (len as usize).div_ceil(U64_CHUNK);
         let mut chunks = Vec::new();
+        if !super::alloc_allowed() {
+            return None;
+        }
         chunks.try_reserve_exact(n).ok()?;
         for k in 0..n {
             let size = U64_CHUNK.min(len as usize - k * U64_CHUNK);
             let mut c = Vec::new();
+            if !super::alloc_allowed() {
+                return None;
+            }
             c.try_reserve_exact(size).ok()?;
             c.resize(size, 0);
             chunks.push(c);
@@ -150,7 +158,7 @@ impl U64s {
 }
 
 fn bytes(len: u64) -> Res<super::ByteMap> {
-    super::ByteMap::new(len).ok_or_else(|| String::from("not enough memory for check"))
+    super::ByteMap::new(len).ok_or_else(|| String::from(OOM))
 }
 
 /// Logical blocks under one pointer of a DSPT at `level`.
@@ -185,12 +193,20 @@ struct Ck<'a> {
     mode: Mode,
     done: u64,
     goal: u64,
-    progress: &'a mut dyn FnMut(u64, u64),
+    /// `(data blocks done, data blocks to do) -> go on?` – asked every STEP blocks read.
+    progress: core::cell::RefCell<&'a mut dyn FnMut(u64, u64) -> bool>,
+    /// Blocks read so far (every phase) – the question comes every STEP of them.
+    reads: core::cell::Cell<u64>,
     data_errors: Vec<DataError>,
 }
 
 impl<'a> Ck<'a> {
     fn read(&self, addr: u64) -> Res<Vec<u8>> {
+        let n = self.reads.get() + 1;
+        self.reads.set(n);
+        if n % super::STEP == 0 && !ask(&mut **self.progress.borrow_mut(), self.done, self.goal) {
+            return Err(String::from(super::STOPPED));
+        }
         let mut b = vec![0u8; BLOCK];
         self.dev.read(addr, &mut b)?;
         Ok(b)
@@ -335,11 +351,20 @@ impl<'a> Ck<'a> {
             self.flags.set(p.addr, f | F_DATA);
             self.rep.data_blocks += 1;
             self.done += 1;
-            if self.done % 256 == 0 {
-                (self.progress)(self.done, self.goal);
-            }
         }
-        let b = self.read(p.addr)?;
+        let b = match self.read(p.addr) {
+            Ok(b) => b,
+            Err(e) if e == super::STOPPED => return Err(e),
+            // A data block that cannot be read: an error with its file, and the check goes on.
+            Err(_) => {
+                if self.data_errors.len() < MAX_ERROR_LINES as usize {
+                    self.data_errors.push(DataError { node, logical, addr: p.addr, why: "read error" });
+                } else {
+                    self.rep.errors += 1;
+                }
+                return Ok(());
+            }
+        };
         if sha256(&b) != p.sha {
             if self.data_errors.len() < MAX_ERROR_LINES as usize {
                 self.data_errors.push(DataError { node, logical, addr: p.addr, why: "checksum does not match" });
@@ -429,7 +454,7 @@ impl<'a> Ck<'a> {
             return Ok(());
         }
         let mut typ = bytes(e.next_node)?;
-        let mut parent = U64s::new(e.next_node).ok_or_else(|| String::from("not enough memory for check"))?;
+        let mut parent = U64s::new(e.next_node).ok_or_else(|| String::from(OOM))?;
         let (mut files, mut dirs) = (0u64, 0u64);
         self.data_errors.clear();
         // Pass 1: node types and parents, every data block.
@@ -583,12 +608,45 @@ fn root_name(e: &RootEntry) -> String {
     format!("snapshot \"{}\"", core::str::from_utf8(&e.name[..end]).unwrap_or("?"))
 }
 
-/// `desofs check <disk>`.  `progress(done, total)` is called now and then while data is
-/// read.  Err: not a DeSoFS volume, mounted, or out of memory.
-pub fn check(index: usize, progress: &mut dyn FnMut(u64, u64)) -> Res<CheckReport> {
-    if super::is_mounted(index) {
-        return Err(String::from("the volume is mounted - unmount first"));
+/// Asks whether to go on (the mutant `checknostop` never stops).
+fn ask(progress: &mut dyn FnMut(u64, u64) -> bool, done: u64, goal: u64) -> bool {
+    let go = progress(done, goal);
+    #[cfg(fs_mutant = "checknostop")]
+    let go = { let _ = go; true };
+    go
+}
+
+/// `desofs check <disk>`.  `progress(done, total)` is asked every STEP blocks read (while
+/// the trees are walked with (0, 0), while data is read with the data blocks done and to do);
+/// false stops the check – Err(STOPPED), nothing was written.  The disk is claimed for the
+/// whole check (no mount, format, repair or other write meanwhile).  Err: not a DeSoFS
+/// volume, mounted, busy, stopped, or out of memory.
+pub fn check(index: usize, progress: &mut dyn FnMut(u64, u64) -> bool) -> Res<CheckReport> {
+    // Not DeSoFS at all: refused before the claim (a FAT32 disk is never held, not even for
+    // a moment).
+    if !super::has_marker(index) {
+        return Err(String::from("not a DeSoFS volume (no DeSoFS superblock)"));
     }
+    let claim = super::claim_disk(index)?;
+    // Without the Big Kernel Lock: the check touches only the disk (its own lock), the heap
+    // and its own values (docs/ARCHITECTURE.md "desofs check in pieces").
+    crate::sched::bkl::unlocked(|| check_claimed(&claim, progress))
+}
+
+const OOM: &str = "not enough memory for check";
+
+fn is_oom(e: &str) -> bool {
+    e.contains("out of memory") || e.contains("not enough memory")
+}
+
+/// The check of a disk the caller holds (`check`, `repair`).  Every lack of memory comes out
+/// as the one error OOM.
+fn check_claimed(claim: &crate::block::Claim, progress: &mut dyn FnMut(u64, u64) -> bool) -> Res<CheckReport> {
+    check_held(claim, progress).map_err(|e| if is_oom(&e) { String::from(OOM) } else { e })
+}
+
+fn check_held(claim: &crate::block::Claim, progress: &mut dyn FnMut(u64, u64) -> bool) -> Res<CheckReport> {
+    let index = claim.index();
     let dev = Dev::open(index)?;
     if dev.blocks < 3 {
         return Err(String::from("not a DeSoFS volume (device too small)"));
@@ -627,7 +685,15 @@ pub fn check(index: usize, progress: &mut dyn FnMut(u64, u64)) -> Res<CheckRepor
             rep.error(format!("superblock {}: {}", slot_name(s), rep.slots[s].sb_why));
             continue;
         };
-        match super::walk_one(&dev, sb) {
+        let walk = super::walk_one(&dev, sb, &mut || ask(&mut *progress, 0, 0));
+        if matches!(&walk, Err(w) if w == super::STOPPED) {
+            return Err(String::from(super::STOPPED));
+        }
+        // Out of memory is not damage: the check stops (nothing written, the claim dropped).
+        if matches!(&walk, Err(w) if is_oom(w)) {
+            return Err(String::from(OOM));
+        }
+        match walk {
             Ok((marked, _, snaps)) => {
                 rep.slots[s].tree = Some(Ok(()));
                 rep.slots[s].counted = marked;
@@ -658,7 +724,8 @@ pub fn check(index: usize, progress: &mut dyn FnMut(u64, u64)) -> Res<CheckRepor
         mode: Mode::Full,
         done: 0,
         goal,
-        progress,
+        progress: core::cell::RefCell::new(progress),
+        reads: core::cell::Cell::new(0),
         data_errors: Vec::new(),
     };
     let mut checked: Vec<(usize, Ptr)> = Vec::new();
@@ -720,6 +787,8 @@ pub fn check(index: usize, progress: &mut dyn FnMut(u64, u64)) -> Res<CheckRepor
             }
         }
     }
+    // The end of the data: done = to do on a sound volume (the last progress line says 100 %).
+    let _ = (ck.progress.borrow_mut())(ck.done.max(ck.goal), ck.goal);
     let mut rep = ck.rep;
     // One line per superblock: its checksum, its tree, its data.
     for s in 0..2 {
@@ -762,15 +831,17 @@ pub fn check(index: usize, progress: &mut dyn FnMut(u64, u64)) -> Res<CheckRepor
 
 /// `desofs repair <disk>`: `apply` false only says what would be done.  Ok: a message;
 /// Err: refused (nothing written) or a write failed (the good superblock untouched).
-pub fn repair(index: usize, apply: bool) -> Res<String> {
-    if super::is_mounted(index) {
-        return Err(String::from("the volume is mounted - unmount first"));
-    }
+pub fn repair(index: usize, apply: bool, progress: &mut dyn FnMut(u64, u64) -> bool) -> Res<String> {
     if crate::block::is_read_only(index) {
         return Err(String::from("the disk is read-only - nothing changed"));
     }
-    // The whole check first – no write before it is finished.
-    let rep = check(index, &mut |_, _| {})?;
+    if !super::has_marker(index) {
+        return Err(String::from("not a DeSoFS volume (no DeSoFS superblock)"));
+    }
+    // The disk is ours until the end; the whole check first – no write before it is finished
+    // (a stop is possible only there, so "nothing was changed" is true).
+    let claim = super::claim_disk(index)?;
+    let rep = crate::sched::bkl::unlocked(|| check_claimed(&claim, progress))?;
     let good: Vec<usize> = (0..2).filter(|&s| rep.slots[s].sb_ok && rep.slots[s].tree == Some(Ok(())) && rep.slots[s].data_ok == Some(true)).collect();
     let sound_trees = (0..2).filter(|&s| rep.slots[s].sb_ok && rep.slots[s].tree == Some(Ok(()))).count();
     if good.len() == 2 {
@@ -813,8 +884,9 @@ pub fn repair(index: usize, apply: bool) -> Res<String> {
     root[16..48].copy_from_slice(&sb.root.sha);
     let copy = super::format::superblock(&sb.uuid, gen_new, sb.total_blocks, rep.slots[g].counted, sb.commit_time, &root, &sb.label);
     let sect = (BLOCK / crate::block::SECTOR_SIZE) as u64;
-    crate::block::write(index, (1 + bad as u64) * sect, &copy).map_err(|e| format!("write error ({}) - superblock {} untouched; run repair again", e, slot_name(g)))?;
-    crate::block::flush(index).map_err(|e| format!("flush error ({}) - superblock {} untouched; run repair again", e, slot_name(g)))?;
+    claim.write((1 + bad as u64) * sect, &copy).map_err(|e| format!("write error ({}) - superblock {} untouched; run repair again", e, slot_name(g)))?;
+    claim.flush().map_err(|e| format!("flush error ({}) - superblock {} untouched; run repair again", e, slot_name(g)))?;
+    drop(claim);
     let r = super::probe(index);
     if r.state != super::State::ReadWrite {
         return Err(format!("after the repair the volume is {:?}", r.state));

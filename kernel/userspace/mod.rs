@@ -845,6 +845,7 @@ pub(crate) fn exit_current() -> ! {
             crate::console::print_async(format_args!("[USER] process {} '{}' {}", id, name, describe(&info)));
         }
         crate::console::remove_foreground(id);
+        crate::console::forget_line_reader(id);
         procs::on_exit(id, kind);
         #[cfg(selftest)]
         {

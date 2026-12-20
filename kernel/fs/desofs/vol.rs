@@ -171,7 +171,7 @@ fn nomem<T>(_: T) -> FsError {
 
 impl Drop for Volume {
     fn drop(&mut self) {
-        super::mounted_dec(self.disk);
+        super::mount_leave(self.disk);
         if let Some((i, _)) = &self.view {
             if let Some(c) = VIEWS.get(self.disk).and_then(|d| d.get(*i)) {
                 c.fetch_sub(1, core::sync::atomic::Ordering::SeqCst);
@@ -270,7 +270,9 @@ impl Volume {
             }
         }
         let (slot_gen, older_only) = if ro.is_some() { (sc.slot_gen, Vec::new()) } else { (sc.slot_gen, sc.older_only) };
-        super::mounted_inc(index);
+        if !super::mount_enter(index) {
+            return Err(String::from("the disk is being checked, repaired or formatted - try again when it is done"));
+        }
         Ok(Volume {
             disk: index,
             disk_uid,

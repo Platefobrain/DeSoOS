@@ -44,6 +44,8 @@ pub mod test_snap;
 #[cfg(selftest)]
 pub mod test_cache;
 #[cfg(selftest)]
+pub mod test_pieces;
+#[cfg(selftest)]
 pub mod restart;
 #[cfg(selftest)]
 pub mod test_lkg;
@@ -179,14 +181,38 @@ pub(crate) struct ByteMap {
     chunks: Vec<Vec<u8>>,
 }
 
+/// DESOFS TEST 38 c10: the N-th fallible allocation of the given task's maps is refused
+/// (N = 0: never).  `(task, N, allocations so far)`.
+#[cfg(selftest)]
+pub(crate) static FAIL_ALLOC: [core::sync::atomic::AtomicU64; 3] = [const { core::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// Whether the next fallible allocation of a map may go ahead (always outside the test).
+pub(crate) fn alloc_allowed() -> bool {
+    #[cfg(selftest)]
+    {
+        use core::sync::atomic::Ordering::SeqCst;
+        let n = FAIL_ALLOC[1].load(SeqCst);
+        if n != 0 && FAIL_ALLOC[0].load(SeqCst) == crate::sched::current_id() {
+            return FAIL_ALLOC[2].fetch_add(1, SeqCst) + 1 != n;
+        }
+    }
+    true
+}
+
 impl ByteMap {
     pub(crate) fn new(len: u64) -> Option<ByteMap> {
         let n = (len as usize).div_ceil(CHUNK);
         let mut chunks = Vec::new();
+        if !alloc_allowed() {
+            return None;
+        }
         chunks.try_reserve_exact(n).ok()?;
         for k in 0..n {
             let size = CHUNK.min(len as usize - k * CHUNK);
             let mut c = Vec::new();
+            if !alloc_allowed() {
+                return None;
+            }
             c.try_reserve_exact(size).ok()?;
             c.resize(size, 0);
             chunks.push(c);
@@ -262,7 +288,15 @@ struct Scan<'a> {
     collect_free: bool,
     first_root: bool,
     next_node_limit: u64,
+    /// `desofs check`: asked every STEP blocks read – false stops the walk (Err(STOPPED)).
+    step: Option<&'a mut dyn FnMut() -> bool>,
+    reads: u64,
 }
+
+/// `desofs check` / `repair` ask whether to go on every STEP blocks read.
+pub(crate) const STEP: u64 = 256;
+/// The error of a check stopped by the user (Ctrl+C, kill) – nothing was written.
+pub(crate) const STOPPED: &str = "stopped";
 
 /// Most free node numbers remembered from a mount walk.
 const FREE_NODES_MAX: usize = 4096;
@@ -340,6 +374,14 @@ impl<'a> Scan<'a> {
         }
         if seen != M_FREE && seen != code {
             return Err(at(p.addr, "met as a different kind or level than before"));
+        }
+        self.reads += 1;
+        if self.reads % STEP == 0 {
+            if let Some(go) = self.step.as_mut() {
+                if !go() {
+                    return Err(String::from(STOPPED));
+                }
+            }
         }
         let (dev, uuid) = (self.dev, self.uuid);
         let buf = self.buf(depth)?;
@@ -589,7 +631,7 @@ pub fn has_marker(index: usize) -> bool {
 /// One superblock's tree on its own (`desofs check` / `repair`): every metadata block
 /// and node of every root in it, with fresh maps.  Returns (blocks marked, live nodes,
 /// snapshots).
-pub(crate) fn walk_one(dev: &Dev, sb: &Superblock) -> Res<(u64, u64, u32)> {
+pub(crate) fn walk_one(dev: &Dev, sb: &Superblock, step: &mut dyn FnMut() -> bool) -> Res<(u64, u64, u32)> {
     if sb.total_blocks < MIN_BLOCKS || sb.total_blocks > dev.blocks || sb.total_blocks > MAX_BLOCKS_V1 {
         return Err(String::from("volume size outside the device or the format-1 limits"));
     }
@@ -616,6 +658,8 @@ pub(crate) fn walk_one(dev: &Dev, sb: &Superblock) -> Res<(u64, u64, u32)> {
         collect_free: false,
         first_root: true,
         next_node_limit: 0,
+        step: Some(step),
+        reads: 0,
     };
     let w = scan.superblock(sb)?;
     Ok((w.marked, w.nodes, w.snapshots))
@@ -698,6 +742,8 @@ fn exclusive(dev: &Dev, sb: &Superblock, entries: &[(usize, RootEntry)], entry: 
         collect_free: false,
         first_root: false,
         next_node_limit: 0,
+        step: None,
+        reads: 0,
     };
     for (_, e) in entries.iter().filter(|(i, _)| *i != entry) {
         scan.root(e)?;
@@ -709,21 +755,40 @@ fn exclusive(dev: &Dev, sb: &Superblock, entries: &[(usize, RootEntry)], entry: 
 }
 
 // ------------------------------------------------------------
-// Mounted volumes – `desofs check` and `repair` refuse a mounted disk.
+// Mounted volumes and the disk claim – `desofs check`, `repair` and `format` take the disk
+// for themselves (block::claim, claimseq.rs): a mounted disk is refused, and a claimed disk
+// cannot be mounted; no other write reaches a claimed disk.
 // ------------------------------------------------------------
 
 const MOUNT_SLOTS: usize = 64;
-static MOUNTED: [core::sync::atomic::AtomicU32; MOUNT_SLOTS] = [const { core::sync::atomic::AtomicU32::new(0) }; MOUNT_SLOTS];
+static MOUNTED: [core::sync::atomic::AtomicU64; MOUNT_SLOTS] = [const { core::sync::atomic::AtomicU64::new(0) }; MOUNT_SLOTS];
 
-pub(crate) fn mounted_inc(disk: usize) {
-    if let Some(c) = MOUNTED.get(disk) {
-        c.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+/// A volume of `disk` coming alive – false: the disk is claimed (nothing counted).  Disks
+/// numbered 64 and up are not tracked (they count as mounted for check, repair and format).
+pub(crate) fn mount_enter(disk: usize) -> bool {
+    match MOUNTED.get(disk) {
+        Some(c) => crate::block::mount_enter(disk, c),
+        None => true,
     }
 }
 
-pub(crate) fn mounted_dec(disk: usize) {
+pub(crate) fn mount_leave(disk: usize) {
     if let Some(c) = MOUNTED.get(disk) {
-        c.fetch_sub(1, core::sync::atomic::Ordering::SeqCst);
+        crate::block::mount_leave(c);
+    }
+}
+
+/// Takes `disk` for check, repair or format: refused when a volume of it is mounted, when
+/// someone else holds it, or when the disk is numbered 64 and up.
+pub(crate) fn claim_disk(disk: usize) -> Result<crate::block::Claim, String> {
+    let Some(m) = MOUNTED.get(disk) else {
+        return Err(String::from("disk number too high (64 and up are never checked, repaired or formatted)"));
+    };
+    match crate::block::claim(disk, Some(m)) {
+        Ok(c) => Ok(c),
+        Err(crate::block::BlockError::Busy) if is_mounted(disk) => Err(String::from("the volume is mounted - unmount first")),
+        Err(crate::block::BlockError::Busy) => Err(String::from("the disk is busy - being checked, repaired or formatted")),
+        Err(e) => Err(format!("disk {}: {}", disk, e)),
     }
 }
 
@@ -841,6 +906,8 @@ pub(crate) fn scan_volume(index: usize) -> Res<(Report, Scanned)> {
         collect_free: false,
         first_root: true,
         next_node_limit: 0,
+        step: None,
+        reads: 0,
     };
 
     let new_res = scan.superblock(sbs[newer].as_ref().unwrap());

@@ -1426,7 +1426,7 @@ impl FileSystem for Fat32 {
 
     fn sync(&mut self) -> Result<()> {
         self.flush()?;
-        block::with_device(self.disk, |d| d.flush())??;
+        block::flush(self.disk)?;
         Ok(())
     }
 }
@@ -1557,7 +1557,7 @@ pub fn mkfs(disk: usize, label: &str, allow_small: bool) -> Result<String> {
     put16(&mut root, 24, d);
     block::write(disk, data_start as u64, &root)?;
 
-    block::with_device(disk, |d| d.flush())??;
+    block::flush(disk)?;
     Ok(format!(
         "FAT32: {} MiB, {} clusters of {} B, FAT {} sectors x {}",
         bytes / MIB,

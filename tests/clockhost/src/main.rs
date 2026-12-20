@@ -1,23 +1,33 @@
 // CLOCK HOST TEST – kernel/time/clockseq.rs (the file the kernel includes) on the host.
 //
-//   1/6 the arithmetic: regular PIT interrupts, a 10 s gap followed by 10 000 late interrupts
+//   1/7 the arithmetic: regular PIT interrupts, a 10 s gap followed by 10 000 late interrupts
 //       (as KVM delivers them), a 60 s gap made up in at most 7 interrupts with the counters
 //       of the limit equal to what this test counts itself, the extreme values
-//   2/6 a 32-bit HPET: minutes of interrupts across wraps, a 10 s gap across a wrap, the wrap
+//   2/7 a 32-bit HPET: minutes of interrupts across wraps, a 10 s gap across a wrap, the wrap
 //       risk at half a period, and the loss it warns about (a gap longer than a period)
-//   3/6 the seqlock under loom: a writer with 2 windows, a reader with one snapshot – the
+//   3/7 the seqlock under loom: a writer with 2 windows, a reader with one snapshot – the
 //       interleavings with at most 3 preemptions (CLOCKHOST_FULL=1: every interleaving, about
 //       10 million executions) and every ordering the memory model allows; each snapshot from
 //       one window
-//   4/6 broken versions (tests/clockhost.sh makes them from the same file): no second read of
+//   4/7 broken versions (tests/clockhost.sh makes them from the same file): no second read of
 //       the number, no odd check, Relaxed instead of SeqCst, the closing number before the
 //       fields – loom must find a snapshot from two windows in every one
-//   5/6 the record of a CPU's last spin round (kernel/sched/spinrec.rs – spin.rs's SPIN_REC)
+//   5/7 the record of a CPU's last spin round (kernel/sched/spinrec.rs – spin.rs's SPIN_REC)
 //       under loom: a writer with 2 writes, a reader with one read – a read marked consistent
 //       has the fields of one write
-//   6/6 the protocol that record had before (Release / Acquire on the number, Relaxed fields –
+//   6/7 the protocol that record had before (Release / Acquire on the number, Relaxed fields –
 //       made by the script from the same file): loom must find a consistent-looking read with
 //       fields of two writes
+//   7/7 the disk claim (kernel/block/claimseq.rs – `desofs check`, `repair`, `format` against
+//       mounts and every other write), under loom with a loom Mutex as the disk's lock:
+//       an owner (claim, two reads, its own write, then the claim given back – the same way
+//       after an error or a kill), a mount (count, write, uncount) and an ordinary writer; then
+//       two owners, one of them ending at once (an error after the claim), and a writer that
+//       is refused and tries again.  Never two owners, never an owner and a mount, no foreign
+//       write while the disk is claimed, both words 0 at the end and the next claim succeeds.
+//       Four broken copies (the script makes them from the same file) must be caught: the
+//       claim read before the lock, a mount that reads before it counts, a claim that ignores
+//       mounts, a write check that ignores the claim
 //
 // tests/clockhost.sh puts the real file and the broken copies in build/clockhost/gen
 // (CLOCKHOST_GEN).  Exit code 0 = every part PASS.
@@ -54,6 +64,23 @@ macro_rules! spinrec {
 
 spinrec!(spin_real, "spinrec_real.rs");
 spinrec!(spin_old, "spinrec_old.rs");
+
+macro_rules! claimseq {
+    ($m:ident, $file:literal) => {
+        #[allow(dead_code, unused_imports)]
+        mod $m {
+            type A64 = loom::sync::atomic::AtomicU64;
+            use loom::sync::atomic::Ordering::SeqCst;
+            include!(concat!(env!("CLOCKHOST_GEN"), "/", $file));
+        }
+    };
+}
+
+claimseq!(claim_real, "claimseq_real.rs");
+claimseq!(claim_lock_late, "claimseq_a.rs");
+claimseq!(claim_mount_read_first, "claimseq_b.rs");
+claimseq!(claim_ignores_mounts, "claimseq_c.rs");
+claimseq!(claim_write_ignores, "claimseq_d.rs");
 
 /// The same file with ordinary atomics – the arithmetic.
 #[allow(dead_code)]
@@ -367,12 +394,181 @@ macro_rules! model_rec {
     }};
 }
 
+/// loom: the disk claim.  `$m` – the protocol module.  Two models (one call each):
+/// 1. an owner, a mount and an ordinary writer;  2. two owners (the first ends at once after
+///    its claim) and a writer that tries twice.
+macro_rules! model_claim {
+    ($m:ident) => {{
+        static EXECS: AtomicUsize = AtomicUsize::new(0);
+        EXECS.store(0, StdOrdering::SeqCst);
+        let r = std::panic::catch_unwind(|| {
+            use loom::sync::atomic::{AtomicU64 as L, Ordering::SeqCst};
+            use loom::sync::{Arc, Mutex};
+            struct Disk {
+                lock: Mutex<()>,
+                claim: L,
+                mounted: L,
+                block: L,
+                owner_on: L,
+                mount_on: L,
+            }
+            // A violation is noted, not panicked on: a panic in a loom thread or under a loom
+            // lock aborts the model.  The main thread panics after joining the others.
+            static BAD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+            fn bad(msg: String) {
+                let mut b = BAD.lock().unwrap();
+                if b.is_none() {
+                    *b = Some(msg);
+                }
+            }
+            fn verdict() {
+                if let Some(m) = BAD.lock().unwrap().take() {
+                    panic!("{}", m);
+                }
+            }
+            fn disk() -> Arc<Disk> {
+                Arc::new(Disk { lock: Mutex::new(()), claim: L::new(0), mounted: L::new(0), block: L::new(0), owner_on: L::new(0), mount_on: L::new(0) })
+            }
+            /// A write of `owner` the way the kernel's on_disk_w does it.  An ordinary write
+            /// (owner 0) must never find the disk claimed under the lock.
+            fn write(d: &Disk, owner: u64, v: u64) -> bool {
+                match $m::write_enter(|| d.lock.lock().unwrap(), &d.claim, owner) {
+                    Some(_g) => {
+                        let c = d.claim.load(SeqCst);
+                        if c != 0 && c != owner {
+                            bad(format!("a foreign write while the disk is claimed (claim {}, writer {})", c, owner));
+                        }
+                        d.block.store(v, SeqCst);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            fn claim(d: &Disk, id: u64) -> bool {
+                let _g = d.lock.lock().unwrap();
+                $m::exclusive_enter(&d.claim, &d.mounted, id)
+            }
+            fn release(d: &Disk, id: u64) {
+                let _g = d.lock.lock().unwrap();
+                $m::claim_release(&d.claim, id);
+            }
+            fn read(d: &Disk) -> u64 {
+                let _g = d.lock.lock().unwrap();
+                d.block.load(SeqCst)
+            }
+            let mut b = loom::model::Builder::new();
+            b.preemption_bound = if std::env::var("CLOCKHOST_FULL").is_ok() { None } else { Some(3) };
+            let b2 = {
+                let mut b2 = loom::model::Builder::new();
+                b2.preemption_bound = b.preemption_bound;
+                b2
+            };
+            b.check(|| {
+                EXECS.fetch_add(1, StdOrdering::SeqCst);
+                *BAD.lock().unwrap() = None;
+                let d = disk();
+                let (dm, dw) = (d.clone(), d.clone());
+                let mount = loom::thread::spawn(move || {
+                    if $m::mount_enter(&dm.mounted, &dm.claim) {
+                        dm.mount_on.store(1, SeqCst);
+                        if dm.owner_on.load(SeqCst) != 0 {
+                            bad(format!("a mount and an owner at once"));
+                        }
+                        write(&dm, 0, 100);
+                        dm.mount_on.store(0, SeqCst);
+                        $m::mount_leave(&dm.mounted);
+                    }
+                });
+                let writer = loom::thread::spawn(move || {
+                    write(&dw, 0, 20);
+                });
+                if claim(&d, 1) {
+                    d.owner_on.store(1, SeqCst);
+                    if d.mount_on.load(SeqCst) != 0 {
+                        bad(format!("an owner and a mount at once"));
+                    }
+                    let v0 = read(&d);
+                    let v1 = read(&d);
+                    if v0 != v1 {
+                        bad(format!("the claimed disk changed under its owner: {} -> {}", v0, v1));
+                    }
+                    if !write(&d, 1, 10) {
+                        bad(format!("the owner's own write was refused"));
+                    }
+                    d.owner_on.store(0, SeqCst);
+                    release(&d, 1);
+                }
+                mount.join().unwrap();
+                writer.join().unwrap();
+                verdict();
+                if d.claim.load(SeqCst) != 0 || d.mounted.load(SeqCst) != 0 {
+                    panic!("left behind: claim {}, mounted {}", d.claim.load(SeqCst), d.mounted.load(SeqCst));
+                }
+                if !claim(&d, 3) {
+                    panic!("a claim after everything ended was refused");
+                }
+            });
+            b2.check(|| {
+                EXECS.fetch_add(1, StdOrdering::SeqCst);
+                *BAD.lock().unwrap() = None;
+                let d = disk();
+                let (d2, dw) = (d.clone(), d.clone());
+                // The second owner: claims, writes, gives back.
+                let second = loom::thread::spawn(move || {
+                    if claim(&d2, 2) {
+                        if d2.owner_on.swap(2, SeqCst) != 0 {
+                            bad(format!("two owners at once"));
+                        }
+                        if !write(&d2, 2, 30) {
+                            bad(format!("the second owner's own write was refused"));
+                        }
+                        d2.owner_on.store(0, SeqCst);
+                        release(&d2, 2);
+                    }
+                });
+                // A writer refused while the disk is claimed tries once more.
+                let writer = loom::thread::spawn(move || {
+                    if !write(&dw, 0, 20) {
+                        loom::thread::yield_now();
+                        write(&dw, 0, 21);
+                    }
+                });
+                // The first owner ends with an error right after its claim (dropped as on a kill).
+                if claim(&d, 1) {
+                    if d.owner_on.swap(1, SeqCst) != 0 {
+                        bad(format!("two owners at once"));
+                    }
+                    d.owner_on.store(0, SeqCst);
+                    release(&d, 1);
+                }
+                second.join().unwrap();
+                writer.join().unwrap();
+                verdict();
+                if d.claim.load(SeqCst) != 0 {
+                    panic!("left behind: claim {}", d.claim.load(SeqCst));
+                }
+                if !claim(&d, 3) {
+                    panic!("a claim after everything ended was refused");
+                }
+            });
+        });
+        match r {
+            Ok(()) => Ok(EXECS.load(StdOrdering::SeqCst)),
+            Err(p) => Err(p
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "(a panic without a message)".into())),
+        }
+    }};
+}
+
 fn main() {
     let mut ok = true;
     let mut report = |i: u32, what: &str, r: Result<String, String>| match r {
-        Ok(t) => println!("[CLOCK HOST TEST] {}/6 {}: {} PASS", i, what, t),
+        Ok(t) => println!("[CLOCK HOST TEST] {}/7 {}: {} PASS", i, what, t),
         Err(e) => {
-            println!("[CLOCK HOST TEST] {}/6 {}: {} - FAIL", i, what, e);
+            println!("[CLOCK HOST TEST] {}/7 {}: {} - FAIL", i, what, e);
             ok = false;
         }
     };
@@ -390,6 +586,13 @@ fn main() {
     ];
     let rec_real = model_rec!(spin_real);
     let rec_old = model_rec!(spin_old);
+    let claim_real = model_claim!(claim_real);
+    let claim_broken = [
+        ("the claim read before the lock", model_claim!(claim_lock_late)),
+        ("a mount that reads before it counts", model_claim!(claim_mount_read_first)),
+        ("a claim that ignores mounts", model_claim!(claim_ignores_mounts)),
+        ("a write check that ignores the claim", model_claim!(claim_write_ignores)),
+    ];
     std::panic::set_hook(hook);
     report(
         3,
@@ -436,6 +639,23 @@ fn main() {
             Err(e) if e.contains("from two writes") => Ok(String::from("caught - a consistent-looking read with fields of two writes")),
             Err(e) => Err(format!("another failure: {}", e)),
             Ok(n) => Err(format!("not caught in {} executions", n)),
+        },
+    );
+    let mut missed = Vec::new();
+    for (name, r) in &claim_broken {
+        match r {
+            Err(e) if e.contains("at once") || e.contains("foreign write") || e.contains("changed under") => {}
+            Err(e) => missed.push(format!("{} (another failure: {})", name, e)),
+            Ok(n) => missed.push(format!("{} (passed {} executions)", name, n)),
+        }
+    }
+    report(
+        7,
+        "the disk claim protocol under loom",
+        match (&claim_real, missed.is_empty()) {
+            (Ok(n), true) => Ok(format!("{} executions: never two owners, never an owner and a mount, no foreign write on a claimed disk, nothing left behind after an error or a kill; broken copies caught 4/4", n)),
+            (Ok(_), false) => Err(format!("broken copies not caught: {}", missed.join(", "))),
+            (Err(e), _) => Err(format!("the real protocol failed: {}", e)),
         },
     );
     std::process::exit(if ok { 0 } else { 1 });

@@ -2297,6 +2297,70 @@ newer state is the damaged one). Refused: nothing to repair, no sound tree, a so
 that did not run in full (a limit reached), the generation at its maximum, a read-only disk, a mounted volume. A write or flush error leaves the good superblock as
 it was; an interrupted repair leaves a mountable volume and can be repeated.
 
+### `desofs check` in pieces (v0.94.5)
+
+**Progress, stop, no Big Kernel Lock.** `check(disk, progress)` asks `progress(done, total) -> bool` every 256 blocks
+read, in every phase: during the walk of the trees with (0, 0), during the data with the data blocks done and to do;
+a last call says done = total. `false` ends the check with "stopped" – nothing was written. The whole check runs in
+`bkl::unlocked`: it touches only the disk (the block layer's per-disk lock, the list of disks), the heap and its own
+values; `check.rs` has two statics, the limits `LIMIT_NODES` / `LIMIT_SHARED` (atomics). Lack of memory anywhere in it
+(the maps, the walk's maps) is one error, "not enough memory for check", never damage. A data block that cannot be read
+is an ERROR line with its block, disk block and path ("read error"); the check goes on. `repair` runs the same check
+(stoppable) and writes its one superblock afterwards, with the BKL again.
+
+The shell writes `... N %` (every 10 %) at once: `shell::sysctl` gets a sink (`&mut dyn FnMut(&str)`), `sys_sysctl`
+gives one that writes to the caller's output handle under the BKL; the kernel shell writes to the console.
+
+**The disk claim** (`kernel/block/claimseq.rs` – no `use`, included by `block/mod.rs` and by `tests/clockhost`, the
+same functions with the same orderings). Each disk object has a word `claim` (0 free, else the owner's number from a
+counter that never repeats). `block::claim(disk, mounted)` takes it under the disk's lock (`exclusive_enter`: CAS
+0 → number, then the count of mounted volumes read – a mounted disk is given back); the result is a `Claim` – private
+fields, not `Clone`, dropped = its own number given back under the lock (only its own: CAS number → 0). Every write
+and flush of the block layer – `block::write` / `flush`, `write_as` / `flush_as`, a partition's writes into its parent,
+the USB grant writes (`write_part` / `flush_part`), `Held` (tests) and the claim's own `Claim::write` / `flush` – goes
+through `on_disk_w`: `write_enter` takes the disk's lock and asks under it whether this writer may write (0 = an
+ordinary writer: only an unclaimed disk; a claim: only its own number); the question and the write are one stretch
+under the lock. A refused write is `BlockError::Busy` ("the disk is busy (being checked, formatted or repaired)"). A
+partition's write meets two claims: the partition's (its own entry) and the parent's (the write into the parent).
+`desofs check`, `repair` and `format` claim the disk; DeSoFS refuses in words: mount and snapshot mount ("the disk is
+being checked, repaired or formatted - try again when it is done"), `desofs info` of a claimed disk, a second check,
+repair or format ("the disk is busy - being checked, repaired or formatted"); a check of a mounted volume: "the volume is
+mounted - unmount first".
+
+**Mount against check.** A mount reads only (`scan_volume`) before `mount_enter`: the count up, then the claim read; a
+claim – the count back, refused. A check: the claim, then the count read. All SeqCst; the reads of the other word are
+read-modify-writes (`fetch_add(0)`), so the rule also holds where SeqCst is modelled as acquire / release (loom):
+
+| order | check | mount | result |
+|---|---|---|---|
+| claim < count read < count up < claim read | reads 0, goes on | reads the claim, refused | only the check |
+| count up < claim read < claim < count read | reads 1, refused | reads 0, goes on | only the mount |
+| claim < count up < count read, claim read after the claim | reads 1, refused | reads the claim, refused | both refused (retry works) |
+| count up < claim < claim read, count read after the count up | reads 1, refused | reads the claim, refused | both refused |
+
+Never both: a check that goes on read the count before the mount raised it, so the mount's later read sees the claim;
+the same the other way round. Safety does not hang on this order anyway: while the claim is held no write reaches
+the disk. Tests: CLOCK HOST 7/7 (loom on `claimseq.rs`, four broken copies), DESOFS TEST 38 c5 / c11.
+
+**Ctrl+C** stops an interruptible operation instead of ending its process (`console.rs`). `sh` runs its built-in
+`desofs check` itself and is not on the foreground stack, so before this Ctrl+C did not reach it. Lock-free state (the
+keyboard interrupt reads it):
+- `INTERRUPTIBLE: [AtomicU64; 16]` – one word per entry, `pid << 1 | stop`. `interruptible_begin(pid)` takes a free
+  entry (CAS 0 → pid << 1); none free – the operation runs without Ctrl+C, says so at once ("Ctrl+C is not available now
+  (too many interruptible operations) - stop it with 'kill <pid>'"), counted in `counters` (`interruptible_full`). The
+  guard's end empties the entry. Ctrl+C sets the stop bit only by CAS pid << 1 → pid << 1 | 1 – never on an entry that
+  has ended or passed to another process.
+- `LINE_READER` – the process that last took a line from the console: an Enter from `readkey` (the user-space shell's
+  line editor) or a line from `read(0)`; its process removes it when it ends (CAS pid → 0). Process numbers never
+  repeat.
+- `interrupt_foreground()`: 1. the top of the foreground stack – its operation stopped, else the process asked to end
+  (as before); 2. an empty stack – the line reader's operation; 3. the kernel shell's group (`run n`), none – the kernel
+  shell's own operation. A process in the background is never stopped by Ctrl+C.
+- The foreground stack is changed one change at a time (`FG_CHANGE`, a spin flag with interrupts off – a removal
+  reads the whole stack and writes it back; two at once could bring back a removed entry, and an entry of an ended
+  process on top would keep Ctrl+C away from the line reader); the interrupt reads it without the flag. `kill` stops a check as well
+  (`sched::should_exit()` asked at the same points). The answer comes within 256 blocks (TCG ~20–30 ms, KVM ~5 ms).
+
 ### Directories in parts
 
 `read_dir_at(path, cursor, max) -> (entries, next)` in `FileSystem`, `ConcurrentFs`, `Locked` and the VFS. DeSoFS:

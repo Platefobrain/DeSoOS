@@ -250,7 +250,7 @@ fn prepare_rw(c: &Cand) -> Result<(), String> {
         return Err(String::from("partition larger than 64 GiB"));
     }
     block::control(c.disk, Control::Probe { generation }).map_err(|e| alloc::format!("FLUSH not confirmed ({})", e))?;
-    let rep = crate::fs::desofs::check::check(c.part, &mut |_, _| {}).map_err(|e| alloc::format!("desofs check: {}", e))?;
+    let rep = crate::fs::desofs::check::check(c.part, &mut |_, _| true).map_err(|e| alloc::format!("desofs check: {}", e))?;
     if rep.errors > 0 {
         return Err(alloc::format!("desofs check found {} error(s) - see 'desofs check {}' / 'desofs repair {} yes'", rep.errors, c.part, c.part));
     }

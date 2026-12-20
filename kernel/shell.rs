@@ -307,6 +307,10 @@ pub struct Context<'a> {
     pub history: &'a [String],
     /// Current directory (absolute path).
     pub cwd: &'a mut String,
+    /// Lines that must reach the caller while a command still runs (`desofs check`'s
+    /// progress from a program – its output otherwise comes only at the end).  None: into
+    /// the command's output as usual (the kernel shell writes that to the screen at once).
+    pub progress: Option<&'a mut dyn FnMut(&str)>,
 }
 
 static COMMANDS: &[Command] = &[
@@ -431,6 +435,8 @@ fn cmd_counters(_: &str, out: &mut dyn Write, _: &mut Context) {
         let _ = writeln!(out, "{}", l);
     }
     let _ = writeln!(out, "ramfs_bytes {}", crate::fs::ramfs::bytes_used());
+    // Interruptible operations started without Ctrl+C (every entry taken – only kill stops them).
+    let _ = writeln!(out, "interruptible_full {}", crate::console::INTERRUPTIBLE_FULL.load(core::sync::atomic::Ordering::Relaxed));
     // Memory of every process: heap (brk) + other areas, "mem_<pid>_<name> <bytes>".
     let mut procs: Vec<(u64, u64)> = Vec::new();
     crate::sched::for_each_process(|pid, p| {
@@ -1274,7 +1280,7 @@ fn cmd_disk(args: &str, out: &mut dyn Write, _: &mut Context) {
             let mut buf = [0u8; SECTOR_SIZE];
             let len = text.len().min(SECTOR_SIZE);
             buf[..len].copy_from_slice(&text.as_bytes()[..len]);
-            let result = block::write(n, lba, &buf).and_then(|_| block::with_device(n, |d| d.flush())?);
+            let result = block::write(n, lba, &buf).and_then(|_| block::flush(n));
             match result {
                 Ok(()) => {
                     let _ = writeln!(out, "wrote {} bytes to sector {} (rest zero-filled)", len, lba);
@@ -1688,6 +1694,12 @@ fn cmd_desofs(args: &str, out: &mut dyn Write, ctx: &mut Context) {
             }
         },
         ("info", Some(disk)) => {
+            // A disk held by check, repair or format is half-way through something: no answer
+            // from it until that is done.
+            if crate::block::is_claimed(disk) {
+                let _ = writeln!(out, "disk {}: the disk is being checked, repaired or formatted - try again when it is done", disk);
+                return;
+            }
             let r = crate::fs::desofs::probe(disk);
             use crate::fs::desofs::State;
             match &r.state {
@@ -1777,7 +1789,15 @@ fn cmd_desofs(args: &str, out: &mut dyn Write, ctx: &mut Context) {
                 return;
             }
             let p = crate::fs::desofs::format::Params { uuid: crate::fs::desofs::format::random_uuid(), time: crate::drivers::rtc::now().to_unix(), label: "DESOFS" };
-            match crate::fs::desofs::format::format(disk, &p) {
+            let r = crate::fs::desofs::format::format(disk, &p);
+            // Format 1 holds at most 64 GiB (until 1.0) – a larger disk is said so, not silently cut.
+            if let Ok(blocks) = r {
+                let dev_blocks = crate::block::with_device(disk, |d| d.sector_count()).unwrap_or(0) / 8;
+                if blocks == crate::fs::desofs::layout::MAX_BLOCKS_V1 && dev_blocks > blocks {
+                    let _ = writeln!(out, "formatted 64 GiB of {} GiB (format 1 limit) - the rest of the disk is not used", dev_blocks * 4 / (1024 * 1024));
+                }
+            }
+            match r {
                 Ok(blocks) if disk == 0 => {
                     let _ = writeln!(out, "disk 0 ({}): DeSoFS, {} blocks ({} KiB)", name, blocks, blocks * 4);
                     let _ = match crate::fs::mount_disk(0, "/disk") {
@@ -1851,14 +1871,35 @@ fn cmd_desofs(args: &str, out: &mut dyn Write, ctx: &mut Context) {
         }
         ("check", Some(disk)) => {
             use crate::fs::desofs::check::Level;
-            let mut last = 0;
-            let r = crate::fs::desofs::check::check(disk, &mut |done, total| {
-                let pct = if total == 0 { 100 } else { (done * 100 / total).min(100) };
-                if pct >= last + 10 {
-                    last = pct - pct % 10;
-                    let _ = writeln!(out, "  ... {} %", last);
+            // Ctrl+C stops the check (not the process running it); kill too.  Without a free
+            // entry Ctrl+C is not available – said at once, kill still works.
+            let me = crate::sched::current_id();
+            let stop = crate::console::interruptible_begin(me);
+            let mut seen = (0u64, 0u64);
+            let r = {
+                let mut emit = |line: &str| match ctx.progress.as_mut() {
+                    Some(p) => p(line),
+                    None => {
+                        let _ = out.write_str(line);
+                    }
+                };
+                if stop.is_none() {
+                    emit(&alloc::format!("desofs check {}: Ctrl+C is not available now (too many interruptible operations) - stop it with 'kill {}'\n", disk, me));
                 }
-            });
+                let mut last = 0;
+                crate::fs::desofs::check::check(disk, &mut |done, total| {
+                    seen = (done, total);
+                    if total > 0 {
+                        let pct = (done * 100 / total).min(100);
+                        if pct >= last + 10 {
+                            last = pct - pct % 10;
+                            emit(&alloc::format!("  ... {} %\n", last));
+                        }
+                    }
+                    !(crate::sched::should_exit() || stop.as_ref().map(|s| s.stopped()).unwrap_or(false))
+                })
+            };
+            drop(stop);
             match r {
                 Ok(rep) => {
                     let _ = writeln!(out, "desofs check {}", disk);
@@ -1870,6 +1911,13 @@ fn cmd_desofs(args: &str, out: &mut dyn Write, ctx: &mut Context) {
                         };
                     }
                 }
+                Err(e) if e == crate::fs::desofs::check::STOPPED => {
+                    let _ = if seen.1 == 0 {
+                        writeln!(out, "desofs check {}: stopped while walking the trees - nothing was changed", disk)
+                    } else {
+                        writeln!(out, "desofs check {}: stopped after {} of {} blocks - nothing was changed", disk, seen.0, seen.1)
+                    };
+                }
                 Err(e) => {
                     let _ = writeln!(out, "desofs check: {}", e);
                 }
@@ -1877,13 +1925,23 @@ fn cmd_desofs(args: &str, out: &mut dyn Write, ctx: &mut Context) {
         }
         ("repair", Some(disk)) => {
             let apply = parts.next() == Some("yes");
-            match crate::fs::desofs::check::repair(disk, apply) {
+            let me = crate::sched::current_id();
+            let stop = crate::console::interruptible_begin(me);
+            if stop.is_none() {
+                let _ = writeln!(out, "desofs repair {}: Ctrl+C is not available now (too many interruptible operations) - stop it with 'kill {}'", disk, me);
+            }
+            let r = crate::fs::desofs::check::repair(disk, apply, &mut |_, _| !(crate::sched::should_exit() || stop.as_ref().map(|s| s.stopped()).unwrap_or(false)));
+            drop(stop);
+            match r {
                 Ok(msg) if apply => {
                     let _ = writeln!(out, "desofs repair: {}", msg);
                 }
                 Ok(plan) => {
                     let _ = writeln!(out, "desofs repair: {}", plan);
                     let _ = writeln!(out, "To continue type: desofs repair {} yes", disk);
+                }
+                Err(e) if e == crate::fs::desofs::check::STOPPED => {
+                    let _ = writeln!(out, "desofs repair {}: stopped while checking - nothing was changed", disk);
                 }
                 Err(e) => {
                     let _ = writeln!(out, "desofs repair: {}", e);
@@ -2197,7 +2255,7 @@ pub const SYSCTL_OUT_MAX: usize = 64 * 1024;
 
 /// `cwd`: the caller's current directory – moved to "/" when an unmount takes its mount
 /// away (and only then).
-pub fn sysctl(op: u64, arg: u64, name: Option<&str>, cwd: &mut String) -> Option<String> {
+pub fn sysctl(op: u64, arg: u64, name: Option<&str>, cwd: &mut String, progress: &mut dyn FnMut(&str)) -> Option<String> {
     let disk = arg & 0xFFFF_FFFF;
     let yes = arg & SYSCTL_YES != 0;
     // A name exactly for the actions that take one, and only a valid one.
@@ -2246,7 +2304,7 @@ pub fn sysctl(op: u64, arg: u64, name: Option<&str>, cwd: &mut String) -> Option
         _ => return None,
     };
     let mut out = Capped::new(SYSCTL_OUT_MAX);
-    execute(&line, &mut out, &mut Context { history: &[], cwd });
+    execute(&line, &mut out, &mut Context { history: &[], cwd, progress: Some(progress) });
     Some(out.finish())
 }
 
@@ -2305,7 +2363,7 @@ impl Write for Capped {
 fn run_to_string(line: &str) -> String {
     let mut out = String::new();
     let mut cwd = String::from("/");
-    execute(line, &mut out, &mut Context { history: &[], cwd: &mut cwd });
+    execute(line, &mut out, &mut Context { history: &[], cwd: &mut cwd, progress: None });
     out
 }
 
@@ -2320,6 +2378,7 @@ pub fn run() -> ! {
 
     let mut editor = LineEditor::new();
     let mut cwd = String::from("/");
+    console::set_kernel_shell(crate::sched::current_id());
     loop {
         editor.set_prompt(&cwd);
         editor.render(&mut out);
@@ -2357,7 +2416,7 @@ pub fn run() -> ! {
                     editor.render_submitted(&line, &mut out);
                     let _ = writeln!(out);
                     let history = editor.history().to_vec();
-                    execute(&line, &mut out, &mut Context { history: &history, cwd: &mut cwd });
+                    execute(&line, &mut out, &mut Context { history: &history, cwd: &mut cwd, progress: None });
                     break;
                 }
             }
@@ -2603,7 +2662,7 @@ pub fn self_test() {
 
     // 9. Commands (output into a buffer).
     let mut cwd = String::from("/");
-    let mut ctx = Context { history: &[], cwd: &mut cwd };
+    let mut ctx = Context { history: &[], cwd: &mut cwd, progress: None };
     let ctx = &mut ctx;
     let mut s = String::new();
     check!(execute("echo  hi there", &mut s, ctx) && s == "hi there\n", "echo -> {:?}", s);
