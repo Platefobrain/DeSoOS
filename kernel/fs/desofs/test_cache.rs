@@ -118,8 +118,9 @@ impl Drop for LimitGuard {
 }
 
 /// 31: the global limit.  With a 300 KiB limit a 1 MiB file is written and read twice:
-/// the caches never hold more (frames and index together), the reads are right, and
-/// unmounting gives every byte back.  Then the kernel heap gate (`grow_gate`) and reservations
+/// the caches never hold more (frames and index together, the name and node cache's frames
+/// included – they come from the same budget), the reads are right, and unmounting gives
+/// every byte back.  Then the kernel heap gate (`grow_gate`) and reservations
 /// racing at its edge (`reserve_race`).
 pub fn t_limit() -> T {
     let d = formatted(2048)?;
@@ -144,7 +145,8 @@ pub fn t_limit() -> T {
             ensure!(cache::used() <= lim, "after read {}: {} B held, limit {}", pass, cache::used(), lim);
         }
         ensure!(v.cache.stats.evictions > 0, "1 MiB through a 300 KiB cache replaced nothing");
-        ensure!(v.cache.held() == cache::used() - used0, "the volume holds {} B, the budget says {}", v.cache.held(), cache::used() - used0);
+        let held = v.cache.held() + v.nc.held_bytes();
+        ensure!(held == cache::used() - used0, "the volume holds {} B (block cache {}, name and node cache {}), the budget says {}", held, v.cache.held(), v.nc.held_bytes(), cache::used() - used0);
     }
     ensure!(cache::used() == used0, "after unmount {} B still held (was {})", cache::used(), used0);
     let gate = grow_gate()?;

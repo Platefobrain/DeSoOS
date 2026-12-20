@@ -70,8 +70,8 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 | 62 | `SYS_SCREEN_INFO` | `h: handle`, `out: ptr_out`, `len: len` | bytes | h: SCREEN | none | stable | 1.1 | normal: abiprobe:gate; SCREEN TEST: screentest | SCREEN TEST: screentest |
 | 63 | `SYS_SCREEN_PRESENT` | `h: handle`, `buf: handle`, `xy: u64`, `wh: u64` | 0 copied, SCREEN_HIDDEN the console is shown | h: SCREEN needs WRITE; buf: SHM needs MAP_READ | bounded, 16 KiB | stable | 1.1 | stateful: abiprobe:gate; SCREEN TEST: screentest | SCREEN TEST: screentest |
 | 64 | `SYS_SCREEN_EVENT` | `h: handle`, `out: ptr_out`, `len: len` | bytes | h: SCREEN needs RECV | bounded, 16 KiB | stable | 1.1 | stateful: abiprobe:gate; SCREEN TEST: screentest | SCREEN TEST: screentest |
-| 65 | `SYS_RENAME` | `from: ptr_in`, `from_len: len`, `to: ptr_in`, `to_len: len` | 0 | path (refused in the file sandbox) | gated, 128 KiB | stable | 1.2 | stateful: abiprobe:rename on ramfs: not supported; FILE TEST: renametest | FILE TEST: renametest |
-| 66 | `SYS_RENAMEAT` | `from_dir: handle`, `from: ptr_in`, `from_len: len`, `to_dir: handle`, `to: ptr_in`, `to_len: len` | 0 | from_dir: DIR needs WRITE; to_dir: DIR needs WRITE | gated, 128 KiB | stable | 1.2 | stateful: abiprobe:gate; FILE TEST: renametest | FILE TEST: renametest |
+| 65 | `SYS_RENAME` | `from: ptr_in`, `from_len: len`, `to: ptr_in`, `to_len: len` | 0 | path (refused in the file sandbox) | gated, 64 KiB | stable | 1.2 | stateful: abiprobe:rename on ramfs: not supported; FILE TEST: renametest | FILE TEST: renametest |
+| 66 | `SYS_RENAMEAT` | `from_dir: handle`, `from: ptr_in`, `from_len: len`, `to_dir: handle`, `to: ptr_in`, `to_len: len` | 0 | from_dir: DIR needs WRITE; to_dir: DIR needs WRITE | gated, 64 KiB | stable | 1.2 | stateful: abiprobe:gate; FILE TEST: renametest | FILE TEST: renametest |
 
 ## Calls in detail
 
@@ -707,7 +707,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: 0
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_BUSY`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_IO`, `ERROR_IS_DIRECTORY`, `ERROR_NOT_DIRECTORY`, `ERROR_NOT_EMPTY`, `ERROR_NOT_FOUND`, `ERROR_NOT_PERMITTED`, `ERROR_NOT_SUPPORTED`, `ERROR_NO_SPACE`, `ERROR_OUT_OF_MEMORY`, `ERROR_READ_ONLY`
 - rights: path (refused in the file sandbox)
-- kernel heap: gated, 128 KiB
+- kernel heap: gated, 64 KiB
 
 ### 66 `SYS_RENAMEAT`
 
@@ -720,7 +720,7 @@ What a program may rely on (rules: [README.md](README.md)).  A call: number in `
 - returns: 0
 - errors: `ERROR_ACCESS_DENIED`, `ERROR_BUSY`, `ERROR_INVALID_ADDRESS`, `ERROR_INVALID_ARGUMENT`, `ERROR_INVALID_HANDLE`, `ERROR_IO`, `ERROR_IS_DIRECTORY`, `ERROR_NOT_DIRECTORY`, `ERROR_NOT_EMPTY`, `ERROR_NOT_FOUND`, `ERROR_NOT_PERMITTED`, `ERROR_NOT_SUPPORTED`, `ERROR_NO_SPACE`, `ERROR_OUT_OF_MEMORY`, `ERROR_READ_ONLY`
 - rights: from_dir: DIR needs WRITE; to_dir: DIR needs WRITE
-- kernel heap: gated, 128 KiB
+- kernel heap: gated, 64 KiB
 
 ## Constants
 

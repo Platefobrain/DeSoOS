@@ -1,17 +1,23 @@
 // CLOCK HOST TEST – kernel/time/clockseq.rs (the file the kernel includes) on the host.
 //
-//   1/4 the arithmetic: regular PIT interrupts, a 10 s gap followed by 10 000 late interrupts
+//   1/6 the arithmetic: regular PIT interrupts, a 10 s gap followed by 10 000 late interrupts
 //       (as KVM delivers them), a 60 s gap made up in at most 7 interrupts with the counters
 //       of the limit equal to what this test counts itself, the extreme values
-//   2/4 a 32-bit HPET: minutes of interrupts across wraps, a 10 s gap across a wrap, the wrap
+//   2/6 a 32-bit HPET: minutes of interrupts across wraps, a 10 s gap across a wrap, the wrap
 //       risk at half a period, and the loss it warns about (a gap longer than a period)
-//   3/4 the seqlock under loom: a writer with 2 windows, a reader with one snapshot – the
+//   3/6 the seqlock under loom: a writer with 2 windows, a reader with one snapshot – the
 //       interleavings with at most 3 preemptions (CLOCKHOST_FULL=1: every interleaving, about
 //       10 million executions) and every ordering the memory model allows; each snapshot from
 //       one window
-//   4/4 broken versions (tests/clockhost.sh makes them from the same file): no second read of
+//   4/6 broken versions (tests/clockhost.sh makes them from the same file): no second read of
 //       the number, no odd check, Relaxed instead of SeqCst, the closing number before the
 //       fields – loom must find a snapshot from two windows in every one
+//   5/6 the record of a CPU's last spin round (kernel/sched/spinrec.rs – spin.rs's SPIN_REC)
+//       under loom: a writer with 2 writes, a reader with one read – a read marked consistent
+//       has the fields of one write
+//   6/6 the protocol that record had before (Release / Acquire on the number, Relaxed fields –
+//       made by the script from the same file): loom must find a consistent-looking read with
+//       fields of two writes
 //
 // tests/clockhost.sh puts the real file and the broken copies in build/clockhost/gen
 // (CLOCKHOST_GEN).  Exit code 0 = every part PASS.
@@ -34,6 +40,20 @@ protocol!(no_second_read, "broken_a.rs");
 protocol!(no_odd_check, "broken_b.rs");
 protocol!(relaxed, "broken_c.rs");
 protocol!(close_first, "broken_d.rs");
+
+macro_rules! spinrec {
+    ($m:ident, $file:literal) => {
+        #[allow(dead_code, unused_imports)]
+        mod $m {
+            type A64 = loom::sync::atomic::AtomicU64;
+            use loom::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
+            include!(concat!(env!("CLOCKHOST_GEN"), "/", $file));
+        }
+    };
+}
+
+spinrec!(spin_real, "spinrec_real.rs");
+spinrec!(spin_old, "spinrec_old.rs");
 
 /// The same file with ordinary atomics – the arithmetic.
 #[allow(dead_code)]
@@ -310,12 +330,49 @@ macro_rules! model {
     }};
 }
 
+/// loom: a SPIN_REC record written twice (every field = the write's number), read once – a
+/// read marked consistent must have the fields of one write.
+macro_rules! model_rec {
+    ($m:ident) => {{
+        static EXECS: AtomicUsize = AtomicUsize::new(0);
+        EXECS.store(0, StdOrdering::SeqCst);
+        let r = std::panic::catch_unwind(|| {
+            let mut b = loom::model::Builder::new();
+            b.preemption_bound = if std::env::var("CLOCKHOST_FULL").is_ok() { None } else { Some(3) };
+            b.check(|| {
+                EXECS.fetch_add(1, StdOrdering::SeqCst);
+                use loom::sync::atomic::AtomicU64 as L;
+                let rec = loom::sync::Arc::new($m::SpinRec { seq: L::new(0), f: core::array::from_fn(|_| L::new(0)) });
+                let w = rec.clone();
+                let t = loom::thread::spawn(move || {
+                    for k in 1..=2u64 {
+                        w.write([k; $m::FIELDS]);
+                    }
+                });
+                let (v, ok) = rec.read();
+                t.join().unwrap();
+                if ok && v.iter().any(|&x| x != v[0]) {
+                    panic!("a consistent-looking record from two writes: {:?}", v);
+                }
+            });
+        });
+        match r {
+            Ok(()) => Ok(EXECS.load(StdOrdering::SeqCst)),
+            Err(p) => Err(p
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "(a panic without a message)".into())),
+        }
+    }};
+}
+
 fn main() {
     let mut ok = true;
     let mut report = |i: u32, what: &str, r: Result<String, String>| match r {
-        Ok(t) => println!("[CLOCK HOST TEST] {}/4 {}: {} PASS", i, what, t),
+        Ok(t) => println!("[CLOCK HOST TEST] {}/6 {}: {} PASS", i, what, t),
         Err(e) => {
-            println!("[CLOCK HOST TEST] {}/4 {}: {} - FAIL", i, what, e);
+            println!("[CLOCK HOST TEST] {}/6 {}: {} - FAIL", i, what, e);
             ok = false;
         }
     };
@@ -331,6 +388,8 @@ fn main() {
         ("Relaxed instead of SeqCst", model!(relaxed)),
         ("the closing number before the fields", model!(close_first)),
     ];
+    let rec_real = model_rec!(spin_real);
+    let rec_old = model_rec!(spin_old);
     std::panic::set_hook(hook);
     report(
         3,
@@ -360,6 +419,23 @@ fn main() {
             Ok(format!("caught {}/4 (no second read, no odd check, Relaxed, the closing number first)", caught))
         } else {
             Err(format!("caught {}/4, not caught: {}", caught, missed.join(", ")))
+        },
+    );
+    report(
+        5,
+        "the SPIN_REC record under loom",
+        match rec_real {
+            Ok(n) => Ok(format!("{} executions, every consistent read from one write", n)),
+            Err(e) => Err(format!("the record failed: {}", e)),
+        },
+    );
+    report(
+        6,
+        "the SPIN_REC protocol it replaced (Release / Acquire + Relaxed)",
+        match rec_old {
+            Err(e) if e.contains("from two writes") => Ok(String::from("caught - a consistent-looking read with fields of two writes")),
+            Err(e) => Err(format!("another failure: {}", e)),
+            Ok(n) => Err(format!("not caught in {} executions", n)),
         },
     );
     std::process::exit(if ok { 0 } else { 1 });

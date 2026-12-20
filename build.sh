@@ -101,7 +101,7 @@ MEM_MUTANT_CHECK='cfg(mem_mutant, values("noadmit", "noreserve", "leakreserve", 
 # DESO_FS_MUTANT (tests/fs-mutants.sh): one rule of rename / write_atomic / the cleanup of its
 # temporary files switched off – only with --selftest, only a known name; the kernel gets it.
 FS_MUTANT_CFG=()
-FS_MUTANTS="renamenoncommit renametwocommits tmpnoclean tmpcleanall renameatnoright tmponebatch tmpnodepth tmpbatchbytes dropflat nofreeguard"
+FS_MUTANTS="renamenoncommit renametwocommits tmpnoclean tmpcleanall renameatnoright tmponebatch tmpnodepth tmpbatchbytes dropflat nofreeguard ncnodeinval ncnameinval ncwriteinsert"
 if [ -n "${DESO_FS_MUTANT:-}" ]; then
   case " $FS_MUTANTS " in
     *" $DESO_FS_MUTANT "*) ;;
@@ -110,7 +110,7 @@ if [ -n "${DESO_FS_MUTANT:-}" ]; then
   [ "$MODE" = "selftest" ] || { echo "DESO_FS_MUTANT only with --selftest"; exit 1; }
   FS_MUTANT_CFG=(--cfg "fs_mutant=\"$DESO_FS_MUTANT\"")
 fi
-FS_MUTANT_CHECK='cfg(fs_mutant, values("renamenoncommit", "renametwocommits", "tmpnoclean", "tmpcleanall", "renameatnoright", "tmponebatch", "tmpnodepth", "tmpbatchbytes", "dropflat", "nofreeguard"))'
+FS_MUTANT_CHECK='cfg(fs_mutant, values("renamenoncommit", "renametwocommits", "tmpnoclean", "tmpcleanall", "renameatnoright", "tmponebatch", "tmpnodepth", "tmpbatchbytes", "dropflat", "nofreeguard", "ncnodeinval", "ncnameinval", "ncwriteinsert"))'
 # DESO_CLOCK_MUTANT (tests/clock-mutants.sh): the old tick rule back – only with --selftest, only
 # a known name; the kernel gets it.
 CLOCK_MUTANT_CFG=()

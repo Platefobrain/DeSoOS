@@ -25,6 +25,7 @@ pub mod format;
 pub mod vol;
 pub mod check;
 pub mod cache;
+pub mod ncache;
 pub mod temp;
 #[cfg(selftest)]
 pub mod test;
@@ -34,6 +35,8 @@ pub mod test_write;
 pub mod test_crash;
 #[cfg(selftest)]
 pub mod test_atomic;
+#[cfg(selftest)]
+pub mod test_ncache;
 #[cfg(selftest)]
 pub mod test_check;
 #[cfg(selftest)]

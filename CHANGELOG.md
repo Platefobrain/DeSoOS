@@ -2,6 +2,97 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.94.3 — 2026-12-20 (DeSoFS name and node cache, SPIN_REC under loom)
+
+Plan: `claude/V0943-PLAN-ver5.md`. A path in DeSoFS was walked from the root every time: v0.94.2's `[RESULT-FS-PROF]`
+counted 17.4 block accesses per operation for 1000 small files (stat + read), and every block-cache hit computes the
+block's SHA-256 again (834 of 909 ms on TCG). The map's goal for this version: fewer than half the block accesses for a
+small file.
+
+**Name and node cache** (`kernel/fs/desofs/ncache.rs`, new; ARCHITECTURE "Name and node cache"):
+- two tables per volume and per snapshot view: 256 nodes (number → the node's 256 bytes) and 256 names ((directory,
+  name) → (node, type, directory block, entry offset)); `Tx::get_node` and every component of `Tx::lookup` ask them
+  first, a miss walks the blocks as before; `entry_node`'s check runs on a hit too; no negative entries (D3);
+- only the committed state: only `read_op` puts entries in (`Tx.reading`); a writing operation reads but never puts in,
+  and its changes remove what they touch at once – `put_node(n)` node n (and the names of directory n when it is freed),
+  `dir_insert` / `dir_remove` every name of that directory; `rescan`, `snapshot_restore`, `corrupt()` / `fail()` clear
+  everything;
+- 37 frames (18 for nodes, 19 for names) from the block caches' global budget (`cache::reserve` / `release`, now
+  `pub(super)`), taken once per mount at the first lookup, under the volume's lock; refused – the volume runs without
+  (`nc_off`); `Drop` returns frames and budget; no kernel heap per entry (D1);
+- a 64-bit checksum per entry (FNV-1a + a final mix), checked on every hit – a mismatch drops the entry (`nc_bad`) (D2);
+- lookup scans the 256 slots of a table, replacement Clock. **Changed from the plan with Dawid's consent:** the plan
+  said hashing with chains in the same frames; the entries have no room for a chain (272 / 288 bytes used), so it would
+  have cost a 38th frame or 2 KiB of heap in the `Volume`; 256 comparisons cost far less than one block's SHA-256, and
+  the criterion counts block accesses;
+- counters `nc_node_hits`, `nc_node_misses`, `nc_name_hits`, `nc_name_misses`, `nc_bad`, `nc_inval`, `nc_off` in
+  `[RESULT-FS-PROF]` (`restart.rs`) and one line in `desofs info` (`shell.rs`; views skipped).
+
+**Locks, checked again in the code (plan §2a / §2b):** every way to a mounted volume takes `FS_LOCK` for writing and then
+the volume's `Mutex<T>` (`resolve*`, `fs::rename`, `with_mounted_desofs`, `with_desofs_at`, `mount_stats`, `sync_each`,
+`sync_all`, `unmount*`); before the mount (`temp::after_mount`) and for `desofs` on an unmounted disk the `Volume` is a
+local value. grep in `vol.rs`, `temp.rs`, `cache.rs`, `ncache.rs`, `mod.rs`: from `crate::fs` only types and the
+lock-free helpers `try_push` and `split_parent` – nothing inside the volume takes `FS_LOCK`; the closures of DESOFS
+TEST 37 passed to `with_desofs_at` call only methods of `v` (`nc_audit`, `snapshot_create`, `snapshot_delete`, …). No
+`*mut Volume`, `*const Volume` or `static mut` with a volume. Order unchanged: `FS_LOCK` → the volume's mutex → the frame
+allocator; the cache adds no edge.
+
+**DESOFS TEST 37/37 "name and node cache"** (`test_ncache.rs`, new; `test.rs` 36 → 37 steps):
+- m1 mirror: `verify` on (every hit also walks the blocks and compares – `verify_diff`), **5000** random operations with
+  a fixed seed through the VFS on a RAM disk at `/nctest` against a model (stat, read, write, truncate, create, remove,
+  rename over an existing file, a directory moved elsewhere, mkdir, rmdir, read_dir, stat through a file); every 1000
+  a snapshot created and deleted and `nc_audit()` (every entry against the blocks); 0 differences, hits > 50 %. **Changed
+  from the plan with Dawid's consent:** 5000 operations instead of 20 000 (TCG time);
+- m2 a node number used again (file and directory); m3 failed operations audited on the same volume without a remount
+  – `nc_test_abort(path)` (a lookup, a changed node, a second lookup in the same transaction, then an error and `abort`),
+  a rename failing on a read error (`fail_read` on the big directory's pointer block + `cache.reject`) after it changed
+  the target directory, a write whose commit fails (`fail_write`); `audit_clean` – none differ, the touched entries gone;
+  m4 snapshot views and restore / delete (counts 0, 0); m5 a damaged cached node (`corrupt_node`) – `nc_bad` + 1, the
+  right answer from the blocks; m6 no budget (`set_test_limit(used() + 64 KiB)`) – 2000 operations of m1 with the
+  cache off; m7 the criterion – `/bench/sNNNN`, 1000 files on 2048 blocks, two fresh mounts with the same warm-up pass
+  (cache off), then the measured pass (stat then read of each file) off and on: on × 2 < off, the heap rise with the
+  cache ≤ without;
+- self-test only in `vol.rs`: `nc_audit`, `nc_test_abort`, `block_accesses`, `NameCache.disabled` / `verify`.
+
+**Mutants** (`build.sh`, `tests/fs-mutants.sh`, 10 → 13; each must fail with "[DESOFS TEST] FAIL: name and node cache:"):
+`ncnodeinval` (`put_node` leaves the node), `ncnameinval` (`dir_insert` / `dir_remove` leave the names), `ncwriteinsert`
+(a writing operation puts entries in too).
+
+**SPIN_REC** (`kernel/sched/spinrec.rs`, new): the record of a CPU's last spin round (LOCK TEST 7 diagnostics, self-test
+image) moved out of `spin.rs` – `SpinRec { seq, f: [AtomicU64; 4] }`, `write` / `read`, every operation SeqCst like the
+clock's seqlock (before: Release / Acquire with Relaxed fields – loom showed a torn record under an even, equal number);
+no `use` inside, included by `spin.rs` (`mod spinrec { include!(…) }`) and by `tests/clockhost`. **CLOCK HOST TEST 4 → 6
+parts:** 5/6 `SpinRec` under loom (a writer with two writes, a reader – every consistent read from one write), 6/6 the
+old protocol made by `tests/clockhost.sh` from the same file (6 replacements; a pattern that no longer matches is a
+FAIL) must be caught. `tests/test.sh` counts `[0-9]/6`.
+
+**CLOCK TEST** (`kernel/tests/lock.rs`, reviewer's remark on 7a24e8a): before the phase with interrupts off it checks
+`interrupts::are_enabled()` (FAIL "CLOCK TEST entered with interrupts off", nothing turned off) and afterwards restores
+the saved state instead of an unconditional `enable()`.
+
+**ABI:** `heap_max` of `SYS_RENAME` and `SYS_RENAMEAT` 128 → 64 KiB (peak measured 29 KiB on TCG and KVM, v0.94.1, D2 of
+that version); `docs/abi/SYSCALLS.md` and `kernel/userspace/abi_generated.rs` regenerated; `abigen --check` and
+`--test` (36/36) pass.
+
+**First run (TCG):** 51/52 – DESOFS TEST 31 (block cache global limit): "the volume holds 152064 B, the budget says
+303616" – the difference is exactly the 37 frames of the name and node cache, which come from the same budget (D1) but
+the test compared the budget with the block cache alone. The test now counts both (`NameCache::held_bytes`); the 300
+KiB limit covers both caches. Code of the caches unchanged. **Second run:** TCG 851 s / KVM 688 s 52/52, 451 PASS;
+`fs-mutants.sh` stopped at its control start – the start passed (DESOFS TEST 37/37), but the script still looked for
+"DESOFS TEST 36/36" (missed when the step was added); now 37/37.
+**fs-mutants, first run:** 10/13 – the three cache mutants were caught, but by earlier steps (`ncnodeinval` and
+`ncnameinval` by DESOFS TEST 4 "files": a small write read back short, a removed file still readable; `ncwriteinsert`
+by DESOFS TEST 36: "data block checksum does not match" in the cleanup), and the suite stops at its first failure, so
+step 37 never ran. **Decided with Dawid:** both – in a kernel built with one of these three mutants DESOFS TEST 37
+runs first (`test.rs`), so its own line shows that it catches the mutant; the other steps then run as usual and
+`fs-mutants.sh` prints the first earlier step that also catches it ("also").
+
+Tests: 52 suites, **451** (DESOFS 37/37, CLOCK HOST 6/6); fs-mutants 13. Checked here: kernel typecheck (self-test,
+normal, the three new mutants and `dropflat`) 0 errors, 0 warnings; CLOCK HOST TEST 6/6 PASS (also with every
+interleaving: 9 861 379 executions of the clock's seqlock, 230 562 of `SpinRec`); a host model of `ncache.rs` (200 000
+random operations against a map) consistent. Results (Dawid's machine): TCG 851 s / KVM 688 s 52/52, 451 PASS;
+fs-mutants 13/13, mem-mutants 19/19 (KVM) – RELEASE.
+
 ## v0.94.2 — 2026-12-19 (the system clock follows the HPET)
 
 Plan: `claude/V0941-ZEGAR-PLAN-ver12.md`. On KVM NTP TEST case 4 failed in every run of v0.94.1 (the clock +21 … +31 s

@@ -376,22 +376,25 @@ fn snapshot() -> T {
 }
 
 /// The mounted /disk volume's time counters (vol::Prof).
-fn prof_now() -> (super::vol::Prof, super::cache::Stats) {
-    let mut p = (super::vol::Prof::default(), super::cache::Stats::default());
-    fs::with_mounted_desofs(0, &mut |v| p = (v.prof, v.cache.stats));
+type ProfAt = (super::vol::Prof, super::cache::Stats, super::ncache::NcStats);
+
+fn prof_now() -> ProfAt {
+    let mut p = (super::vol::Prof::default(), super::cache::Stats::default(), super::ncache::NcStats::default());
+    fs::with_mounted_desofs(0, &mut |v| p = (v.prof, v.cache.stats, v.nc.stats));
     p
 }
 
 /// One `[RESULT-FS-PROF]` line: where the time of a benchmark phase went (µs), and what
 /// the counting itself cost (timestamps taken × the measured cost of one).
-fn prof_line(phase: &str, a: &(super::vol::Prof, super::cache::Stats), b: &(super::vol::Prof, super::cache::Stats), probe_cyc: u64, per_ms: u64) {
+fn prof_line(phase: &str, a: &ProfAt, b: &ProfAt, probe_cyc: u64, per_ms: u64) {
     let (ca, cb) = (&a.1, &b.1);
+    let (na, nb) = (&a.2, &b.2);
     let (a, b) = (&a.0, &b.0);
     let per_ms = per_ms.max(1);
     let us = |c: u64| c * 1000 / per_ms;
     let d = |x: u64, y: u64| y.saturating_sub(x);
     serial_println!(
-        "[RESULT-FS-PROF] phase={} read_ops={} write_ops={} op_us={} blk_reads={} io_read_us={} sha_read_us={} hdr_us={} seal_shas={} sha_seal_us={} blk_writes={} io_write_us={} flush1_us={} sb_write_us={} flush2_us={} commits={} commit_us={} cache_hits={} cache_misses={} cache_stale={} cache_bad={} cache_inserts={} cache_evictions={} probes={} probe_overhead_us={}",
+        "[RESULT-FS-PROF] phase={} read_ops={} write_ops={} op_us={} blk_reads={} io_read_us={} sha_read_us={} hdr_us={} seal_shas={} sha_seal_us={} blk_writes={} io_write_us={} flush1_us={} sb_write_us={} flush2_us={} commits={} commit_us={} cache_hits={} cache_misses={} cache_stale={} cache_bad={} cache_inserts={} cache_evictions={} nc_node_hits={} nc_node_misses={} nc_name_hits={} nc_name_misses={} nc_bad={} nc_inval={} nc_off={} probes={} probe_overhead_us={}",
         phase,
         d(a.read_ops, b.read_ops),
         d(a.write_ops, b.write_ops),
@@ -415,6 +418,13 @@ fn prof_line(phase: &str, a: &(super::vol::Prof, super::cache::Stats), b: &(supe
         d(ca.bad, cb.bad),
         d(ca.inserts, cb.inserts),
         d(ca.evictions, cb.evictions),
+        d(na.node_hits, nb.node_hits),
+        d(na.node_misses, nb.node_misses),
+        d(na.name_hits, nb.name_hits),
+        d(na.name_misses, nb.name_misses),
+        d(na.bad, nb.bad),
+        d(na.inval, nb.inval),
+        d(na.off, nb.off),
         d(a.probes, b.probes),
         us(d(a.probes, b.probes) * probe_cyc)
     );

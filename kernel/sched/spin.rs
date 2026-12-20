@@ -158,9 +158,17 @@ static WIN_N: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
 /// Per CPU, its last spin-wait round: the name of the lock it waits FOR (not one it holds) and
 /// when (clock stamp), written with a sequence number (odd while writing) so a reader can tell
-/// a record that changed while it read.
+/// a record that changed while it read – the protocol in spinrec.rs (also checked under loom
+/// by tests/clockhost).
 #[cfg(selftest)]
-static SPIN_REC: [[AtomicU64; 5]; MAX_CPUS] = [const { [const { AtomicU64::new(0) }; 5] }; MAX_CPUS];
+mod spinrec {
+    type A64 = core::sync::atomic::AtomicU64;
+    use core::sync::atomic::Ordering::SeqCst;
+    include!("spinrec.rs");
+}
+#[cfg(selftest)]
+static SPIN_REC: [spinrec::SpinRec; MAX_CPUS] =
+    [const { spinrec::SpinRec { seq: AtomicU64::new(0), f: [const { AtomicU64::new(0) }; spinrec::FIELDS] } }; MAX_CPUS];
 
 /// The current LOCK TEST case (self-test): a record of an older generation is not reported –
 /// no need to clear every CPU's record in time.
@@ -176,18 +184,12 @@ pub fn next_round_gen() {
 #[cfg(selftest)]
 #[inline]
 fn note_spin_round(name: &'static str) {
-    // Interrupts off for the five stores: an interrupt handler that spins on a lock itself
+    // Interrupts off for the whole write: an interrupt handler that spins on a lock itself
     // would write the same record in the middle and leave fields of two writes under an even
     // sequence number.  NMIs take no locks, so they never write here.  No lock is taken.
     crate::arch::x86_64::interrupts::without_interrupts(|| {
         let r = &SPIN_REC[cpu::id() % MAX_CPUS];
-        let seq = r[0].load(Ordering::Relaxed);
-        r[0].store(seq | 1, Ordering::Release);
-        r[1].store(name.as_ptr() as u64, Ordering::Relaxed);
-        r[2].store(name.len() as u64, Ordering::Relaxed);
-        r[3].store(clock::stamp(), Ordering::Relaxed);
-        r[4].store(ROUND_GEN.load(Ordering::Relaxed), Ordering::Relaxed);
-        r[0].store((seq | 1).wrapping_add(1), Ordering::Release);
+        r.write([name.as_ptr() as u64, name.len() as u64, clock::stamp(), ROUND_GEN.load(Ordering::Relaxed)]);
     });
 }
 
@@ -199,10 +201,7 @@ pub fn last_spin_round(c: usize) -> Option<(&'static str, u64, bool)> {
     let r = &SPIN_REC[c % MAX_CPUS];
     let mut last = None;
     for _ in 0..3 {
-        let s0 = r[0].load(Ordering::Acquire);
-        let (p, n, t, g) = (r[1].load(Ordering::Relaxed), r[2].load(Ordering::Relaxed), r[3].load(Ordering::Relaxed), r[4].load(Ordering::Relaxed));
-        let s1 = r[0].load(Ordering::Acquire);
-        let ok = s0 == s1 && s0 & 1 == 0;
+        let ([p, n, t, g], ok) = r.read();
         // Nothing, or a round of an earlier case (read whole): none in this case.
         if p == 0 || (ok && g != ROUND_GEN.load(Ordering::Relaxed)) {
             return None;

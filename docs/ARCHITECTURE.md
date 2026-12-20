@@ -833,7 +833,9 @@ execute `hlt`.
   verdict): the waiter keeps its last 8 **judged** windows (v0.92.15: only a window the verdict was made on, the same first
   holder at its start and end – no restart, holder change or stretched window) with that holder's two parts of `activity` apart (timer ticks,
   spin rounds); every CPU keeps its last spin round – the lock it waits **for** (not one it holds) and when, under a
-  sequence number (a record that changed while read is marked inconsistent); `time/mod.rs` records the largest single
+  sequence number (a record that changed while read is marked inconsistent; the protocol in `kernel/sched/spinrec.rs`,
+  every operation SeqCst like the clock's seqlock – v0.94.3; before, Release / Acquire with Relaxed fields, which loom
+  showed could give fields of two writes under an equal, even number; CLOCK HOST TEST 5/6 and 6/6); `time/mod.rs` records the largest single
   step of the tick count (the HPET making up missed ticks) while LOCK TEST arms it for one case. A wrong verdict prints all three.
   The record is written with interrupts off (`without_interrupts`, the previous state restored; once per 1024 rounds,
   atomics only, no lock): an interrupt handler spinning on a lock would otherwise write the same record in the middle
@@ -2378,6 +2380,53 @@ and `dcp` show who. The kernel shell moves its directory to "/" only after a suc
 - **Replacement: Clock.** A hit sets the slot's reference bit; the hand skips and clears referenced slots.
   Metadata (root, pointer, node and directory blocks) enters referenced, data blocks not – a large file read once
   leaves first instead of pushing out the node tables and directories.
+
+### Name and node cache (`ncache.rs`, v0.94.3)
+
+- **Why**: the block cache saves disk reads, but every hit still computes the block's SHA-256, and every operation
+  walked its path from the root – the root node (node-table pointer block + node block), the directory's blocks one by
+  one, the next node… v0.94.2: 17.4 block accesses per operation for 1000 small files (stat + read each), 90 % of the
+  time in SHA-256.
+- **What**: two tables per volume and per snapshot view (`Volume.nc` – a view never sees the live volume's changes):
+  nodes (number → the 256 bytes of the node) and names ((directory number, name) → (node, type, directory block, entry
+  offset) – the place is what `remove` and `rename` need). `Tx::get_node` asks the node table first, `Tx::lookup` the
+  name table for every component; a miss walks the blocks as before. `entry_node`'s check (the entry's type = the
+  node's, its parent = the directory) runs on a hit too, and a name goes in only after that check passed. No negative
+  entries ("no such name"): `create` / `mkdir` search the whole directory anyway.
+- **Only the committed state**: only a reading operation (`read_op` – its transaction sees the committed state and
+  always ends in `abort`) puts entries in. A writing operation reads the cache but never puts anything in, and every
+  change removes what it touches right away – `put_node(n)`: node n (and the names of directory n when it is freed);
+  `dir_insert` / `dir_remove`: every name of that directory – so the rest of the operation reads its own changes from
+  the blocks, and after its commit or its abort nothing left in the cache has changed. Snapshot restore / delete (R3)
+  and read-only after an error clear everything; a mount starts empty.
+- **Memory**: 37 frames of 4 KiB (256 nodes of 272 B, 15 per frame; 256 names of 288 B, 14 per frame), taken once per
+  mount at the first lookup – under the volume's lock – from the block caches' global budget (`cache::reserve`) with
+  the same low-memory rule; no kernel heap per entry, so no system call's heap quota grows with it. Refused: the volume
+  runs without (`nc_off`) until it is unmounted; dropping the volume returns the frames and the budget. Lookups scan
+  the 256 slots (no index); replacement Clock (reference bits in the `Volume`).
+- **Checked on a hit**: every entry carries a 64-bit checksum (FNV-1a + a final mix) over its bytes; a hit that does
+  not match drops the entry (`nc_bad`) and walks the blocks – against a stray write into our own copy, not
+  cryptographic (the bytes passed the disk's SHA-256 when they were read). Not seen: the disk copy going bad after the
+  entry was made (as with the block cache) – a disk read or `desofs check` sees it.
+- **Locks** (checked in the code): the cache is a field of the `Volume`, used only inside its operations. Every way to
+  a mounted volume takes `FS_LOCK` for writing (`resolve*`, `rename`, `with_mounted_desofs`, `with_desofs_at`,
+  `mount_stats`, `sync*`, `unmount*`) and then the volume's `Mutex<T>` (`fs::Locked`); before the mount (`temp::after_mount`)
+  and for `desofs` on an unmounted disk the volume is a value only its caller has. Order: `FS_LOCK` → the volume's mutex
+  → the frame allocator; nothing inside `vol.rs`, `temp.rs`, `cache.rs`, `ncache.rs` takes `FS_LOCK` (only types and
+  lock-free helpers from `crate::fs`); a second lock of the same volume's mutex by one task panics. The cache adds no
+  edge – the block cache already takes frames under the volume's mutex.
+- **Counters**: `[RESULT-FS-PROF]` `nc_node_hits`, `nc_node_misses`, `nc_name_hits`, `nc_name_misses`, `nc_bad`,
+  `nc_inval`, `nc_off`; `desofs info` – one line (entries in use, hits, misses, bad, removed by changes).
+- **Tests**: DESOFS TEST 37 – a mirror (every hit also checked against the walk, 5000 random operations through the
+  VFS against a model, the cache audited every 1000), a node number used again, failed operations audited on the same
+  volume (`nc_audit`, `nc_test_abort`), snapshots and views, a damaged entry, no budget, and the criterion: with the
+  cache below half the block accesses of the walk alone. Mutants `ncnodeinval`, `ncnameinval`, `ncwriteinsert`.
+
+| | Linux | Windows | Redox | DeSoFS |
+|---|---|---|---|---|
+| names | dcache (negative entries too) | name cache / FCB | none | name cache, no negative entries |
+| nodes | icache | FCB | none | node cache |
+| changes | invalidate on change | the same | – | removed in the changing transaction; only reading operations fill |
 
 ### Snapshots (v0.66.0, stage 5 – format 1 unchanged)
 

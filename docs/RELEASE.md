@@ -336,6 +336,48 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.94.3 — 2026-12-20
+
+**Status: DeSoFS name and node cache (only the committed state; 37 frames from the block caches' budget): a small file
+now costs 4.9 block accesses per operation instead of 14.4 (34 %); `SPIN_REC` with SeqCst checked by loom (CLOCK HOST
+TEST 6/6); CLOCK TEST restores the interrupt state; rename's heap quota 64 KiB. TCG and KVM 52/52, 451 tests;
+fs-mutants 13/13, mem-mutants 19/19.**
+
+### Tests
+
+| | Machine | Suites | Time |
+|---|---|---|---|
+| TCG | QEMU q35, 4 CPUs, 512 MiB, `-accel tcg,thread=multi -cpu max` | 52/52, **451 tests PASS**, restart, USB restart, one stick, short soak PASS | 851 s (restart 20 s, soak 131 s) |
+| KVM | QEMU q35, 4 CPUs, 512 MiB, `-accel kvm -cpu host` | 52/52, **451 tests PASS**, NTP TEST PASS, restart, USB restart, one stick, short soak PASS | 688 s (restart 11 s, soak 126 s) |
+
+- DESOFS TEST 37/37: m1 5000 operations, 0 differences, hits 66 %; m7 **4.9 block accesses per operation with the
+  cache, 14.4 without (34 %)**, heap rise 4112 B with and without.
+- `[RESULT-FS-PROF] phase=small_read` (1000 files, stat + read): block-cache hits + misses 10 903 (v0.94.2: 34 800);
+  `sha_read_us` TCG 591 ms (834), KVM 222 ms (718); `nc_node_hits=4999`, `nc_name_hits=3000`, `nc_bad=0`, `nc_off=0`.
+  `[RESULT-FS]` `small_read_ms` TCG 1297, KVM 299.
+- `[RESULT-CLOCK]` `pit_minus_hpet_ms` −1 on both; `[RESULT-MEM]` `quota_ok=yes` on both (KVM: a note "one bound over
+  quota" – `SYS_getcwd` held 16 400 B in one clean window, its own need 16 B; not a failure).
+- `tests/fs-mutants.sh` (KVM): control PASS, **13/13 caught** – `ncnodeinval` (m1: 36 842 hits differed from the walk),
+  `ncnameinval` (m1: 4 816; m2: a removed name still found), `ncwriteinsert` (m3: node 4 cached with size 101, on the
+  disk 100); also caught by earlier steps (DESOFS TEST 4, 36), shown as "also".
+- `tests/mem-mutants.sh` (KVM): control PASS, **19/19 caught**.
+- CLOCK HOST TEST 6/6 in both runs; on the build machine of this delivery also with every interleaving (9 861 379
+  executions of the clock's seqlock, 230 562 of `SpinRec`).
+- First run (TCG): 51/52 – DESOFS TEST 31 compared the budget with the block cache alone (the name and node cache's 37
+  frames, 151 552 B, come from the same budget); the test counts both now. `fs-mutants.sh`: the control looked for
+  DESOFS TEST 36/36, then the three cache mutants were caught by earlier steps before step 37 ran – fixed in the test
+  and the script (CHANGELOG); the order change is only in a kernel built with one of those mutants, so the TCG / KVM
+  runs above stand.
+
+### Limitations (new)
+
+- The name and node cache has no negative entries (a name that does not exist is looked up in the directory's blocks
+  every time) and a fixed size of 256 + 256 entries per volume; a change to a directory drops all its cached names.
+- A hit checks the entry's own checksum, not the disk: a block that goes bad on the disk after the entry was made is
+  seen only by a disk read or `desofs check` (as with the block cache).
+
+---
+
 ## v0.94.2 — 2026-12-19
 
 **Status: the system clock follows the HPET – the PIT interrupt only triggers the update, so PIT interrupts a

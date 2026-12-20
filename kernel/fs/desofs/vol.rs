@@ -154,6 +154,8 @@ pub struct Volume {
     pub prof: Prof,
     /// Verified blocks kept between operations (cache.rs).
     pub cache: super::cache::BlockCache,
+    /// Names and nodes of the committed state (ncache.rs) – put in only by reading operations.
+    pub nc: super::ncache::NameCache,
     /// A read-only view of a snapshot (`desofs snapshot mount`): its root entry index and
     /// name; the snapshot's tree stands in for the live one.
     view: Option<(usize, String)>,
@@ -293,6 +295,7 @@ impl Volume {
             counters: Counters::default(),
             prof: Prof::default(),
             cache: super::cache::BlockCache::new(),
+            nc: super::ncache::NameCache::new(),
             view: None,
         })
     }
@@ -398,12 +401,15 @@ impl Volume {
         let live = RootEntry { kind: ROOT_LIVE, created_gen: 0, name: [0; 24], ..e };
         // used_blocks of the new superblock: without what only the old live state held.
         let only = super::exclusive_blocks(self.disk, 0)?;
-        self.write_op(|_| Ok((0, true)), |tx| {
+        let r = self.write_op(|_| Ok((0, true)), |tx| {
             tx.live = live;
             tx.used_delta -= only as i64;
             Ok(())
-        })
-        .map_err(|e| format!("{}", e))?;
+        });
+        // Another live tree: no cached name or node of the old one may stay (also when the
+        // commit failed – clearing is always safe).
+        self.nc.clear();
+        r.map_err(|e| format!("{}", e))?;
         self.rescan()
     }
 
@@ -411,6 +417,8 @@ impl Volume {
     /// root).  On a failure the volume becomes read-only – nothing is allocated from a map
     /// that is not known to be right.
     fn rescan(&mut self) -> Result<(), String> {
+        // The live tree may have changed under the cached names and nodes (restore).
+        self.nc.clear();
         let fail = |v: &mut Volume, why: String| {
             let w = format!("block map after a snapshot change: {}", why);
             crate::serial_println!("[DESOFS] disk {}: {} - now read-only", v.disk, w);
@@ -501,7 +509,7 @@ impl Volume {
     fn tx(&mut self) -> R<Tx<'_>> {
         let gn = self.gn.checked_add(1).ok_or(FsError::NoSpace)?;
         let live = self.entries.iter().find(|(i, _)| *i == 0).map(|(_, e)| *e).ok_or(FsError::Corrupt("no live root"))?;
-        Ok(Tx { v: self, gn, live, dirty: BTreeMap::new(), dropped: Vec::new(), dropped_trees: Vec::new(), allocated: 0, used_delta: 0, taken_nodes: Vec::new(), freed_nodes: Vec::new(), root_edits: Vec::new() })
+        Ok(Tx { v: self, gn, live, dirty: BTreeMap::new(), dropped: Vec::new(), dropped_trees: Vec::new(), allocated: 0, used_delta: 0, taken_nodes: Vec::new(), freed_nodes: Vec::new(), root_edits: Vec::new(), reading: false })
     }
 
     fn check_writable(&self) -> R<()> {
@@ -681,6 +689,79 @@ impl Volume {
         self.read_op(|tx| tx.lookup(path).map(|(n, _, _)| n))
     }
 
+    /// Tests (DESOFS TEST 37 m3): every entry of the name and node cache against the committed
+    /// state read from the blocks (a fresh reading transaction that bypasses the cache):
+    /// (entries checked, entries that differ, the first difference).
+    #[cfg(selftest)]
+    pub fn nc_audit(&mut self) -> Result<(usize, usize, Option<String>), String> {
+        let nodes = self.nc.node_entries();
+        let names = self.nc.name_entries();
+        let (mut checked, mut bad, mut first) = (0usize, 0usize, None::<String>);
+        self.read_op(|tx| {
+            for (n, b) in &nodes {
+                checked += 1;
+                let slow = tx.get_node_blocks(*n)?;
+                if slow.as_ref().map(|x| x.b) != Some(*b) {
+                    bad += 1;
+                    if first.is_none() {
+                        let want = slow.map(|x| x.size());
+                        first = Some(format!("node {}: cached size {}, on the disk {:?}", n, u64_at(b, 16), want));
+                    }
+                }
+            }
+            for (dir, name, hit) in &names {
+                checked += 1;
+                let slow = match tx.get_node_blocks(*dir)? {
+                    Some(db) if db.is_dir() => tx.dir_find(&db, name)?.map(|(bi, off, c, t)| (c, t, bi, off)),
+                    _ => None,
+                };
+                if slow != Some(*hit) {
+                    bad += 1;
+                    if first.is_none() {
+                        first = Some(format!("name {:?} in directory {}: cached {:?}, on the disk {:?}", String::from_utf8_lossy(name), dir, hit, slow));
+                    }
+                }
+            }
+            Ok(())
+        })
+        .map_err(|e| format!("audit: {}", e))?;
+        Ok((checked, bad, first))
+    }
+
+    /// Tests (DESOFS TEST 37 m3): a writing operation that looks `path` up, changes its node
+    /// (size + 1), looks it up again in the same transaction and then fails – the transaction
+    /// is aborted.  The node's number.
+    #[cfg(selftest)]
+    pub fn nc_test_abort(&mut self, path: &str) -> Result<u64, String> {
+        let mut num = 0;
+        let r = self.write_op(
+            |_| Ok((8, false)),
+            |tx| {
+                let (n, nb, _) = tx.lookup(path)?;
+                let mut changed = nb.clone();
+                changed.set_size(nb.size() + 1);
+                tx.put_node(n, Some(&changed))?;
+                let (_, again, _) = tx.lookup(path)?;
+                if again.size() != nb.size() + 1 {
+                    return Err(FsError::Corrupt("the second lookup did not see the change"));
+                }
+                num = n;
+                Err(FsError::NoSpace)
+            },
+        );
+        match r {
+            Err(FsError::NoSpace) if num != 0 => Ok(num),
+            Err(e) => Err(format!("nc_test_abort: {}", e)),
+            Ok(()) => Err(String::from("nc_test_abort: the operation did not fail")),
+        }
+    }
+
+    /// Tests (m7): block accesses so far (block-cache hits + misses).
+    #[cfg(selftest)]
+    pub fn block_accesses(&self) -> u64 {
+        self.cache.stats.hits + self.cache.stats.misses
+    }
+
     /// Tests: the depth of the live node table (it never shrinks – one more level is one more
     /// pointer block for good).
     #[cfg(selftest)]
@@ -746,6 +827,9 @@ impl Volume {
         let t0 = self.prof.now();
         let r = (|| {
             let mut tx = self.tx()?;
+            // Sees only the committed state and ends without changes: the only kind of
+            // operation that puts names and nodes into the cache (ncache.rs).
+            tx.reading = true;
             let r = op(&mut tx);
             tx.abort();
             r
@@ -772,6 +856,8 @@ struct Tx<'a> {
     freed_nodes: Vec<u64>,
     /// Snapshot entries this commit adds (Some) or removes (None).
     root_edits: Vec<(usize, Option<RootEntry>)>,
+    /// A reading operation (read_op): it may put names and nodes into the cache.
+    reading: bool,
 }
 
 /// Placeholder pointer to a block of this transaction (its checksum is set at commit).
@@ -823,6 +909,10 @@ impl NodeBuf {
         b[40..48].copy_from_slice(&parent.to_le_bytes());
         b[48..56].copy_from_slice(&gn.to_le_bytes());
         NodeBuf { b }
+    }
+    #[cfg_attr(fs_mutant = "ncnameinval", allow(dead_code))]
+    fn number(&self) -> u64 {
+        u64_at(&self.b, 0)
     }
     fn typ(&self) -> u8 {
         self.b[8]
@@ -888,6 +978,7 @@ impl<'a> Tx<'a> {
     // ---------------- blocks ----------------
 
     fn corrupt(&mut self, why: &'static str) -> FsError {
+        self.v.nc.clear();
         if self.v.ro.is_none() {
             self.v.ro = Some(String::from(why));
             crate::serial_println!("[DESOFS] disk {}: {} - now read-only", self.v.disk, why);
@@ -1307,10 +1398,41 @@ impl<'a> Tx<'a> {
 
     // ---------------- nodes ----------------
 
+    /// Whether this transaction may put names and nodes into the cache: only a reading one
+    /// (its view is the committed state; a writing one could put in what it later aborts).
+    fn nc_insert(&self) -> bool {
+        self.reading || cfg!(fs_mutant = "ncwriteinsert")
+    }
+
+    /// Node `n`: from the name and node cache, or from its `DSND` block (then cached when
+    /// this is a reading operation).
     fn get_node(&mut self, n: u64) -> R<Option<NodeBuf>> {
         if n == 0 {
             return Ok(None);
         }
+        if let Some(b) = self.v.nc.node_get(n) {
+            #[cfg(selftest)]
+            if self.v.nc.verify {
+                let slow = self.get_node_blocks(n)?;
+                if slow.as_ref().map(|x| x.b) != Some(b) {
+                    self.v.nc.stats.verify_diff += 1;
+                    return Ok(slow);
+                }
+            }
+            return Ok(Some(NodeBuf { b }));
+        }
+        let r = self.get_node_blocks(n)?;
+        if let Some(nb) = &r {
+            if self.nc_insert() {
+                let b = nb.b;
+                self.v.nc.node_put(n, &b);
+            }
+        }
+        Ok(r)
+    }
+
+    /// Node `n` from its `DSND` block (through the block cache), never from the name cache.
+    fn get_node_blocks(&mut self, n: u64) -> R<Option<NodeBuf>> {
         let idx = n / NODES_PER_BLOCK;
         let cap = (FANOUT as u64).checked_pow(self.live.depth as u32).unwrap_or(u64::MAX);
         if idx >= cap {
@@ -1333,6 +1455,14 @@ impl<'a> Tx<'a> {
 
     /// Writes node `n` (None = free it).  Grows the node table when needed.
     fn put_node(&mut self, n: u64, node: Option<&NodeBuf>) -> R<()> {
+        // The cached copy goes first: the rest of this transaction reads the node from its
+        // blocks (with this change); after a commit or an abort it is read again.
+        #[cfg(not(fs_mutant = "ncnodeinval"))]
+        self.v.nc.node_remove(n);
+        if node.is_none() {
+            // A freed directory: its names go too (its number may come back for another node).
+            self.v.nc.names_remove_dir(n);
+        }
         let idx = n / NODES_PER_BLOCK;
         while idx >= (FANOUT as u64).pow(self.live.depth as u32) {
             if self.live.depth >= MAX_DEPTH {
@@ -1607,6 +1737,9 @@ impl<'a> Tx<'a> {
 
     /// Adds an entry (the directory node is updated in `dir`, written by the caller).
     fn dir_insert(&mut self, dir: &mut NodeBuf, name: &[u8], node: u64, typ: u8) -> R<()> {
+        // The directory's blocks change: none of its cached names stays (ncache.rs).
+        #[cfg(not(fs_mutant = "ncnameinval"))]
+        self.v.nc.names_remove_dir(dir.number());
         if self.dir_active(dir)? >= DIR_MAX_ENTRIES {
             return Err(FsError::TooMany);
         }
@@ -1671,6 +1804,8 @@ impl<'a> Tx<'a> {
     }
 
     fn dir_remove(&mut self, dir: &mut NodeBuf, bi: u64, off: usize) -> R<()> {
+        #[cfg(not(fs_mutant = "ncnameinval"))]
+        self.v.nc.names_remove_dir(dir.number());
         let mut b = self.dir_block(dir, bi)?;
         let rec = u16_at(&b, off + 10) as usize;
         b[off..off + rec].fill(0);
@@ -1768,10 +1903,33 @@ impl<'a> Tx<'a> {
             if !nb.is_dir() {
                 return Err(FsError::NotADirectory);
             }
-            let Some((bi, off, child, typ)) = self.dir_find(&nb, comp.as_bytes())? else {
+            let cached = self.v.nc.name_get(n, comp.as_bytes());
+            let found = match cached {
+                Some(h) => {
+                    #[cfg(selftest)]
+                    if self.v.nc.verify {
+                        let slow = self.dir_find(&nb, comp.as_bytes())?.map(|(bi, off, c, t)| (c, t, bi, off));
+                        if slow != Some(h) {
+                            self.v.nc.stats.verify_diff += 1;
+                        }
+                        slow
+                    } else {
+                        Some(h)
+                    }
+                    #[cfg(not(selftest))]
+                    Some(h)
+                }
+                None => self.dir_find(&nb, comp.as_bytes())?.map(|(bi, off, c, t)| (c, t, bi, off)),
+            };
+            let Some((child, typ, bi, off)) = found else {
                 return Err(FsError::NotFound);
             };
+            // entry_node checks the entry against its node (type, parent) – on a cached name
+            // too; a name goes into the cache only after that check passed.
             let cb = self.entry_node(n, child, typ)?;
+            if cached.is_none() && self.nc_insert() {
+                self.v.nc.name_put(n, comp.as_bytes(), (child, typ, bi, off));
+            }
             loc = Some((n, bi, off));
             n = child;
             nb = cb;
@@ -2040,6 +2198,7 @@ impl<'a> Tx<'a> {
     }
 
     fn fail(&mut self, why: &str) -> FsError {
+        self.v.nc.clear();
         self.v.ro = Some(String::from(why));
         crate::serial_println!("[DESOFS] disk {}: {} - now read-only", self.v.disk, why);
         FsError::ReadOnly

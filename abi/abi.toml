@@ -1098,7 +1098,7 @@ path = true
 handles = []
 in_call = ""
 heap = "gated"
-heap_max = 128
+heap_max = 64
 test_class = "stateful"
 test = ["abiprobe:rename on ramfs: not supported", "FILE TEST: renametest"]
 order = "FILE TEST: renametest"
@@ -1115,7 +1115,7 @@ path = false
 handles = [{ reg = 0, kinds = ["DIR"], need = ["WRITE"] }, { reg = 3, kinds = ["DIR"], need = ["WRITE"] }]
 in_call = ""
 heap = "gated"
-heap_max = 128
+heap_max = 64
 test_class = "stateful"
 test = ["abiprobe:gate", "FILE TEST: renametest"]
 order = "FILE TEST: renametest"

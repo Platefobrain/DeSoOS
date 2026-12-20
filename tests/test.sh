@@ -161,7 +161,8 @@ fi
 SVC_HOST=$(grep -ac "^\[SVC HOST TEST\] [0-9]*/11 .* PASS" "$LOG_SVCHOST" || true)
 
 # The tick arithmetic and the clock comparison's seqlock (kernel/time/clockseq.rs – the file the
-# kernel includes) on the host, the seqlock under loom with four broken copies that must be caught
+# kernel includes) and the SPIN_REC record (kernel/sched/spinrec.rs) on the host, both seqlocks
+# under loom with broken copies that must be caught
 # (tests/clockhost.sh, tests/clockhost – its own Cargo.lock, the first build needs crates.io;
 # logs/test-clock.log).  The QEMU half is LOCK TEST 9/9 and [RESULT-CLOCK].
 LOG_CLOCKHOST="$ROOT/logs/test-clock.log"
@@ -170,7 +171,7 @@ if ! bash tests/clockhost.sh > "$LOG_CLOCKHOST" 2>&1; then
   echo "FAIL - clock host test (logs/test-clock.log)"
   exit 1
 fi
-CLOCK_HOST=$(grep -ac "^\[CLOCK HOST TEST\] [0-9]/4 .* PASS" "$LOG_CLOCKHOST" || true)
+CLOCK_HOST=$(grep -ac "^\[CLOCK HOST TEST\] [0-9]/6 .* PASS" "$LOG_CLOCKHOST" || true)
 
 if [ "$BUILD" = 1 ]; then
   ./build.sh --selftest || { echo "ERROR: build failed"; exit 3; }
@@ -713,7 +714,7 @@ fi
 case "$CODE" in
   33)
     if [ -n "$SUMMARY2" ]; then
-      echo "PASS - ${SUMMARY}; ABI host: ${ABI_HOST}/5; IVRS host: ${IOMMU_HOST}/9; pkg host: ${PKG_HOST}/6; names host: ${NAMES_HOST}/5; MEM host: ${MEM_HOST}/6; ramfs host: ${RAMFS_HOST}/4; SVC host: ${SVC_HOST}/11; clock host: ${CLOCK_HOST}/4; audio WAV: $(grep -ac "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV")/1; audio without MSI: $(grep -ac "^\[AUDIO TEST\] 2/2 .* PASS" "$LOG6")/1; restart: ${SUMMARY2}; USB restart: ${SUMMARY4}; one stick: ${ONE_PASS}/2 starts PASSED${SOAK_OK}"
+      echo "PASS - ${SUMMARY}; ABI host: ${ABI_HOST}/5; IVRS host: ${IOMMU_HOST}/9; pkg host: ${PKG_HOST}/6; names host: ${NAMES_HOST}/5; MEM host: ${MEM_HOST}/6; ramfs host: ${RAMFS_HOST}/4; SVC host: ${SVC_HOST}/11; clock host: ${CLOCK_HOST}/6; audio WAV: $(grep -ac "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV")/1; audio without MSI: $(grep -ac "^\[AUDIO TEST\] 2/2 .* PASS" "$LOG6")/1; restart: ${SUMMARY2}; USB restart: ${SUMMARY4}; one stick: ${ONE_PASS}/2 starts PASSED${SOAK_OK}"
     else
       echo "PASS - ${SUMMARY}"
     fi

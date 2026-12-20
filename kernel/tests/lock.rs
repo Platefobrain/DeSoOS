@@ -575,17 +575,28 @@ pub fn clock_case() -> Result<alloc::string::String, alloc::string::String> {
     // 2. CPU 0 with interrupts off – the real case: QEMU/KVM keeps the lost PIT interrupts and
     //    delivers them one after another once CPU 0 takes interrupts again.  This task first
     //    gets onto CPU 0 (a woken task goes to CPU 0 when it is free – no pinning exists).
+    // The case owns the interrupt flag only if it got it on: entered with interrupts off it
+    // fails before touching anything (sleep_ms below needs them on anyway).
+    if !interrupts::are_enabled() {
+        SNAP_STOP.store(true, Ordering::SeqCst);
+        return Err(format!("CLOCK TEST entered with interrupts off"));
+    }
     let start = clock::stamp();
     let mut on0 = false;
+    // The interrupt flag as it was before this case turned it off (restored after it).
+    let mut was_on = true;
     while clock::elapsed_us(start) < 2_000_000 {
         if cpu::id() == 0 {
             // Checked again with interrupts off: no move to another CPU after this.
+            was_on = interrupts::are_enabled();
             interrupts::disable();
             if cpu::id() == 0 {
                 on0 = true;
                 break;
             }
-            interrupts::enable();
+            if was_on {
+                interrupts::enable();
+            }
         }
         crate::time::sleep_ms(1);
     }
@@ -608,7 +619,9 @@ pub fn clock_case() -> Result<alloc::string::String, alloc::string::String> {
         spin_off(500_000);
         m.push(moment("if=0: off 500 ms"));
     });
-    interrupts::enable();
+    if was_on {
+        interrupts::enable();
+    }
     let u = clock::stamp();
     wait_until(u, 1_000);
     m.push(moment("if=0: after 1 ms"));

@@ -31,8 +31,8 @@ Where things are:
 | `tools/mkdesofs.py` | the production formatter on the host (an empty volume, chapter 14 – the kernel's `desofs format` byte for byte; random uuid, the current time, ≤ 64 GiB); `tools/mkusb.py` uses it for partition 2 of `make-usb.sh --with-disk` |
 | `FORMAT.md` | the on-disk format |
 
-Tests: DESOFS TEST 1–36 (reading, writing, power loss, check / repair, snapshots, the block cache, write_atomic
-through power loss, the cleanup of its temporary files), FILE TEST 10 (`/bin/renametest`: rename, renameat,
+Tests: DESOFS TEST 1–37 (reading, writing, power loss, check / repair, snapshots, the block cache, write_atomic
+through power loss, the cleanup of its temporary files, the name and node cache), FILE TEST 10 (`/bin/renametest`: rename, renameat,
 write_atomic, mv through real syscalls), RESTART TEST (data on `/disk` after a real restart, a temporary file removed
 at that mount, the last known good time read back, `[RESULT-FS]` speed figures), INIT TEST 9
 (`desofs` through the user shell), LKG TEST (the LKG record on a volume, power loss during its save, `/.deso`

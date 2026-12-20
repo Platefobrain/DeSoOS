@@ -53,7 +53,7 @@ pub fn set_test_limit(bytes: u64) {
 
 /// Takes `bytes` of the global budget, or nothing (compare-exchange: two volumes at once
 /// never pass the limit together).
-fn reserve(bytes: u64) -> bool {
+pub(super) fn reserve(bytes: u64) -> bool {
     let lim = limit();
     let mut cur = USED.load(Ordering::Relaxed);
     loop {
@@ -65,7 +65,7 @@ fn reserve(bytes: u64) -> bool {
     }
 }
 
-fn release(bytes: u64) {
+pub(super) fn release(bytes: u64) {
     USED.fetch_sub(bytes, Ordering::AcqRel);
 }
 

@@ -1728,6 +1728,35 @@ fn cmd_desofs(args: &str, out: &mut dyn Write, ctx: &mut Context) {
             if deep > 0 {
                 let _ = writeln!(out, "  the last mount skipped {} subtrees deeper than {} levels", deep, crate::fs::desofs::temp::WALK_DEPTH);
             }
+            // The name and node cache of the mounted volume (only while mounted).
+            let mut nc = None;
+            crate::fs::with_mounted_desofs(disk, &mut |v| {
+                if !v.is_view() {
+                    nc = Some((v.nc.held(), v.nc.counts(), v.nc.stats));
+                }
+            });
+            if let Some((held, (nodes, names), st)) = nc {
+                if held {
+                    let _ = writeln!(
+                        out,
+                        "  name and node cache: {} / {} nodes, {} / {} names; hits {} nodes, {} names; misses {} nodes, {} names; {} bad, {} removed by changes",
+                        nodes,
+                        crate::fs::desofs::ncache::NODE_SLOTS,
+                        names,
+                        crate::fs::desofs::ncache::NAME_SLOTS,
+                        st.node_hits,
+                        st.name_hits,
+                        st.node_misses,
+                        st.name_misses,
+                        st.bad,
+                        st.inval
+                    );
+                } else if st.off > 0 {
+                    let _ = writeln!(out, "  name and node cache: off (no budget or memory at the first lookup)");
+                } else {
+                    let _ = writeln!(out, "  name and node cache: not used yet");
+                }
+            }
             if r.snapshots > 0 {
                 if let Ok((_, list)) = crate::fs::desofs::snapshot_usage(disk, false) {
                     let names: alloc::vec::Vec<String> = list.iter().map(|s| alloc::format!("{} (generation {})", s.name, s.created_gen)).collect();
