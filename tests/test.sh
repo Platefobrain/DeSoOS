@@ -7,6 +7,7 @@
 #   LOOP=nobkl:400 tests/test.sh   loop mode: the boot suites once, then only
 #                              the named suite 400 times (stops at the first failure);
 #                              suites: smp lock tlb alloc nobkl files ipc rights abi startup crypto rng certs pkg desofs
+#   NO_PROGRESS=1 tests/test.sh   without the progress line at the bottom (tests/progress.sh)
 #
 # After a passing run QEMU starts a second time on the same test disk (fw_cfg
 # opt/deso/phase=restart): DeSoFS written by the first start must be mounted at /disk
@@ -40,6 +41,7 @@ FAIL_STAMP="$(date +%Y%m%d-%H%M%S)"
 FAIL_MARK="$(mktemp "$ROOT/logs/.run-XXXXXX")"
 keep_fail_logs() {
   local code=$? f name kept=""
+  declare -F progress_stop > /dev/null && progress_stop
   if [ "$code" != 0 ] && [ "${DESO_KEEP_FAIL_LOGS:-1}" != 0 ]; then
     for f in logs/test.log logs/test-*.log; do
       [ -f "$f" ] && [ "$f" -nt "$FAIL_MARK" ] || continue
@@ -84,6 +86,13 @@ for arg in "$@"; do
     *) echo "Unknown option: $arg"; exit 3 ;;
   esac
 done
+
+# The progress line (tests/progress.sh) – only for the eyes: missing or broken, the tests run the same.
+if ! . "$T/progress.sh" 2> /dev/null; then
+  progress_start() { :; }; progress_stop() { :; }; progress_save() { :; }
+fi
+progress_init test 2> /dev/null || PROGRESS_ON=0
+PROGRESS_LABEL="${ACCEL^^} $SMP CPU"
 
 # Another test (or QEMU from run-qemu.sh) still running?  Both need host port 58082, and
 # this script would rebuild build/ and replace the test disks under the running one.
@@ -405,6 +414,11 @@ rm -rf "$STUB_READY"
 unset STUB_READY   # tests/soak.sh (the short soak below) makes its own
 
 echo "Running self-tests in QEMU ($ACCEL, $SMP CPU, timeout ${TIMEOUT} s${LOOP:+, loop $LOOP})..."
+if [ -n "$LOOP" ]; then
+  progress_start "$PROGRESS_LABEL  loop $LOOP" loop "$LOG" new
+else
+  progress_start "$PROGRESS_LABEL  main start" main "$LOG" new
+fi
 if [ "$VERBOSE" = 1 ]; then
   timeout "$TIMEOUT" "${QEMU[@]}" "${AUDIO_ARGS[@]}" < /dev/null 2>&1 | tee "$LOG"
   CODE=${PIPESTATUS[0]}
@@ -412,6 +426,7 @@ else
   timeout "$TIMEOUT" "${QEMU[@]}" "${AUDIO_ARGS[@]}" < /dev/null > "$LOG" 2>&1
   CODE=$?
 fi
+progress_stop "$CODE"
 kill "${SERVER_PIDS[@]}" 2>/dev/null
 wait "${SERVER_PIDS[@]}" 2>/dev/null
 
@@ -448,6 +463,7 @@ if [ "$CODE" = 33 ] && [ -z "$LOOP" ]; then
     -fw_cfg name=opt/deso/phase,string=audio
     -serial stdio -display none -no-reboot)
   rm -f "$ROOT/build/NvVars"
+  progress_start "$PROGRESS_LABEL  audio without MSI" audio-nomsi "$LOG6" new
   if [ "$VERBOSE" = 1 ]; then
     timeout "$TIMEOUT" "${QEMU6[@]}" < /dev/null 2>&1 | tee "$LOG6"
     CODE6=${PIPESTATUS[0]}
@@ -455,6 +471,7 @@ if [ "$CODE" = 33 ] && [ -z "$LOOP" ]; then
     timeout "$TIMEOUT" "${QEMU6[@]}" < /dev/null > "$LOG6" 2>&1
     CODE6=$?
   fi
+  progress_stop "$CODE6"
   TIME6=$(( $(date +%s) - START6 ))
 fi
 
@@ -470,6 +487,7 @@ if [ "$CODE" = 33 ] && [ -z "$LOOP" ]; then
   echo "Restarting QEMU on the same test disk (RESTART TEST part 2)..."
   START2=$(date +%s)
   QEMU+=(-fw_cfg name=opt/deso/phase,string=restart)
+  progress_start "$PROGRESS_LABEL  restart" restart "$LOG2" new
   if [ "$VERBOSE" = 1 ]; then
     timeout "$TIMEOUT" "${QEMU[@]}" < /dev/null 2>&1 | tee "$LOG2"
     CODE2=${PIPESTATUS[0]}
@@ -477,6 +495,7 @@ if [ "$CODE" = 33 ] && [ -z "$LOOP" ]; then
     timeout "$TIMEOUT" "${QEMU[@]}" < /dev/null > "$LOG2" 2>&1
     CODE2=$?
   fi
+  progress_stop "$CODE2"
   TIME2=$(( $(date +%s) - START2 ))
 fi
 
@@ -500,6 +519,7 @@ if [ "$CODE" = 33 ] && [ "$CODE2" = 33 ] && [ -z "$LOOP" ]; then
     QEMU3+=("$a")
   done
   QEMU3+=(-fw_cfg name=opt/deso/phase,string=usbrestart)
+  progress_start "$PROGRESS_LABEL  USB restart" usbrestart "$LOG4" new
   if [ "$VERBOSE" = 1 ]; then
     timeout "$TIMEOUT" "${QEMU3[@]}" < /dev/null 2>&1 | tee "$LOG4"
     CODE4=${PIPESTATUS[0]}
@@ -507,6 +527,7 @@ if [ "$CODE" = 33 ] && [ "$CODE2" = 33 ] && [ -z "$LOOP" ]; then
     timeout "$TIMEOUT" "${QEMU3[@]}" < /dev/null > "$LOG4" 2>&1
     CODE4=$?
   fi
+  progress_stop "$CODE4"
   TIME4=$(( $(date +%s) - START4 ))
 fi
 rm -f "$TEST_DISK" "$TEST_NVME" "$TEST_USB" "$TEST_USBW" "$MON"
@@ -539,6 +560,8 @@ if [ "$CODE" = 33 ] && [ "$CODE2" = 33 ] && [ "$CODE4" = 33 ] && [ -z "$LOOP" ];
       -fw_cfg name=opt/deso/autotest,string=1
       -fw_cfg name=opt/deso/phase,string=$phase
       -serial stdio -display none -no-reboot)
+    # Both starts write one log: each counts only what it adds.
+    progress_start "$PROGRESS_LABEL  one stick ${phase#onestick}/2" "$phase" "$LOG5"
     if [ "$VERBOSE" = 1 ]; then
       timeout "$TIMEOUT" "${QEMU5[@]}" < /dev/null 2>&1 | tee -a "$LOG5"
       CODE5=${PIPESTATUS[0]}
@@ -546,6 +569,7 @@ if [ "$CODE" = 33 ] && [ "$CODE2" = 33 ] && [ "$CODE4" = 33 ] && [ -z "$LOOP" ];
       timeout "$TIMEOUT" "${QEMU5[@]}" < /dev/null >> "$LOG5" 2>&1
       CODE5=$?
     fi
+    progress_stop "$CODE5"
   done
   if [ "$CODE5" = 33 ] && [ "$(esp_sum)" != "$ESP_BEFORE" ]; then
     echo "[ONE STICK TEST] FAIL: the ESP of the image changed (DeSo OS must never write it)" >> "$LOG5"
@@ -566,8 +590,10 @@ SOAK_OK=""
 if [ "$CODE" = 33 ] && [ "$CODE2" = 33 ] && [ "$CODE4" = 33 ] && [ "$CODE5" = 33 ] && [ -z "$LOOP" ]; then
   echo "Short soak (2 min, tests/soak.sh)..."
   START3=$(date +%s)
+  progress_start "$PROGRESS_LABEL  short soak" soak ""
   DURATION=2m SOAK_DISK=ram ACCEL="$ACCEL" SMP="$SMP" SOAK_LOG="$LOG3" "$T/soak.sh" --no-build > "$ROOT/logs/test-soak.out" 2>&1
   CODE3=$?
+  progress_stop "$CODE3" 0
   TIME3=$(( $(date +%s) - START3 ))
   [ "$CODE3" = 0 ] && SOAK_OK="; short soak: PASS"
 fi
@@ -713,6 +739,7 @@ fi
 
 case "$CODE" in
   33)
+    progress_save
     if [ -n "$SUMMARY2" ]; then
       echo "PASS - ${SUMMARY}; ABI host: ${ABI_HOST}/5; IVRS host: ${IOMMU_HOST}/9; pkg host: ${PKG_HOST}/6; names host: ${NAMES_HOST}/5; MEM host: ${MEM_HOST}/6; ramfs host: ${RAMFS_HOST}/4; SVC host: ${SVC_HOST}/11; clock host: ${CLOCK_HOST}/6; audio WAV: $(grep -ac "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV")/1; audio without MSI: $(grep -ac "^\[AUDIO TEST\] 2/2 .* PASS" "$LOG6")/1; restart: ${SUMMARY2}; USB restart: ${SUMMARY4}; one stick: ${ONE_PASS}/2 starts PASSED${SOAK_OK}"
     else

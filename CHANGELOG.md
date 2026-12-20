@@ -2,6 +2,49 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.94.4 — 2026-12-20 (a progress line in the tests)
+
+Plan: `claude/V0944-PLAN-ver6.md` (Dawid's idea: a line like apt's at the bottom of the terminal). Only scripts in
+`tests/` – the kernel, the programs, the ABI and the number of tests (451) are unchanged.
+
+- `tests/progress.sh` (new, sourced): `progress_init`, `progress_start LABEL PHASE LOG [new]`, `progress_stop`,
+  `progress_save`. A loop in the background redraws one line every second (`\r` + clear to the end): the start, its
+  ` PASS` lines (counted from the log's size when the start began, whole lines only – a line still being written
+  counts at the next look, a line begun before the start is not this start's), the suite now running ("[X TEST]
+  Starting"), the time; with an estimate a bar and "~N s" / "+N s over". The loop only reads; it ends on
+  `progress_stop` or when the script is gone (`kill -0` every second).
+- `progress_stop` is safe to call again and without a start, always returns 0; the scripts keep their QEMU code in
+  their own variable before calling it. The exit codes do not change (checked: PASS, FAIL, SIGINT 130, SIGTERM 143).
+- Estimates: `logs/progress-SCRIPT-ACCEL-SMPcpu.txt`, one line per start (`phase tests seconds`), written only after a
+  full PASS – the old file read, only the starts of this run replaced, the rest kept, all of it to a `mktemp` file in
+  `logs/` and `mv`; the save runs in a subshell, so any failure (no `mktemp`, no room, `mv` refused) is one line
+  "note: …" and never another exit code; each run removes only its own temporary file. `LOOP=` runs keep a phase
+  `loop` of their own.
+- No line when the output is not a terminal, with `TERM=dumb`, `--verbose` / `-v` or `NO_PROGRESS=1`
+  (`NO_PROGRESS=1` also saves no estimates: the inner `tests/test.sh` runs of `gui-mutants.sh` and
+  `reliability-mutants.sh` use it – a run with a mutant is no estimate); a missing or broken `progress.sh` is
+  replaced by empty functions – the tests run the same.
+- After each start of `tests/test.sh` one line stays (Dawid's wish after the first run): `KVM 4 CPU  main start:
+  PASS – 437 PASS lines, 612 s` – `progress_stop CODE [OK]` (OK 33, the soak 0): PASS, FAIL (code N), TIMEOUT
+  (124) or "QEMU code N"; only where the progress line was shown, so a file or a pipe gets the old output exactly;
+  `progress-check.sh` 3/5 checks it (PASS, FAIL, none with the line off).
+- `tests/test.sh`: a line for the main start (`loop` in loop mode), audio without MSI, restart, USB restart, one stick
+  1/2 and 2/2 (one log, each start counts only what it adds), the short soak (time only); `progress_stop` also in the
+  EXIT trap (`keep_fail_logs`); `progress_save` on PASS.
+- The seven mutant scripts (`fs`, `mem`, `iommu`, `clock`, `gui`, `audio`, `reliability`): "mutant k/N NAME" and the
+  time (from the build on; in `gui` / `reliability` from the inner `tests/test.sh` run), an EXIT trap, estimates per
+  mutant after all are caught.
+- `tests/progress-check.sh` (new, by hand, not counted): 5 checks without QEMU – the count (this start only, whole
+  lines, two starts on one log, a line begun before the start), `progress_stop` again / without a start, exit codes
+  with and without the line plus nothing left in the background after SIGINT / SIGTERM, the estimates (other starts
+  kept, `SMP=2` and `SMP=4` apart, a file that cannot be written only a note), no line off a terminal and `bash -n`.
+  It found one mistake before the delivery: `progress_init` kept the previous configuration's estimates (now cleared).
+
+Checked here: `tests/progress-check.sh` 5/5 PASS; the line under a pseudo-terminal (`script`) with and without an
+estimate; `bash -n` of every changed script. Results (Dawid's machine): first run TCG 51/52 (MEM TEST control C,
+`desofs_unmount` preempted holding 4 KiB) and KVM 51/52 (LOCK TEST 7/7 mode 4 – a +700 tick catch-up counted as
+work); second run TCG 849 s / KVM 687 s 52/52, 451 PASS – RELEASE.
+
 ## v0.94.3 — 2026-12-20 (DeSoFS name and node cache, SPIN_REC under loom)
 
 Plan: `claude/V0943-PLAN-ver5.md`. A path in DeSoFS was walked from the root every time: v0.94.2's `[RESULT-FS-PROF]`

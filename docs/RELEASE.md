@@ -336,6 +336,36 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.94.4 — 2026-12-20
+
+**Status: a progress line in `tests/test.sh` and the mutant scripts (only `tests/`; kernel, programs, ABI and the 451
+tests unchanged). TCG and KVM 52/52, 451 tests.**
+
+### Tests
+
+| | Machine | Suites | Time |
+|---|---|---|---|
+| TCG | QEMU q35, 4 CPUs, 512 MiB, `-accel tcg,thread=multi -cpu max` | 52/52, **451 tests PASS**, restart, USB restart, one stick, short soak PASS (second and third run) | 849 / 851 s |
+| KVM | QEMU q35, 4 CPUs, 512 MiB, `-accel kvm -cpu host` | 52/52, **451 tests PASS**, NTP TEST PASS, restart, USB restart, one stick, short soak PASS (second and third run) | 687 / 681 s |
+
+- `tests/progress-check.sh` 5/5 PASS (here and on Dawid's machine); the line seen on the terminal – the first run
+  per `ACCEL` without an estimate (count and time only), estimates saved after the passing runs above.
+- **First run – two rare failures in the kernel, not in this version's scripts:**
+  - TCG, MEM TEST control C: `SYS_sysctl:desofs_unmount` held 4 224 B of heap when it was preempted (`[MEM-SWITCH]
+    held_preempted_max_b=4224`, 1 of 11 calls; limit for a bounded call off the CPU 1 024 B), so also
+    `bounded_sum_kib=4290` > 4096. Most likely the shell's answer buffer kept through the unmount (`FsWrite`, sync).
+    First time seen; v0.94.3's runs passed.
+  - KVM, LOCK TEST 7/7 mode 4 (the known rare one, since v0.91.9): the diagnostics show why – the holder on CPU 0
+    had interrupts off, its ticks stood still for ~700 ms, then one interrupt made up **+700 ticks at once** (the
+    clock follows the HPET, v0.94.2) in the window 1000–1200 ms, which the activity measure counted as work: the last
+    verdict "ran" instead of "stopped".
+  - Both open (a plan each, on request); the second run (above) passed on both.
+- Third run, with the line that stays after each start: TCG 851 s / KVM 681 s 52/52, 451 PASS; the lines, e.g.
+  `KVM 4 CPU  main start: PASS – 387 PASS lines, 524 s`, `KVM 4 CPU  one stick 2/2: PASS – 3 PASS lines, 4 s`,
+  `KVM 4 CPU  short soak: PASS – 125 s`; the progress line with the estimates of the second run.
+
+---
+
 ## v0.94.3 — 2026-12-20
 
 **Status: DeSoFS name and node cache (only the committed state; 37 frames from the block caches' budget): a small file

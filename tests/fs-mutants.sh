@@ -136,9 +136,20 @@ echo "control: ABI TEST 3/3, DESOFS TEST 37/37 and FILE TEST 10/10 PASS"
 
 FAILED=0
 CAUGHT=0
+# The progress line (tests/progress.sh) – only for the eyes: missing or broken, the mutants run the same.
+if ! . "$T/progress.sh" 2> /dev/null; then
+  progress_start() { :; }; progress_stop() { :; }; progress_save() { :; }
+fi
+progress_init fs-mutants 2> /dev/null || PROGRESS_ON=0
+trap 'declare -F progress_stop > /dev/null && progress_stop' EXIT
+PROGRESS_N=$(echo $MUTANTS | wc -w)
+PROGRESS_K=0
 for m in $MUTANTS; do
   echo "mutant $m: building..."
+  PROGRESS_K=$((PROGRESS_K + 1))
+  progress_start "mutant $PROGRESS_K/$PROGRESS_N $m" "$m" ""
   if ! DESO_FS_MUTANT="$m" ./build.sh --selftest >> "$OUT" 2>&1; then
+    progress_stop
     tail -n 20 "$OUT"
     echo "FAIL - ./build.sh --selftest with the mutant $m"
     FAILED=1
@@ -147,6 +158,7 @@ for m in $MUTANTS; do
   LOG="logs/fs-mutant-$m.log"
   run_fs "$LOG"
   CODE=$?
+  progress_stop
   line="$(grep -aF -m1 "${WANT[$m]}" "$LOG" | tr -d '\r' | cut -c1-220)"
   if [ "$CODE" != 33 ] && [ -n "$line" ]; then
     echo "mutant $m: caught - $line"
@@ -168,6 +180,7 @@ if ! env -u DESO_FS_MUTANT ./build.sh --selftest >> "$OUT" 2>&1; then
   exit 1
 fi
 if [ "$FAILED" = 0 ] && [ "$CAUGHT" = "$TOTAL" ]; then
+  progress_save
   echo "PASS - $CAUGHT/$TOTAL mutants caught"
   exit 0
 fi

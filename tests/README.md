@@ -57,7 +57,25 @@ tests/soak.sh              the soak test: everything at once, 1 hour with KVM (D
                            SOAK_DISK=ram – on a RAM disk as on real hardware)
 tests/memcal.sh            the kernel heap calibration (a measurement, not a test): /bin/memcal on a quiet system,
                            [MEM-CAL] lines largest first in logs/memcal-result.txt; ACCEL=tcg for comparison
+tests/progress-check.sh    the progress line's own checks without QEMU (5: the count, progress_stop, exit codes,
+                           the estimates, no line off a terminal) – by hand, not part of test.sh's tests
 ```
+
+**The progress line** (`tests/progress.sh`, used by `test.sh` and every `*-mutants.sh`): one line at the bottom of the
+terminal, redrawn every second – the start that is running (main start, audio without MSI, restart, USB restart, one
+stick 1/2 and 2/2, short soak; in the mutant scripts "mutant 4/13 NAME"), its ` PASS` lines so far (only this start's,
+whole lines only – the summary still counts the whole logs as before), the suite now running, and the time; with an
+estimate from the last full PASS with the same script, `ACCEL` and `SMP` (`logs/progress-SCRIPT-ACCEL-SMPcpu.txt`, one
+line per start: tests, seconds; a run updates only the starts it ran) also a bar and "~N s". Only for the eyes: it
+reads the logs and writes to the terminal, never changes a result, a log or an exit code, and any error of its own
+(an estimates file that cannot be read or written, say) is skipped – at most one line "note: …". No line at all when
+the output is not a terminal (a file, a pipe, another script), with `TERM=dumb`, `--verbose` or `NO_PROGRESS=1`
+(`NO_PROGRESS=1` also saves no estimates – `gui-mutants.sh` and `reliability-mutants.sh` run their inner
+`tests/test.sh` so, a run with a mutant is no estimate). After
+each start of `test.sh` one line stays: `KVM 4 CPU  main start: PASS – 437 PASS lines, 612 s` (FAIL with the code,
+TIMEOUT, "QEMU code N"; the soak with its time only) – only where the progress line was shown. It
+stops after every start, also after a failure or a timeout, and when the script ends (Ctrl+C included); if the
+script is killed outright (`kill -9`), the line's loop notices at its next look (within about a second) and ends.
 
 QEMU runs with `-device amd-iommu,intremap=off` (first on the command line; the other PCI devices have fixed slots:
 e1000e 00:03, virtio-blk 00:04, NVMe 00:05, edu 00:06, xhci 00:07, a second edu 00:08, a third 00:09, an HD Audio
@@ -309,6 +327,7 @@ not 0), 2 HANG, 3 QEMU ended by itself, 4 too long.
 | `ramfshost.sh`, `ramfshost.rs` | RAMFS HOST TEST (above): `kernel/fs/ramfs_data.rs` compiled for this computer into `build/ramfshost/`, against a Vec model, and three broken copies that must fail |
 | `svchost.sh`, `svchost.rs` | SVC HOST TEST (above): `user/lib/supervise.rs` compiled for this computer into `build/svchost/`, 10 parts, and 15 broken copies that must each fail |
 | `clockhost.sh`, `clockhost/` | CLOCK HOST TEST (above): `kernel/time/clockseq.rs` and four broken copies of its seqlock, `kernel/sched/spinrec.rs` and its old protocol (made into `build/clockhost/gen/`), in a Cargo project of its own with `loom` |
+| `progress.sh`, `progress-check.sh` | the progress line of `test.sh` and the mutant scripts (above), and its own checks without QEMU |
 | `clock-mutants.sh` | the clock's tick rule must be caught when the old one comes back: a control start (CLOCK TEST alone, `opt/deso/phase` = "clock", must PASS 1/1), then the mutant `clockfloor` (`DESO_CLOCK_MUTANT`, build.sh: the kernel gets `--cfg clock_mutant`; at least one tick per PIT interrupt, a lead of the PIT kept only to −5 ms) in a self-test build and one short start that must fail with `[CLOCK TEST] FAIL:`; KVM only – on TCG the old rule counts right; logs `logs/clock-mutant-*.log`, a mutant not caught also `logs/clock-mutant-NAME-FAIL-DATE-TIME.log`; ends with a self-test build without a mutant |
 | `memhost.sh`, `memhost.rs` | MEM HOST TEST (above): `kernel/memory/heapacct_math.rs` compiled for this computer into `build/memhost/`, and a broken copy that must fail |
 | `sdk-test.sh` | the SDK (`docs/abi/SDK.md`): `sdk/` alone copied to an empty temporary directory, an empty environment (new `HOME`, only `PATH`, working directory `/`) – `deso-build.sh new` + `build` of the template, a static ELF with the ABI 1.2 note, no repository path in the program or the log and no build path in the program, nothing in `HOME`, 4 refusals and a program with an interpreter (`PT_INTERP`) refused; `new --window` + `build` of the window template (the library `desogui` built next to `desolib`) and of a second program from it; two misuses of desogui refused by the compiler (a window's width written – E0616, a canvas in memory outliving its buffer – E0597); the frozen SDK `sdk/compat/abi-1.0` alone builds `programs/compat10.rs` with its own `deso-build.sh`; then QEMU (`./build.sh --selftest` first) with a fresh DeSoFS volume, a network card and the programs in the fw_cfg files `opt/deso/sdkprog`, `opt/deso/compatprog`, `opt/deso/guiprog` and `opt/deso/guiprog2` – SDK TEST copies the first to `/disk/bin` through the shell and runs it by name (1/3), then runs compat10 from `/disk/bin` through the real init (2/3), then the two window programs from `/disk/bin` together under `init testgui` (a shell script: the first in the background, the second with `--once`, then `kill gui`): two windows at once, the second's first frame, the first sees windowd end – in that order (3/3) (18 checks, `logs/test-sdk.log`) |

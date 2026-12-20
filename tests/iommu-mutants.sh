@@ -59,10 +59,21 @@ echo "control: IOMMU TEST 13/13 PASS"
 
 FAILED=0
 CAUGHT=0
+# The progress line (tests/progress.sh) – only for the eyes: missing or broken, the mutants run the same.
+if ! . "$T/progress.sh" 2> /dev/null; then
+  progress_start() { :; }; progress_stop() { :; }; progress_save() { :; }
+fi
+progress_init iommu-mutants 2> /dev/null || PROGRESS_ON=0
+trap 'declare -F progress_stop > /dev/null && progress_stop' EXIT
+PROGRESS_N=$(echo $MUTANTS | wc -w)
+PROGRESS_K=0
 for m in $MUTANTS; do
   echo "mutant $m: building..."
+  PROGRESS_K=$((PROGRESS_K + 1))
+  progress_start "mutant $PROGRESS_K/$PROGRESS_N $m" "$m" ""
   if [ "$m" = requirefallback ]; then mode=require; case=require-failed; else mode=auto; case=only; fi
   if ! DESO_IOMMU="$mode" DESO_IOMMU_MUTANT="$m" ./build.sh --selftest >> "$OUT" 2>&1; then
+    progress_stop
     tail -n 20 "$OUT"
     echo "FAIL - ./build.sh --selftest with the mutant $m"
     FAILED=1
@@ -71,6 +82,7 @@ for m in $MUTANTS; do
   LOG="logs/iommu-mutant-$m.log"
   run_phase "$case" "$LOG" 1
   CODE=$?
+  progress_stop
   line="$(grep -aF -m1 "${WANT[$m]}" "$LOG" | tr -d '\r')"
   if [ "$CODE" != 33 ] && [ -n "$line" ]; then
     echo "mutant $m: caught - $line"
@@ -88,6 +100,7 @@ if ! env -u DESO_IOMMU -u DESO_IOMMU_MUTANT ./build.sh --selftest >> "$OUT" 2>&1
   exit 1
 fi
 if [ "$FAILED" = 0 ] && [ "$CAUGHT" = 7 ]; then
+  progress_save
   echo "PASS - 7/7 mutants caught"
   exit 0
 fi

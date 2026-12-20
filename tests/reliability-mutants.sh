@@ -37,6 +37,14 @@ declare -A WANT=(
   [stoporder]="[SVC TEST] FAIL"
 )
 FAILED=0
+# The progress line (tests/progress.sh) – only for the eyes: missing or broken, the mutants run the same.
+if ! . "$T/progress.sh" 2> /dev/null; then
+  progress_start() { :; }; progress_stop() { :; }; progress_save() { :; }
+fi
+progress_init reliability-mutants 2> /dev/null || PROGRESS_ON=0
+trap 'declare -F progress_stop > /dev/null && progress_stop' EXIT
+PROGRESS_N=$(echo nolimit noservices nocheck noheartbeat stoporder | wc -w)
+PROGRESS_K=0
 for m in nolimit noservices nocheck noheartbeat stoporder; do
   echo "mutant $m: building..."
   if ! DESO_RELIAB_MUTANT="$m" ./build.sh --selftest > "logs/mutant-$m.out" 2>&1; then
@@ -46,8 +54,11 @@ for m in nolimit noservices nocheck noheartbeat stoporder; do
     continue
   fi
   echo "mutant $m: running tests/test.sh ($ACCEL)..."
-  DESO_KEEP_FAIL_LOGS=0 tests/test.sh --no-build >> "logs/mutant-$m.out" 2>&1
+  PROGRESS_K=$((PROGRESS_K + 1))
+  progress_start "mutant $PROGRESS_K/$PROGRESS_N $m" "$m" ""
+  NO_PROGRESS=1 DESO_KEEP_FAIL_LOGS=0 tests/test.sh --no-build >> "logs/mutant-$m.out" 2>&1
   CODE=$?
+  progress_stop
   cp logs/test.log "logs/mutant-$m.log"
   line="$(grep -F -m1 "${WANT[$m]}" logs/test.log)"
   if [ "$CODE" != 0 ] && [ -n "$line" ]; then
@@ -64,6 +75,7 @@ if ! env -u DESO_RELIAB_MUTANT ./build.sh --selftest > logs/mutant-none.out 2>&1
   exit 1
 fi
 if [ "$FAILED" = 0 ]; then
+  progress_save
   echo "PASS - 5/5 mutants caught"
   exit 0
 fi

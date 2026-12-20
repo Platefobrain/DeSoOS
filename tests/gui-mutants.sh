@@ -49,6 +49,14 @@ done
 TOTAL=$(echo $MUTANTS | wc -w)
 FAILED=0
 CAUGHT=0
+# The progress line (tests/progress.sh) – only for the eyes: missing or broken, the mutants run the same.
+if ! . "$T/progress.sh" 2> /dev/null; then
+  progress_start() { :; }; progress_stop() { :; }; progress_save() { :; }
+fi
+progress_init gui-mutants 2> /dev/null || PROGRESS_ON=0
+trap 'declare -F progress_stop > /dev/null && progress_stop' EXIT
+PROGRESS_N=$(echo $MUTANTS | wc -w)
+PROGRESS_K=0
 for m in $MUTANTS; do
   echo "mutant $m: building..."
   if ! DESO_GUI_MUTANT="$m" ./build.sh --selftest > "logs/gui-mutant-$m.out" 2>&1; then
@@ -58,9 +66,12 @@ for m in $MUTANTS; do
     continue
   fi
   echo "mutant $m: running tests/test.sh ($ACCEL)..."
+  PROGRESS_K=$((PROGRESS_K + 1))
+  progress_start "mutant $PROGRESS_K/$PROGRESS_N $m" "$m" ""
   # A caught mutant is a failing tests/test.sh – its own copy of the logs is not needed.
-  DESO_KEEP_FAIL_LOGS=0 tests/test.sh --no-build >> "logs/gui-mutant-$m.out" 2>&1
+  NO_PROGRESS=1 DESO_KEEP_FAIL_LOGS=0 tests/test.sh --no-build >> "logs/gui-mutant-$m.out" 2>&1
   CODE=$?
+  progress_stop
   cp logs/test.log "logs/gui-mutant-$m.log"
   line="$(grep -aF -m1 "${WANT[$m]}" logs/test.log | tr -d '\r')"
   if [ "$CODE" != 0 ] && [ -n "$line" ]; then
@@ -83,6 +94,7 @@ if ! env -u DESO_GUI_MUTANT ./build.sh --selftest > logs/gui-mutant-none.out 2>&
   exit 1
 fi
 if [ "$FAILED" = 0 ] && [ "$CAUGHT" = "$TOTAL" ]; then
+  progress_save
   echo "PASS - $CAUGHT/$TOTAL mutants caught"
   exit 0
 fi
