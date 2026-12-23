@@ -124,6 +124,19 @@ if [ -n "${DESO_CLOCK_MUTANT:-}" ]; then
   CLOCK_MUTANT_CFG=(--cfg "clock_mutant=\"$DESO_CLOCK_MUTANT\"")
 fi
 CLOCK_MUTANT_CHECK='cfg(clock_mutant, values("clockfloor"))'
+# DESO_LOCK_MUTANT (tests/lock-mutants.sh): the lock holder watch never says "stopped" – only
+# with --selftest.
+LOCK_MUTANT_CFG=()
+LOCK_MUTANTS="lockstopnever"
+if [ -n "${DESO_LOCK_MUTANT:-}" ]; then
+  case " $LOCK_MUTANTS " in
+    *" $DESO_LOCK_MUTANT "*) ;;
+    *) echo "DESO_LOCK_MUTANT: one of $LOCK_MUTANTS (got: $DESO_LOCK_MUTANT)"; exit 1 ;;
+  esac
+  [ "$MODE" = "selftest" ] || { echo "DESO_LOCK_MUTANT only with --selftest"; exit 1; }
+  LOCK_MUTANT_CFG=(--cfg "lock_mutant=\"$DESO_LOCK_MUTANT\"")
+fi
+LOCK_MUTANT_CHECK='cfg(lock_mutant, values("lockstopnever"))'
 # DESO_AUDIO_MUTANT (tests/audio-mutants.sh): one rule of the sound service switched off – only
 # with --selftest, only a known name; audiod gets it.
 AUDIO_MUTANT_CFG=()
@@ -420,6 +433,7 @@ rustc \
   --check-cfg "$MEM_MUTANT_CHECK" \
   --check-cfg "$FS_MUTANT_CHECK" \
   --check-cfg "$CLOCK_MUTANT_CHECK" \
+  --check-cfg "$LOCK_MUTANT_CHECK" \
   --cfg desocrypto_no_simd \
   "${SELFTEST_CFG[@]}" \
   "${RELIAB_CFG[@]}" \
@@ -428,6 +442,7 @@ rustc \
   "${MEM_MUTANT_CFG[@]}" \
   "${FS_MUTANT_CFG[@]}" \
   "${CLOCK_MUTANT_CFG[@]}" \
+  "${LOCK_MUTANT_CFG[@]}" \
   -o build/kernel.elf \
   kernel/kernel.rs
 

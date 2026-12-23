@@ -2,6 +2,49 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.94.6 — 2026-12-23 (LOCK TEST 7/7 mode 4, closing a channel's queue)
+
+Plan: `claude/V0946-PLAN-ver3.md`. ABI 1.2, the scheduler, `activity()` and the panic rule unchanged; 454 tests.
+
+**LOCK TEST 7/7 mode 4** – two causes, both in the test (the verdicts were right):
+- KVM, holder on CPU 0: it turned interrupts on before letting go; the PIT interrupt that came at once caught the
+  ticks up (+701 at once, v0.94.2) and waited for the BKL – the waiter's window ending meanwhile saw "ran". Now the
+  holder lets go with interrupts still off (modes 3 and 4) and turns them on after.
+- TCG: the waiter printed its report for 712–797 ms; that window is too long to judge, the verdict stayed "ran" and the
+  holder let go before the next full window. Now in mode 4 the holder does nothing until the waiter's own wait has
+  judged it "stopped", at most 3 s (`spin::verdict_probe`, self-test builds: armed by the test with the lock's address
+  and its own task – task, count := 0, last the address, all SeqCst; a "stopped" verdict of that lock in that task
+  adds 1; disarmed after the wait). The PASS line gives the ms until "stopped" and how long the report printed.
+- Mutant `lockstopnever` (the watch never says "stopped") in the new `tests/lock-mutants.sh` (control `LOOP=lock:3`,
+  the mutant with `LOOP=lock:1`).
+
+**Closing a channel end** (`ChanEnd::drop`, MEM TEST control C "bounded held off the CPU: SYS_close 4096 B" in the
+first run of v0.94.5): the queue (at most 64 messages) was collected into one `Vec` – 64 × 56 B = 3 584 B, a 4 KiB
+block, held while the messages were freed. Now in batches into an array on the stack (16 places, 896 B of stack, not
+heap) while a batch's cost (data + `MSG_OVERHEAD`) stays within 512 B, a bigger message alone; freed outside the
+queue lock as before; `kbuf::give`, `watch::take`, `len` and `chans` per batch. Test in IPC TEST 3/5: a full queue (64
+messages of 16 B … 4 KiB, every fourth with the end of another channel) closed; right after the first batch
+(`channel::drain_probe`, self-test builds: a read of the heapacct scope's `run`, nothing written) the drop holds at
+most 1 KiB beyond what it had, with some messages left; channels, kbuf and the task's heap back. Decision while
+coding (Dawid): 64 messages, not 200 (`QUEUE_MAX` = 64). With the old code the `Vec` alone is 3 584 B before anything is
+freed – above the limit at that point (from the code; not run).
+
+**Diagnostics** (`heapacct::on_switch_out`, self-test builds): the first 8 switches of a bounded call holding more
+than 1 KiB – call, bytes, blocked / preempted, task, 6 return addresses – as `[MEM] switch over:` lines.
+`desofs_unmount` (v0.94.4, 4 224 B) unchanged until those lines show its stack.
+
+RELEASE limitations: what is mounted by itself (disk 0 and a stick's "DeSo system" partition) – the sentence said only
+disk 0.
+
+First run (TCG): 52/52 suites, but the BKL rule check failed – `chan-xfer` (a SpinLock) taken with and without the
+BKL: the new IPC TEST 3/5 case sent messages carrying channel ends from a kernel task holding the BKL, while programs
+send without it. The case now runs without the BKL (`bkl::unlocked`, as `chan_send` / `close` from programs). The
+`[MEM] switch over` lines listed gated calls too (write, readdir, spawn – their ticket covers what they hold); they
+now list only bounded calls, the rule of control C (`switch_over=0` in that run).
+
+Second run: TCG 908 s / KVM 701 s 52/52, 454 PASS; `LOOP=lock:50` 50/50 on TCG and KVM; lock-mutants 1/1,
+mem-mutants 19/19 (RELEASE).
+
 ## v0.94.5 — 2026-12-20 (`desofs check` in pieces, the 64 GiB decision)
 
 Plan: `claude/V0945-PLAN-ver4.md` (D1–D8). ABI 1.2 and the DeSoFS format unchanged.

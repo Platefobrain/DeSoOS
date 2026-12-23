@@ -594,7 +594,12 @@ A pair of ends, bidirectional; each end has its own queue.
   for handles (`ERROR_TOO_MANY_HANDLES`) – the message **stays** in the queue and `info` reports the required size. Other side
   closed: `ERROR_CLOSED`. Kill / Ctrl+C interrupts the wait.
 - Closing the last handle to an end frees the messages in its queue (including handles inside) and wakes the
-  other side.
+  other side. In batches (v0.94.6): messages are taken from under the queue lock into an array on the stack (16
+  places, 896 B of stack) while the batch's cost (data + `MSG_OVERHEAD`) stays within 512 B – at least one, a bigger
+  message alone – freed outside the lock, again until the queue is empty. Nothing is allocated (before: one `Vec`
+  of the whole queue, up to 64 × 56 B → a 4 KiB block): `close` is a `bounded` call, and what it holds when switched
+  out must stay within 1 KiB (heapacct `SWITCH_MAX`). IPC TEST 3/5 reads, right after the first batch, the heap the
+  drop holds (`channel::drain_probe`, self-test builds: the heapacct scope's `run`, a read only).
 - The kernel can also wait on a channel with a deadline (`ChanEnd::recv` with timeout; used by `ublk`).
 - **Self-test builds only: which messages wait (`channel::watch`).** Every message put in a queue is noted in a
   fixed table (256 places, lock `channel watch`, level 47, taken only inside a queue lock): sender, the receiving
@@ -843,6 +848,14 @@ execute `hlt`.
   record carries a generation (`ROUND_GEN`, `u64`, inside the same sequence protocol); `time::jump_arm` starts a new
   one for each LOCK TEST 7 mode, and `last_spin_round` reports only records of the current one – no CPU's record needs
   clearing in time.
+  LOCK TEST 7 modes 3 and 4 (v0.94.6): the holder lets go with interrupts still off and turns them on after – the PIT
+  interrupt that comes at once catches the ticks up (hundreds at once on CPU 0, v0.94.2) and may wait for the BKL
+  before the holder gets on; a window ending meanwhile counted that as work ("ran"). Mode 4: the holder keeps doing
+  nothing until the waiter's own wait has judged it "stopped" (at most 3 s) – the waiter's report can take most of a
+  second to print on TCG and leave the window meanwhile unjudged (too long). `spin::verdict_probe` (self-test builds):
+  the lock's address and the waiting task, armed by the test (task, count := 0, last the address – all SeqCst), a
+  "stopped" verdict of that lock in that task adds 1, disarmed after the wait. The verdicts themselves, `activity()`
+  (caught-up ticks of CPU 0 do count as work – the CPU took an interrupt) and the panic rule are unchanged.
 
 ## Files
 

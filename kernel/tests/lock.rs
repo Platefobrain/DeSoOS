@@ -38,6 +38,9 @@ static RW_MODE: AtomicU64 = AtomicU64::new(0);
 /// The rw holder's timeline for a failure message: (µs since it took the lock, its CPU's timer
 /// ticks) when it took it, when interrupts went off, when it let go.
 static RW_T: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+/// Mode 4: µs after the holder turned interrupts off until the waiter's "stopped" verdict
+/// (u64::MAX: none within 3 s).
+static STOPPED_AFTER_US: AtomicU64 = AtomicU64::new(0);
 
 fn wait_for(ms: u64, cond: impl Fn() -> bool) -> bool {
     let end = ticks() + ms;
@@ -124,16 +127,35 @@ fn rw_holder(_: usize) {
                 crate::arch::x86_64::tlb::poll_from_wait();
                 core::hint::spin_loop();
             }
+            // Mode 4: still holding (and doing nothing) until the waiter's own wait judged this
+            // CPU stopped – its report may take most of a second to print on an emulated machine
+            // and leave the window that ends meanwhile unjudged – at most 3 s with interrupts off.
+            if mode == 4 {
+                while spin::verdict_probe::stopped() == 0 && crate::arch::x86_64::clock::elapsed_us(start) < 3_000_000 {
+                    crate::arch::x86_64::tlb::poll_from_wait();
+                    core::hint::spin_loop();
+                }
+                STOPPED_AFTER_US.store(
+                    if spin::verdict_probe::stopped() > 0 { crate::arch::x86_64::clock::elapsed_us(start) } else { u64::MAX },
+                    Ordering::SeqCst,
+                );
+            }
             RW_T[4].store(crate::arch::x86_64::clock::elapsed_us(start), Ordering::SeqCst);
             RW_T[5].store(ticks_now(), Ordering::SeqCst);
+            // Let go still with interrupts off: the PIT interrupt that comes as soon as they are
+            // on catches the ticks up (hundreds at once on CPU 0) and may wait for the BKL – a
+            // window ending meanwhile would count that as work.
+            HOLDING.store(false, Ordering::SeqCst);
+            drop(w);
+            drop(r);
             interrupts::enable();
         } else {
             RW_T[4].store(RW_T[2].load(Ordering::SeqCst), Ordering::SeqCst);
             RW_T[5].store(ticks_now(), Ordering::SeqCst);
+            HOLDING.store(false, Ordering::SeqCst);
+            drop(w);
+            drop(r);
         }
-        HOLDING.store(false, Ordering::SeqCst);
-        drop(w);
-        drop(r);
     });
     DONE.fetch_add(1, Ordering::SeqCst);
 }
@@ -300,6 +322,8 @@ pub fn self_test() {
     let window = spin::window_check();
     check!(window.is_ok(), "window: {:?}", window);
     if n > 1 {
+        // Mode 4: ms after interrupts went off until the "stopped" verdict; ms the report took to print.
+        let mut mode4 = (0u64, 0u64);
         for (mode, what, want_ran, report_us) in [
             (1u64, "writer", true, 150_000),
             (2, "reader", true, 150_000),
@@ -318,7 +342,11 @@ pub fn self_test() {
             // 600-800 ms none – one "holder now" line.
             let waited0 = crate::arch::x86_64::clock::stamp();
             crate::time::jump_arm();
+            STOPPED_AFTER_US.store(0, Ordering::SeqCst);
+            // The holder in mode 4 waits for a "stopped" verdict of exactly this wait.
+            spin::verdict_probe::arm(&RW as *const _ as *const u8 as u64, crate::sched::current_id());
             bkl::unlocked(|| drop(RW.write_reporting_after(report_us)));
+            spin::verdict_probe::disarm();
             let jump = crate::time::jump_take();
             let waited_ms = crate::arch::x86_64::clock::elapsed_us(waited0) / 1000;
             // Diagnostics for a wrong verdict: window by window, what the holder's ticks and
@@ -368,12 +396,17 @@ pub fn self_test() {
             check!(ran == Some(want_ran), "{}: last verdict ran {:?}, want {}; {} \"holder now\" lines; {}; {}", what, ran, want_ran, lines, timeline(), diag());
             check!(mode != 4 || lines >= 1, "{}: no \"holder now\" line after the report (the report already said it stopped?); {}; {}", what, timeline(), diag());
             check!(wait_for(2_000, || DONE.load(Ordering::SeqCst) == 1), "rw holder ({}) did not finish", what);
+            if mode == 4 {
+                mode4 = (STOPPED_AFTER_US.load(Ordering::SeqCst) / 1000, print_us / 1000);
+            }
             check!(RW.state() == (false, 0), "{}: RW not free afterwards: {:?}", what, RW.state());
         }
         serial_println!(
-            "[LOCK TEST] 7/9 lock holders: rule {} cases, window {} cases; rwlock writer, reader (ran), writer with interrupts off and a writer that stopped after working (did nothing) reported PASS",
+            "[LOCK TEST] 7/9 lock holders: rule {} cases, window {} cases; rwlock writer, reader (ran), writer with interrupts off and a writer that stopped after working (did nothing) reported; mode 4: \"stopped\" {} ms after interrupts off (limit 3000), the report printed in {} ms PASS",
             rule.unwrap_or(0),
-            window.unwrap_or(0)
+            window.unwrap_or(0),
+            mode4.0,
+            mode4.1
         );
     } else {
         serial_println!(

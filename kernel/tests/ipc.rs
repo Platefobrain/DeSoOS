@@ -77,7 +77,11 @@ pub fn self_test() {
     // All channels from the test (including those in in-flight messages) are freed.
     let live = || crate::userspace::channel::LIVE_CHANNELS.load(core::sync::atomic::Ordering::Relaxed);
     check!(wait_for(2_000, || live() <= live0), "channels leaked: {} live before xfertest, {} after", live0, live());
-    serial_println!("[IPC TEST] 3/5 handles in messages + spawn_ex: moved with rights, TRANSFER, own channel refused, nothing lost on ERROR_MESSAGE_TOO_LARGE / ERROR_TOO_MANY_HANDLES, child with one handle, no channel cycles (ERROR_BUSY), no channel leaked: {} PASS", out.trim());
+    // Without the BKL, as chan_send / close run from programs: chan-xfer (a SpinLock) must
+    // never be taken both with and without it.
+    let drain = crate::sched::bkl::unlocked(drain_case);
+    check!(drain.is_ok(), "closing a full queue: {}", drain.as_ref().err().map(String::as_str).unwrap_or(""));
+    serial_println!("[IPC TEST] 3/5 handles in messages + spawn_ex: moved with rights, TRANSFER, own channel refused, nothing lost on ERROR_MESSAGE_TOO_LARGE / ERROR_TOO_MANY_HANDLES, child with one handle, no channel cycles (ERROR_BUSY), no channel leaked: {}; {} PASS", out.trim(), drain.unwrap_or_default());
 
     // 4. Shared memory – two mappings and two processes on the same
     // pages, data + doorbell over a channel, read-only, NX,
@@ -126,4 +130,64 @@ pub fn self_test() {
         heap()
     );
     crate::selftest::pass();
+}
+
+/// IPC TEST 3/5, closing a full queue: a channel end with QUEUE_MAX messages of 16 B … 4 KiB
+/// waiting (every fourth carries the end of another channel) is closed.  Right after its first
+/// batch is freed (channel::drain_probe) the drop holds at most 1 KiB of heap beyond what it
+/// had (heapacct SWITCH_MAX – what a bounded call may hold when it is switched out); the
+/// moment comes in the middle of the draining; channels, the kbuf budget and the task's heap
+/// come back exactly.
+fn drain_case() -> Result<String, String> {
+    use crate::memory::heapacct;
+    use crate::userspace::channel::{self, drain_probe, Message, QUEUE_MAX};
+    use crate::userspace::process::{Fd, Handle};
+    use core::sync::atomic::Ordering::SeqCst;
+    let live0 = channel::LIVE_CHANNELS.load(SeqCst);
+    let (kbuf0, _) = crate::userspace::kbuf::stats();
+    heapacct::scope_begin();
+    let (a, b) = channel::new();
+    for k in 0..QUEUE_MAX {
+        let len = [16usize, 100, 700, 4096][k % 4];
+        let mut handles = alloc::vec::Vec::new();
+        if k % 4 == 1 {
+            let (x, y) = channel::new();
+            drop(y);
+            handles.push(Handle::new(Fd::Channel(x)));
+        }
+        let m = Message { data: alloc::vec![k as u8; len], handles, sender: 0 };
+        a.send(m, true).map_err(|(e, _)| alloc::format!("send {}: error {}", k, e))?;
+    }
+    drain_probe::SEEN[2].store(0, SeqCst);
+    drain_probe::BATCH_MAX[0].store(0, SeqCst);
+    let before = heapacct::scope_read().run;
+    drain_probe::TASK.store(sched::current_id(), SeqCst);
+    drop(b);
+    drain_probe::TASK.store(0, SeqCst);
+    drop(a);
+    let end = heapacct::scope_read().run;
+    // Other processes send meanwhile too (heartbeats): back means not above where it was.
+    let kbuf = || crate::userspace::kbuf::stats().0;
+    let live = || channel::LIVE_CHANNELS.load(SeqCst);
+    let _ = crate::sched::bkl::with(|| wait_for(2_000, || kbuf() <= kbuf0 && live() <= live0));
+    let (kbuf1, live1) = (kbuf(), live());
+    if drain_probe::SEEN[2].load(SeqCst) != 1 {
+        return Err(String::from("the probe after the first batch was not reached"));
+    }
+    let left = drain_probe::SEEN[1].load(SeqCst);
+    let held = (drain_probe::SEEN[0].load(SeqCst) as i64 - before).max(0) as u64;
+    let (bcost, bn) = (drain_probe::BATCH_MAX[0].load(SeqCst), drain_probe::BATCH_MAX[1].load(SeqCst));
+    if left == 0 || left >= QUEUE_MAX as u64 {
+        return Err(alloc::format!("the probe was not in the middle of the draining: {} of {} messages left", left, QUEUE_MAX));
+    }
+    if held > 1024 {
+        return Err(alloc::format!("the drop held {} B of heap after its first batch (limit 1024 B)", held));
+    }
+    if bcost > 512 {
+        return Err(alloc::format!("a batch of {} messages held {} B (limit 512 B)", bn, bcost));
+    }
+    if live1 > live0 || kbuf1 > kbuf0 || end != 0 {
+        return Err(alloc::format!("not back: channels {} -> {}, kbuf {} -> {} B, the task's heap {} B", live0, live1, kbuf0, kbuf1, end));
+    }
+    Ok(alloc::format!("closing {} waiting messages: {} B held after the first batch ({} left), batches <= {} B", QUEUE_MAX, held, left, bcost))
 }

@@ -364,8 +364,69 @@ pub fn on_switch_out(t: &TaskCounters, blocked: bool) {
     } else {
         t.sw_preempt.fetch_max(held, Relaxed);
     }
+    if held > SWITCH_MAX {
+        // Only bounded calls (the rule of control C); a gated call may hold its ticket's worth.
+        let sub = t.sub.load(Relaxed) as usize;
+        let row = if sub != 0 { sub } else { (t.nr.load(Relaxed) as usize).min(ROWS - 1) };
+        if matches!(row_quota(row), Some((Class::Bounded, _))) {
+            switch_log::note(row, held, blocked);
+        }
+    }
     let n = t.sw_n.load(Relaxed);
     t.sw_n.store(n.saturating_add(1), Relaxed);
+}
+
+/// The first SWITCH_LOG switches of a bounded call holding more than SWITCH_MAX: which row, how much,
+/// waiting or preempted, which task, 6 kernel return addresses from its stack (the same scan as
+/// the clock's gap probe).  Written in the scheduler (IF = 0): atomics only, no lock, no
+/// allocation.  `[MEM] switch over:` lines (quota_check).
+mod switch_log {
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    pub const N: usize = 8;
+    pub const STACK: usize = 6;
+    /// Places taken (may pass N – the rest is not kept).
+    pub static TAKEN: AtomicU64 = AtomicU64::new(0);
+    /// [row, held, blocked, task] per place.
+    pub static ENTRY: [[AtomicU64; 4]; N] = [const { [const { AtomicU64::new(0) }; 4] }; N];
+    pub static STK: [[AtomicU64; STACK]; N] = [const { [const { AtomicU64::new(0) }; STACK] }; N];
+
+    pub fn note(row: usize, held: u64, blocked: bool) {
+        let i = TAKEN.fetch_add(1, Relaxed) as usize;
+        if i >= N {
+            return;
+        }
+        ENTRY[i][0].store(row as u64, Relaxed);
+        ENTRY[i][1].store(held, Relaxed);
+        ENTRY[i][2].store(blocked as u64, Relaxed);
+        ENTRY[i][3].store(crate::sched::current_id(), Relaxed);
+        // Kernel-code addresses on this task's stack, from RSP up to its top (at most 16 KiB).
+        let rsp: u64;
+        unsafe { core::arch::asm!("mov {}, rsp", out(reg) rsp, options(nomem, nostack, preserves_flags)) };
+        let top = crate::arch::x86_64::gdt::rsp0();
+        let size = if top >= crate::sched::stack::TASK_STACKS_BASE { crate::sched::stack::STACK_SIZE } else { 256 * 1024 };
+        let mut found = 0;
+        if rsp < top && top - rsp <= size {
+            unsafe extern "C" {
+                static __kernel_start: u8;
+                static __text_end: u8;
+            }
+            let (lo, hi) = (core::ptr::addr_of!(__kernel_start) as u64, core::ptr::addr_of!(__text_end) as u64);
+            let mut p = rsp & !7;
+            let end = top.min(p + 16 * 1024);
+            while p < end && found < STACK {
+                let v = unsafe { core::ptr::read_volatile(p as *const u64) };
+                if v >= lo && v < hi {
+                    STK[i][found].store(v, Relaxed);
+                    found += 1;
+                }
+                p += 8;
+            }
+        }
+        for k in found..STACK {
+            STK[i][k].store(0, Relaxed);
+        }
+    }
 }
 
 /// To the interrupt counters of this CPU, or to the current task.  IF = 0.
@@ -996,6 +1057,29 @@ pub fn quota_check() -> QuotaCheck {
                 }
             }
         }
+    }
+    let taken = (switch_log::TAKEN.load(Relaxed) as usize).min(switch_log::N);
+    for i in 0..taken {
+        let e: [u64; 4] = core::array::from_fn(|k| switch_log::ENTRY[i][k].load(Relaxed));
+        let task = match crate::sched::task_info(e[3]) {
+            Some(t) => alloc::format!("{} {}", e[3], t.name),
+            None => alloc::format!("{} (gone)", e[3]),
+        };
+        let mut stack = String::new();
+        for k in 0..switch_log::STACK {
+            let a = switch_log::STK[i][k].load(Relaxed);
+            if a != 0 {
+                stack.push_str(&alloc::format!(" {:#x}", a));
+            }
+        }
+        c.lines.push(alloc::format!(
+            "[MEM] switch over: SYS_{} held_b={} {} task={} stack:{}",
+            name(e[0] as usize),
+            e[1],
+            if e[2] != 0 { "blocked" } else { "preempted" },
+            task,
+            stack
+        ));
     }
     let (cpus, procs, ..) = crate::userspace::abi_generated::HEAP_SUM;
     c.bounded_sum_kib = (cpus as u64 * b_held + procs as u64 * b_switch).div_ceil(1024);

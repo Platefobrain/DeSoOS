@@ -105,7 +105,8 @@ timings move by ±15% from run to run on the same build).
 - power loss is tested on RAM disks that model a disk cache (anything since the last flush may or may not land, in
   any order, by 512-byte sector); a disk that ignores flushes or lies about them is not covered – no file system
   can be; the random draws use a fixed seed (the same images every run)
-- only disk 0 is mounted at start (`/disk`); other disks by hand (`desofs mount` → `/desofs`); `rename` (ABI 1.2)
+- mounted by themselves: disk 0 (`/disk`) and a USB stick's "DeSo system" partition (`/disk`, or read-only under
+  `/usbN`); other disks only by hand (`desofs mount` → `/desofs`, one at a time); `rename` (ABI 1.2)
   only within one DeSoFS volume – FAT32 and ramfs cannot (`ERROR_NOT_SUPPORTED`), `mv` copies there, and `/bin/mv`
   still refuses to move a directory; `write_atomic` is atomic only on DeSoFS (refused elsewhere)
 - the cleanup of `write_atomic`'s temporary files reads every directory block at every read-write mount (no list of
@@ -338,6 +339,40 @@ timings move by ±15% from run to run on the same build).
 - soak leak checks compare kernel counters and handle counts at checkpoints (with tolerances: free frames 1 MiB,
   kernel heap 512 KiB, the console scrollback counted apart) – no per-allocation tracking like kmemleak; a slow leak
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
+
+---
+
+## v0.94.6 — 2026-12-23
+
+**Status: fixes – LOCK TEST 7/7 mode 4 without its false failures (the test let go of the lock at the wrong moment),
+closing a channel end frees its queue in batches without allocating (MEM TEST control C), diagnostics of bounded
+calls switched out holding more than 1 KiB. ABI 1.2 unchanged. TCG and KVM 52/52, 454 tests; LOCK TEST 50 rounds
+50/50 on both; lock-mutants 1/1, mem-mutants 19/19.**
+
+### Tests
+
+| | Machine | Suites | Time |
+|---|---|---|---|
+| TCG | QEMU q35, 4 CPUs, 512 MiB, `-accel tcg,thread=multi -cpu max` | 52/52, **454 tests PASS**, audio without MSI, restart, USB restart, one stick, short soak PASS (second run) | 908 s |
+| KVM | QEMU q35, 4 CPUs, 512 MiB, `-accel kvm -cpu host` | 52/52, **454 tests PASS**, audio without MSI, restart, USB restart, one stick, short soak PASS (second run) | 701 s |
+
+- `LOOP=lock:50`: TCG 50/50 (14.4 s a round, 736 s), KVM 50/50 (14.3 s a round, 725 s).
+- `tests/lock-mutants.sh`: **1/1 caught** – `lockstopnever` (`window: work only before the window: did nothing`); the
+  control 3 rounds of LOCK TEST PASS.
+- `ACCEL=kvm tests/mem-mutants.sh`: **19/19 caught**, the control LARGE TEST 11/11 and MEM TEST 6/6 PASS.
+- LOCK TEST 7/9, mode 4 (KVM): "stopped" 700 ms after interrupts off (limit 3000 ms), the report printed in 10 ms (the
+  failures on TCG took 712–797 ms).
+- IPC TEST 3/5, closing 64 waiting messages (KVM): 0 B held after the first batch (62 messages left), batches ≤ 244 B
+  (limit 512 B).
+- `[RESULT-MEM] switch_over=0` in both runs and both soaks; no `[MEM] switch over` lines.
+- The first run (TCG 52/52 suites, FAIL): the BKL rule – `chan-xfer` taken with and without the BKL, because the new
+  IPC case sent from a kernel task holding the BKL (fixed in the test); the switch log also listed gated calls (now
+  bounded only).
+
+### Known
+
+- MEM TEST control C, a bounded call preempted holding 4 KiB: not seen in these runs; the `[MEM] switch over` lines with
+  a stack will name the call if it comes back.
 
 ---
 

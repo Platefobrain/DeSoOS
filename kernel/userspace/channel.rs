@@ -39,6 +39,12 @@ pub const MSG_MAX: usize = 4096;
 pub const MSG_HANDLES: usize = 8;
 /// Maximum number of messages in the queue of one end.
 pub const QUEUE_MAX: usize = 64;
+/// Closing an end with messages in its queue frees them in batches of at most this much cost
+/// (data + kbuf::MSG_OVERHEAD), held between the queue and their release – a bigger message
+/// goes alone.
+const DRAIN_BATCH_BYTES: u64 = 512;
+/// The batch's array on the stack (56 B a message): only room, the limit is the cost above.
+const DRAIN_BATCH_SLOTS: usize = 16;
 
 pub struct Message {
     pub data: Vec<u8>,
@@ -378,26 +384,96 @@ impl Drop for ChanEnd {
     fn drop(&mut self) {
         let mine = self.mine();
         mine.closed.store(true, Ordering::SeqCst);
-        // Nobody will ever receive messages sent to a closed end – free them
-        // (with the handles inside) outside the lock: dropping a handle may close another
-        // channel and take its lock.
-        let left: Vec<Message> = {
-            let mut q = mine.q.lock();
-            let v: Vec<Message> = q.drain(..).collect();
-            #[cfg(selftest)]
-            for m in &v {
-                watch::take(m);
+        // Nobody will ever receive messages sent to a closed end – free them (with the handles
+        // inside) outside the lock: dropping a handle may close another channel and take its
+        // lock.  In batches into an array on the stack, nothing allocated: what `close` holds
+        // meanwhile does not grow with the queue (a bounded call may hold at most 1 KiB when it
+        // is switched out – heapacct SWITCH_MAX).  A batch: messages while their cost stays
+        // within DRAIN_BATCH_BYTES, at least one (a bigger one alone).
+        #[cfg(selftest)]
+        let mut first = true;
+        loop {
+            let mut batch: [Option<Message>; DRAIN_BATCH_SLOTS] = Default::default();
+            let mut n = 0;
+            {
+                let mut q = mine.q.lock();
+                let mut cost = 0;
+                let mut chans = 0;
+                while n < DRAIN_BATCH_SLOTS {
+                    let Some(c) = q.front().map(|m| m.cost()) else { break };
+                    if n > 0 && cost + c > DRAIN_BATCH_BYTES {
+                        break;
+                    }
+                    let m = q.pop_front().unwrap();
+                    #[cfg(selftest)]
+                    watch::take(&m);
+                    cost += c;
+                    if m.carries_channel() {
+                        chans += 1;
+                    }
+                    batch[n] = Some(m);
+                    n += 1;
+                }
+                super::kbuf::give(cost);
+                mine.len.store(q.len(), Ordering::SeqCst);
+                let _ = mine.chans.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| Some(v.saturating_sub(chans)));
+                #[cfg(selftest)]
+                if n > 0 {
+                    drain_probe::batch(cost, n);
+                }
             }
-            super::kbuf::give(v.iter().map(|m| m.cost()).sum());
-            mine.len.store(0, Ordering::SeqCst);
-            mine.chans.store(0, Ordering::SeqCst);
-            v
-        };
-        drop(left);
+            if n == 0 {
+                break;
+            }
+            drop(batch);
+            #[cfg(selftest)]
+            {
+                if first {
+                    drain_probe::after_first(mine.len.load(Ordering::SeqCst));
+                }
+                first = false;
+            }
+        }
         // Senders to this end get ERROR_CLOSED; the receiver on the other side gets ERROR_CLOSED
         // when its queue is empty.
         mine.wake_writers();
         self.peer().wake_readers();
+    }
+}
+
+/// Self-tests (IPC TEST 3/5): `ChanEnd::drop` of the task `DRAIN_PROBE` names, right after its
+/// first batch is freed and before the second is taken, reads the heapacct scope's `run` (what
+/// the scheduler would record if it switched the task out there: `run.max(0)`) and how many
+/// messages are left.  A read only: no switch, nothing written to the
+/// accounting.  Also the largest batch (cost, messages) of any drop.
+#[cfg(selftest)]
+pub mod drain_probe {
+    use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
+
+    pub static TASK: AtomicU64 = AtomicU64::new(0);
+    /// [the scope's run (i64 bits), messages left, done (1)]
+    pub static SEEN: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    /// [largest batch cost of a batch with more than one message, its messages]
+    pub static BATCH_MAX: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+    pub(super) fn batch(cost: u64, n: usize) {
+        if n > 1 && cost > BATCH_MAX[0].load(SeqCst) {
+            BATCH_MAX[0].store(cost, SeqCst);
+            BATCH_MAX[1].store(n as u64, SeqCst);
+        }
+    }
+
+    pub(super) fn after_first(left: usize) {
+        let t = TASK.load(SeqCst);
+        if t == 0 || t != crate::sched::current_id() {
+            return;
+        }
+        // The scope's run as it is (i64 in the bits): the test subtracts its value from just
+        // before the drop – what the drop itself holds, as a close by another process would.
+        let run = crate::memory::heapacct::scope_read().run;
+        SEEN[0].store(run as u64, SeqCst);
+        SEEN[1].store(left as u64, SeqCst);
+        SEEN[2].store(1, SeqCst);
     }
 }
 

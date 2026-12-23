@@ -156,6 +156,41 @@ static WIN: [[[AtomicU64; 3]; 8]; MAX_CPUS] = [const { [const { [const { AtomicU
 #[cfg(selftest)]
 static WIN_N: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
+/// Self-tests (LOCK TEST 7/7, mode 4): "stopped" verdicts of one wait – the lock and the waiting
+/// task the test arms it with.  All SeqCst.  Arm: the task, the count := 0, last the lock's
+/// address (publishing: whoever sees the address sees the rest).  A Watch of that lock in that
+/// task, judging "stopped", adds 1.  Disarm (address := 0) after the wait is over – no Watch
+/// of it runs any more.  Changes no verdict and no wait.
+#[cfg(selftest)]
+pub mod verdict_probe {
+    use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
+
+    static TASK: AtomicU64 = AtomicU64::new(0);
+    static STOPPED: AtomicU64 = AtomicU64::new(0);
+    static LOCK: AtomicU64 = AtomicU64::new(0);
+
+    pub fn arm(lock: u64, task: u64) {
+        TASK.store(task, SeqCst);
+        STOPPED.store(0, SeqCst);
+        LOCK.store(lock, SeqCst);
+    }
+
+    pub fn disarm() {
+        LOCK.store(0, SeqCst);
+    }
+
+    /// "Stopped" verdicts since the arming.
+    pub fn stopped() -> u64 {
+        STOPPED.load(SeqCst)
+    }
+
+    pub(super) fn note(lock: u64) {
+        if lock != 0 && LOCK.load(SeqCst) == lock && TASK.load(SeqCst) == crate::sched::current_id() {
+            STOPPED.fetch_add(1, SeqCst);
+        }
+    }
+}
+
 /// Per CPU, its last spin-wait round: the name of the lock it waits FOR (not one it holds) and
 /// when (clock stamp), written with a sequence number (odd while writing) so a reader can tell
 /// a record that changed while it read – the protocol in spinrec.rs (also checked under loom
@@ -271,6 +306,10 @@ struct Watch {
     last: u64,
     max_gap: u64,
     stretched: u32,
+    /// Self-tests (LOCK TEST 7/7): the address of the lock this wait is for – a "stopped"
+    /// verdict counts in VERDICT_PROBE only for the lock and task the test armed it with.
+    #[cfg(selftest)]
+    probe_lock: u64,
 }
 
 /// A window that ended more than this many window lengths after it began is not judged: the
@@ -310,6 +349,8 @@ impl Watch {
             last: 0,
             max_gap: 0,
             stretched: 0,
+            #[cfg(selftest)]
+            probe_lock: 0,
         }
     }
 
@@ -379,6 +420,9 @@ impl Watch {
                 self.restart(now, &mask, &act);
                 return false;
             }
+            // The mutant (tests/lock-mutants.sh): a holder never judged stopped.
+            #[cfg(lock_mutant = "lockstopnever")]
+            let ran = ran || true;
             self.verdict = if ran { Verdict::Ran } else { Verdict::Stopped };
         }
         self.measured = len;
@@ -426,6 +470,9 @@ impl Watch {
                 WIN[me][i][0].store((since0 / 1000) << 32 | (now / 1000).min(0xFFFF_FFFF), Ordering::Relaxed);
                 WIN[me][i][1].store(dt << 32 | ds, Ordering::Relaxed);
                 WIN[me][i][2].store(v, Ordering::Relaxed);
+            }
+            if judged && self.verdict == Verdict::Stopped {
+                verdict_probe::note(self.probe_lock);
             }
             if self.since != since0 && self.fresh {
                 let c = if self.mask == 0 { 0 } else { self.mask.trailing_zeros() as usize };
@@ -1470,6 +1517,10 @@ impl RwSpinLock {
         let (tsc0, cpu0) = clock::tsc_cpu();
         let mut start = 0u64;
         let mut watch = Watch::new(report_after);
+        #[cfg(selftest)]
+        {
+            watch.probe_lock = self as *const Self as *const u8 as u64;
+        }
         let mut said = Verdict::Pending;
         let mut lines = 0u32;
         let mut reported = false;
