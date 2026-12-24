@@ -203,7 +203,8 @@ part. Protection: NX, SMEP, SMAP, CR0.WP, W^X for programs.
   (close, wait, kill, munmap, seek, irq_read, screen_present, screen_event) always work, hold at most 16 KiB and nothing while
   off the CPU; `none` calls allocate nothing; `split` calls choose inside – `sysctl` by action (`heapgate::sysctl_need`:
   restore 448 KiB, info / check / format / mount / snapshot list / mount / delete 256, repair 64, snapshot create 32,
-  stress 16, a RAM disk 16 + 3 KiB × its MiB; sync / unmount / reboot / halt bounded), `unlink` / `unlinkat` by the
+  stress / sync / unmount 16, a RAM disk 16 + 3 KiB × its MiB; reboot / halt bounded – sync and unmount since v0.94.7:
+  their text to a pipe takes a 4 KiB page of its ring, kept until read), `unlink` / `unlinkat` by the
   file system once the mount is known (`fs::remove_gated`: DeSoFS 64 KiB, ramfs / FAT32 bounded). Quotas are the most
   one call held at once in every calibration run (`[MEM-CAL]` clean windows and `[MEM-SWITCH]`) × 1.5, rounded up to
   16 KiB – except where the code gives a larger bound than any run reached: a call that adds a memory area may
@@ -598,8 +599,10 @@ A pair of ends, bidirectional; each end has its own queue.
   places, 896 B of stack) while the batch's cost (data + `MSG_OVERHEAD`) stays within 512 B – at least one, a bigger
   message alone – freed outside the lock, again until the queue is empty. Nothing is allocated (before: one `Vec`
   of the whole queue, up to 64 × 56 B → a 4 KiB block): `close` is a `bounded` call, and what it holds when switched
-  out must stay within 1 KiB (heapacct `SWITCH_MAX`). IPC TEST 3/5 reads, right after the first batch, the heap the
-  drop holds (`channel::drain_probe`, self-test builds: the heapacct scope's `run`, a read only).
+  out must stay within 1 KiB (heapacct `SWITCH_MAX`). IPC TEST 3/5 reads, inside the first batch (its messages off
+  the queue, not yet freed) and right after it, the heap the drop holds (`channel::drain_probe`, self-test builds:
+  the heapacct scope's `run`, a read only; only the armed task's drop is recorded, the largest batch as one
+  `fetch_max` value).
 - The kernel can also wait on a channel with a deadline (`ChanEnd::recv` with timeout; used by `ublk`).
 - **Self-test builds only: which messages wait (`channel::watch`).** Every message put in a queue is noted in a
   fixed table (256 places, lock `channel watch`, level 47, taken only inside a queue lock): sender, the receiving

@@ -371,7 +371,7 @@ fn part3(_fill: &mut Fill, _base: usize) -> R {
     }
     check!(q.ok(), "control C: quota_over={} none_alloc={} switch_over={} bounded_sum_kib={} task_over={} irq_over={} reserve_over={}", q.quota_over, q.none_alloc, q.switch_over, q.bounded_sum_kib, q.task_over, q.irq_over, q.reserve_over);
     Ok(format!(
-        "{} bounded calls worked (close, seek, munmap, kill, wait for a killed child and for one that exited at the full heap, unlink on ramfs, sysctl sync, irq_read / screen when held); table rules and the bounded sum hold; control C: no quota over, no `none` call allocated, bounded off the CPU <= 1 KiB, bounded sum {} KiB <= {} KiB, system tasks and interrupts within limits",
+        "{} bounded calls worked (close, seek, munmap, kill, wait for a killed child and for one that exited at the full heap, unlink on ramfs, an unknown sysctl action, irq_read / screen when held); table rules and the bounded sum hold; control C: no quota over, no `none` call allocated, bounded off the CPU <= 1 KiB, bounded sum {} KiB <= {} KiB, system tasks and interrupts within limits",
         bounded,
         q.bounded_sum_kib,
         crate::userspace::abi_generated::HEAP_SUM.4

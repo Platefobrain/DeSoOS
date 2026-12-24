@@ -2,6 +2,38 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.94.7 — 2026-12-23 (self-test diagnostics: review fixes, bounded calls over 1 KiB)
+
+Plan: `claude/V0947-PLAN.md`. Self-test builds only – the normal image unchanged; ABI 1.2, 454 tests.
+
+**Review of v0.94.6:**
+- `channel::drain_probe`: the largest batch is one value `cost << 8 | messages` raised by `fetch_max` (before: a load
+  and two stores – two CPUs could lose the largest, or mix the cost of one batch with the count of another), and only
+  the drop of the armed task records it (every channel close in the system called it).
+- `heapacct::switch_log`: each place has a READY flag set last (Release); the report reads a place only with it set
+  (Acquire) – never half an entry; skipped places are counted (`[MEM] switch / bounded log: N entries not complete`).
+- IPC TEST 3/5: the heap the drop holds is read inside the first batch too (its messages off the queue, not yet
+  freed), not only after it; both at most 1 KiB, both in the PASS line.
+
+**Bounded calls over 1 KiB** (`heapacct::cross_log`, self-test builds): the first allocation that takes a bounded call
+above 1 KiB, once per row (at most 16): row, what it held after, the allocation's size, the task, 12 kernel addresses
+from the stack – `[MEM] bounded over 1 KiB:` lines in every run, printed by `test.sh`. A bounded call may hold up to
+its quota while it runs (not a failure); the rule (control C) is about being switched out, which happens by chance –
+`desofs_unmount` (4 224 B, v0.94.4) and `close` (4 096 B, v0.94.5) were seen once each. These lines say which
+allocation it is; the fix follows from them. `desofs unmount` runs in every run already (dsfstest, memcal, soak).
+
+First run (TCG 909 s / KVM 701 s 52/52, 454 PASS; mem-mutants 19/19): one line in both –
+`SYS_sysctl:desofs_unmount held_b=4224 alloc_b=4096`, the stack `sys_sysctl → write_fd → PipeEnd::write →
+finish_grow`: not the unmount itself but its text going to the output pipe, which takes a new 4 KiB page of its ring
+(kept until read). Plan `claude/V0947-PLAN-ver2.md`: `heapgate::sysctl_need` – `sync` and `desofs unmount` reserve
+16 KiB like the other actions that write text (`reboot` / `halt` stay bounded – they do not come back). ABI unchanged
+(`SYS_SYSCTL` is `split`, `ERROR_OUT_OF_MEMORY` already listed): at a full heap both are refused before doing
+anything, as `desofs mount` is. MEM TEST: `sync` is now in the gated list (refused at the full heap); the bounded
+sysctl check is an unknown action (`ERROR_INVALID_ARGUMENT`, not the heap).
+
+Second run (with the fix): TCG 913 s / KVM 699 s 52/52, 454 PASS, mem-mutants 19/19; no `[MEM] bounded over 1 KiB:`
+line (RELEASE).
+
 ## v0.94.6 — 2026-12-23 (LOCK TEST 7/7 mode 4, closing a channel's queue)
 
 Plan: `claude/V0946-PLAN-ver3.md`. ABI 1.2, the scheduler, `activity()` and the panic rule unchanged; 454 tests.

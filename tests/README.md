@@ -290,7 +290,9 @@ the smaller of that call's clean-window peak and its rise, with no clean window 
 a measurement of the calls that ran, not a proof), `rise_note` (rows whose largest window or rise is above the quota
 while every call's own need is within it: a `[MEM] one bound over quota` line, not a failure – the peak also counts
 what other tasks allocated in the window, the rise what other tasks freed of the call's blocks), `ungated_alloc` (`none` rows that allocated), `switch_over` (bounded rows holding more than
-1 KiB off the CPU), `bounded_sum_kib` (from the measurement, at most 4096), `task_over` / `irq_over` (system kernel
+1 KiB off the CPU; `[MEM] switch over:` lines – the first 8 such switches with a stack – and `[MEM] bounded over 1 KiB:`
+lines – per row, the first allocation that took a bounded call above 1 KiB, with its size and a stack; information,
+not a failure), `bounded_sum_kib` (from the measurement, at most 4096), `task_over` / `irq_over` (system kernel
 tasks over 256 KiB, interrupts over 64 KiB per CPU), `reserve_over` (gated calls in the kernel reserve beyond their
 ticket), `reserved_max_kib`, and `quota_ok` – **`quota_ok=no` in the self-test run is a FAIL of `test.sh`** (the rows
 that broke a rule are printed on the screen; the short soak fails the same way in `soak.sh`) –, interrupts,

@@ -133,9 +133,9 @@ pub fn self_test() {
 }
 
 /// IPC TEST 3/5, closing a full queue: a channel end with QUEUE_MAX messages of 16 B … 4 KiB
-/// waiting (every fourth carries the end of another channel) is closed.  Right after its first
-/// batch is freed (channel::drain_probe) the drop holds at most 1 KiB of heap beyond what it
-/// had (heapacct SWITCH_MAX – what a bounded call may hold when it is switched out); the
+/// waiting (every fourth carries the end of another channel) is closed.  Inside its first batch
+/// (its messages off the queue, not yet freed) and right after the batch is freed
+/// (channel::drain_probe) the drop holds at most 1 KiB of heap beyond what it had (heapacct SWITCH_MAX – what a bounded call may hold when it is switched out); the
 /// moment comes in the middle of the draining; channels, the kbuf budget and the task's heap
 /// come back exactly.
 fn drain_case() -> Result<String, String> {
@@ -159,7 +159,8 @@ fn drain_case() -> Result<String, String> {
         a.send(m, true).map_err(|(e, _)| alloc::format!("send {}: error {}", k, e))?;
     }
     drain_probe::SEEN[2].store(0, SeqCst);
-    drain_probe::BATCH_MAX[0].store(0, SeqCst);
+    drain_probe::MID[1].store(0, SeqCst);
+    drain_probe::BATCH_MAX.store(0, SeqCst);
     let before = heapacct::scope_read().run;
     drain_probe::TASK.store(sched::current_id(), SeqCst);
     drop(b);
@@ -174,11 +175,19 @@ fn drain_case() -> Result<String, String> {
     if drain_probe::SEEN[2].load(SeqCst) != 1 {
         return Err(String::from("the probe after the first batch was not reached"));
     }
+    if drain_probe::MID[1].load(SeqCst) != 1 {
+        return Err(String::from("the probe inside the first batch was not reached"));
+    }
+    let held_mid = (drain_probe::MID[0].load(SeqCst) as i64 - before).max(0) as u64;
     let left = drain_probe::SEEN[1].load(SeqCst);
     let held = (drain_probe::SEEN[0].load(SeqCst) as i64 - before).max(0) as u64;
-    let (bcost, bn) = (drain_probe::BATCH_MAX[0].load(SeqCst), drain_probe::BATCH_MAX[1].load(SeqCst));
+    let packed = drain_probe::BATCH_MAX.load(SeqCst);
+    let (bcost, bn) = (packed >> 8, packed & 0xFF);
     if left == 0 || left >= QUEUE_MAX as u64 {
         return Err(alloc::format!("the probe was not in the middle of the draining: {} of {} messages left", left, QUEUE_MAX));
+    }
+    if held_mid > 1024 {
+        return Err(alloc::format!("the drop held {} B of heap inside its first batch (limit 1024 B)", held_mid));
     }
     if held > 1024 {
         return Err(alloc::format!("the drop held {} B of heap after its first batch (limit 1024 B)", held));
@@ -189,5 +198,8 @@ fn drain_case() -> Result<String, String> {
     if live1 > live0 || kbuf1 > kbuf0 || end != 0 {
         return Err(alloc::format!("not back: channels {} -> {}, kbuf {} -> {} B, the task's heap {} B", live0, live1, kbuf0, kbuf1, end));
     }
-    Ok(alloc::format!("closing {} waiting messages: {} B held after the first batch ({} left), batches <= {} B", QUEUE_MAX, held, left, bcost))
+    Ok(alloc::format!(
+        "closing {} waiting messages: {} B held inside the first batch, {} B after it ({} left), batches <= {} B",
+        QUEUE_MAX, held_mid, held, left, bcost
+    ))
 }

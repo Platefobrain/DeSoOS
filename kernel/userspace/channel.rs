@@ -420,6 +420,9 @@ impl Drop for ChanEnd {
                 #[cfg(selftest)]
                 if n > 0 {
                     drain_probe::batch(cost, n);
+                    if first {
+                        drain_probe::mid();
+                    }
                 }
             }
             if n == 0 {
@@ -453,19 +456,37 @@ pub mod drain_probe {
     pub static TASK: AtomicU64 = AtomicU64::new(0);
     /// [the scope's run (i64 bits), messages left, done (1)]
     pub static SEEN: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
-    /// [largest batch cost of a batch with more than one message, its messages]
-    pub static BATCH_MAX: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    /// [the scope's run (i64 bits) inside the first batch – its messages off the queue, not yet
+    /// freed – done (1)]
+    pub static MID: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    /// The largest batch with more than one message: `cost << 8 | messages` (at most 16), one
+    /// `fetch_max` – cost and count always of the same batch.
+    pub static BATCH_MAX: AtomicU64 = AtomicU64::new(0);
 
+    fn mine() -> bool {
+        let t = TASK.load(SeqCst);
+        t != 0 && t == crate::sched::current_id()
+    }
+
+    /// Only the drop of the armed task: other closes in the system at the same time are not
+    /// the test's.
     pub(super) fn batch(cost: u64, n: usize) {
-        if n > 1 && cost > BATCH_MAX[0].load(SeqCst) {
-            BATCH_MAX[0].store(cost, SeqCst);
-            BATCH_MAX[1].store(n as u64, SeqCst);
+        if n > 1 && mine() {
+            BATCH_MAX.fetch_max(cost << 8 | n as u64, SeqCst);
         }
     }
 
+    pub(super) fn mid() {
+        if !mine() {
+            return;
+        }
+        let run = crate::memory::heapacct::scope_read().run;
+        MID[0].store(run as u64, SeqCst);
+        MID[1].store(1, SeqCst);
+    }
+
     pub(super) fn after_first(left: usize) {
-        let t = TASK.load(SeqCst);
-        if t == 0 || t != crate::sched::current_id() {
+        if !mine() {
             return;
         }
         // The scope's run as it is (i64 in the bits): the test subtracts its value from just

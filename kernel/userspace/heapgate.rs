@@ -80,6 +80,9 @@ pub fn need(nr: u64, arg1: u64, arg2: u64) -> Need {
 /// The quota of SYS_SYSCTL's action `op` (argument `arg`), from the measurements
 /// (`[MEM-CAL]` x 1.5, rounded up to 16 KiB): gated actions reserve, the rest are bounded.
 /// A RAM disk grows with its size: 16 KiB + 3 KiB per MiB (its block table and index).
+/// `sync` and `desofs unmount` hold little themselves, but their text goes to the output
+/// handle like every action's – to a pipe that is a new 4 KiB page of its ring, kept until it
+/// is read – so they reserve too (16 KiB); bounded they held 4 KiB when switched out.
 pub fn sysctl_need(op: u64, arg: u64) -> Need {
     use crate::shell::*;
     let kib: usize = match op {
@@ -88,9 +91,9 @@ pub fn sysctl_need(op: u64, arg: u64) -> Need {
         SYSCTL_SNAPSHOT_RESTORE => 448,
         SYSCTL_DESOFS_REPAIR => 64,
         SYSCTL_SNAPSHOT_CREATE => 32,
-        SYSCTL_STRESS => 16,
+        SYSCTL_STRESS | SYSCTL_SYNC | SYSCTL_DESOFS_UNMOUNT => 16,
         SYSCTL_RAMDISK if (1..=crate::block::RAM_DISK_MAX_MIB).contains(&arg) => ramdisk_kib(arg),
-        // sync, unmount, reboot, halt, and anything refused before it runs.
+        // reboot, halt (they do not come back), and anything refused before it runs.
         _ => return Need::Free,
     };
     Need::Gated(kib * 1024)

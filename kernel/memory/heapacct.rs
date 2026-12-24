@@ -366,8 +366,7 @@ pub fn on_switch_out(t: &TaskCounters, blocked: bool) {
     }
     if held > SWITCH_MAX {
         // Only bounded calls (the rule of control C); a gated call may hold its ticket's worth.
-        let sub = t.sub.load(Relaxed) as usize;
-        let row = if sub != 0 { sub } else { (t.nr.load(Relaxed) as usize).min(ROWS - 1) };
+        let row = call_row(t);
         if matches!(row_quota(row), Some((Class::Bounded, _))) {
             switch_log::note(row, held, blocked);
         }
@@ -379,9 +378,10 @@ pub fn on_switch_out(t: &TaskCounters, blocked: bool) {
 /// The first SWITCH_LOG switches of a bounded call holding more than SWITCH_MAX: which row, how much,
 /// waiting or preempted, which task, 6 kernel return addresses from its stack (the same scan as
 /// the clock's gap probe).  Written in the scheduler (IF = 0): atomics only, no lock, no
-/// allocation.  `[MEM] switch over:` lines (quota_check).
+/// allocation.  `[MEM] switch over:` lines (quota_check).  A place is read only once its
+/// READY is set (Release after the fields, Acquire in the report): never half an entry.
 mod switch_log {
-    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use core::sync::atomic::{AtomicU64, Ordering::{Acquire, Relaxed, Release}};
 
     pub const N: usize = 8;
     pub const STACK: usize = 6;
@@ -390,6 +390,7 @@ mod switch_log {
     /// [row, held, blocked, task] per place.
     pub static ENTRY: [[AtomicU64; 4]; N] = [const { [const { AtomicU64::new(0) }; 4] }; N];
     pub static STK: [[AtomicU64; STACK]; N] = [const { [const { AtomicU64::new(0) }; STACK] }; N];
+    pub static READY: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
 
     pub fn note(row: usize, held: u64, blocked: bool) {
         let i = TAKEN.fetch_add(1, Relaxed) as usize;
@@ -400,32 +401,83 @@ mod switch_log {
         ENTRY[i][1].store(held, Relaxed);
         ENTRY[i][2].store(blocked as u64, Relaxed);
         ENTRY[i][3].store(crate::sched::current_id(), Relaxed);
-        // Kernel-code addresses on this task's stack, from RSP up to its top (at most 16 KiB).
-        let rsp: u64;
-        unsafe { core::arch::asm!("mov {}, rsp", out(reg) rsp, options(nomem, nostack, preserves_flags)) };
-        let top = crate::arch::x86_64::gdt::rsp0();
-        let size = if top >= crate::sched::stack::TASK_STACKS_BASE { crate::sched::stack::STACK_SIZE } else { 256 * 1024 };
-        let mut found = 0;
-        if rsp < top && top - rsp <= size {
-            unsafe extern "C" {
-                static __kernel_start: u8;
-                static __text_end: u8;
-            }
-            let (lo, hi) = (core::ptr::addr_of!(__kernel_start) as u64, core::ptr::addr_of!(__text_end) as u64);
-            let mut p = rsp & !7;
-            let end = top.min(p + 16 * 1024);
-            while p < end && found < STACK {
-                let v = unsafe { core::ptr::read_volatile(p as *const u64) };
-                if v >= lo && v < hi {
-                    STK[i][found].store(v, Relaxed);
-                    found += 1;
-                }
-                p += 8;
-            }
+        super::scan_stack(&STK[i]);
+        READY[i].store(1, Release);
+    }
+
+    pub fn ready(i: usize) -> bool {
+        READY[i].load(Acquire) == 1
+    }
+}
+
+/// The first allocation that takes a bounded call above SWITCH_MAX, once per row (at most N
+/// rows): row, what the call held after it, its size, the task, 12 kernel addresses from the
+/// stack (the allocator's own frames first).  Every run shows which allocation makes a bounded
+/// call hold more than 1 KiB – not only when it happens to be switched out then.  Information,
+/// not a failure: a bounded call may hold up to its quota while it runs.  In the allocator
+/// (IF = 0): atomics only.  `[MEM] bounded over 1 KiB:` lines.
+mod cross_log {
+    use core::sync::atomic::{AtomicU64, Ordering::{Acquire, Relaxed, Release}};
+
+    pub const N: usize = 16;
+    pub const STACK: usize = 12;
+    pub static TAKEN: AtomicU64 = AtomicU64::new(0);
+    /// [row, held after, size, task] per place.
+    pub static ENTRY: [[AtomicU64; 4]; N] = [const { [const { AtomicU64::new(0) }; 4] }; N];
+    pub static STK: [[AtomicU64; STACK]; N] = [const { [const { AtomicU64::new(0) }; STACK] }; N];
+    pub static READY: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
+
+    pub fn note(row: usize, held: u64, size: u64) {
+        // One place per row: a row already there (or being written – its row is stored first)
+        // is skipped; two CPUs on a new row at once may both keep it (harmless).
+        let taken = (TAKEN.load(Relaxed) as usize).min(N);
+        if (0..taken).any(|i| ENTRY[i][0].load(Relaxed) == row as u64 + 1) {
+            return;
         }
-        for k in found..STACK {
-            STK[i][k].store(0, Relaxed);
+        let i = TAKEN.fetch_add(1, Relaxed) as usize;
+        if i >= N {
+            return;
         }
+        ENTRY[i][0].store(row as u64 + 1, Relaxed);
+        ENTRY[i][1].store(held, Relaxed);
+        ENTRY[i][2].store(size, Relaxed);
+        ENTRY[i][3].store(crate::sched::current_id(), Relaxed);
+        super::scan_stack(&STK[i]);
+        READY[i].store(1, Release);
+    }
+
+    pub fn ready(i: usize) -> bool {
+        READY[i].load(Acquire) == 1
+    }
+}
+
+/// Kernel-code addresses on this task's stack, from RSP up to its top (at most 16 KiB), into
+/// `out` (zeros after the last).  IF = 0, no allocation.
+fn scan_stack(out: &[AtomicU64]) {
+    let rsp: u64;
+    unsafe { core::arch::asm!("mov {}, rsp", out(reg) rsp, options(nomem, nostack, preserves_flags)) };
+    let top = crate::arch::x86_64::gdt::rsp0();
+    let size = if top >= crate::sched::stack::TASK_STACKS_BASE { crate::sched::stack::STACK_SIZE } else { 256 * 1024 };
+    let mut found = 0;
+    if rsp < top && top - rsp <= size {
+        unsafe extern "C" {
+            static __kernel_start: u8;
+            static __text_end: u8;
+        }
+        let (lo, hi) = (core::ptr::addr_of!(__kernel_start) as u64, core::ptr::addr_of!(__text_end) as u64);
+        let mut p = rsp & !7;
+        let end = top.min(p + 16 * 1024);
+        while p < end && found < out.len() {
+            let v = unsafe { core::ptr::read_volatile(p as *const u64) };
+            if v >= lo && v < hi {
+                out[found].store(v, Relaxed);
+                found += 1;
+            }
+            p += 8;
+        }
+    }
+    for slot in &out[found..] {
+        slot.store(0, Relaxed);
     }
 }
 
@@ -442,11 +494,26 @@ fn charge(size: u64, alloc: bool) {
         }
     } else if let Some(t) = crate::sched::heapacct_current() {
         if alloc {
-            t.on_alloc(size)
+            let before = t.call.get().run;
+            t.on_alloc(size);
+            let after = t.call.get().run;
+            if t.in_call.load(Relaxed) && before <= SWITCH_MAX as i64 && after > SWITCH_MAX as i64 {
+                let row = call_row(t);
+                if matches!(row_quota(row), Some((Class::Bounded, _))) {
+                    cross_log::note(row, after as u64, size);
+                }
+            }
         } else {
             t.on_free(size)
         }
     }
+}
+
+/// The table row of the call `t` is in: its sub-row (`sysctl:<action>`, `unlink:<fs>`) or its
+/// syscall number (the last row for others).
+fn call_row(t: &TaskCounters) -> usize {
+    let sub = t.sub.load(Relaxed) as usize;
+    if sub != 0 { sub } else { (t.nr.load(Relaxed) as usize).min(ROWS - 1) }
 }
 
 // ------------------------------------------------------------
@@ -1058,8 +1125,40 @@ pub fn quota_check() -> QuotaCheck {
             }
         }
     }
+    let task_name = |id: u64| match crate::sched::task_info(id) {
+        Some(t) => alloc::format!("{} {}", id, t.name),
+        None => alloc::format!("{} (gone)", id),
+    };
+    let stack_of = |stk: &[AtomicU64]| {
+        let mut out = String::new();
+        for a in stk.iter().map(|a| a.load(Relaxed)).filter(|&a| a != 0) {
+            out.push_str(&alloc::format!(" {:#x}", a));
+        }
+        out
+    };
+    let taken = (cross_log::TAKEN.load(Relaxed) as usize).min(cross_log::N);
+    let mut not_ready = 0;
+    for i in 0..taken {
+        if !cross_log::ready(i) {
+            not_ready += 1;
+            continue;
+        }
+        let e: [u64; 4] = core::array::from_fn(|k| cross_log::ENTRY[i][k].load(Relaxed));
+        c.lines.push(alloc::format!(
+            "[MEM] bounded over 1 KiB: SYS_{} held_b={} alloc_b={} task={} stack:{}",
+            name(e[0] as usize - 1),
+            e[1],
+            e[2],
+            task_name(e[3]),
+            stack_of(&cross_log::STK[i])
+        ));
+    }
     let taken = (switch_log::TAKEN.load(Relaxed) as usize).min(switch_log::N);
     for i in 0..taken {
+        if !switch_log::ready(i) {
+            not_ready += 1;
+            continue;
+        }
         let e: [u64; 4] = core::array::from_fn(|k| switch_log::ENTRY[i][k].load(Relaxed));
         let task = match crate::sched::task_info(e[3]) {
             Some(t) => alloc::format!("{} {}", e[3], t.name),
@@ -1080,6 +1179,9 @@ pub fn quota_check() -> QuotaCheck {
             task,
             stack
         ));
+    }
+    if not_ready > 0 {
+        c.lines.push(alloc::format!("[MEM] switch / bounded log: {} entries not complete yet (skipped)", not_ready));
     }
     let (cpus, procs, ..) = crate::userspace::abi_generated::HEAP_SUM;
     c.bounded_sum_kib = (cpus as u64 * b_held + procs as u64 * b_switch).div_ceil(1024);

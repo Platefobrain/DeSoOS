@@ -10,7 +10,7 @@
 //                   W1: no reservation after the wake).  At the full heap every gated call must get
 //                   ERROR_OUT_OF_MEMORY (brk: its end unchanged); then the bounded calls must work
 //                   (close, seek, munmap, kill, wait – also for a child that exits now –, unlink on
-//                   ramfs, sysctl sync, irq_read, the screen's present / event).  It closes the
+//                   ramfs, an unknown sysctl action, irq_read, the screen's present / event).  It closes the
 //                   "done" channel (bounded), and once the kernel freed the heap it sends the result.
 //   writer I START  MEM TEST 4/5: waits until uptime START, then writes 64 KiB to MOUNT/wI 12 times
 //                   (each at offset 0); exit code = ok × 13 + refused (250: another error).
@@ -306,7 +306,9 @@ fn gated(mount: &str) -> i32 {
         check("wait-killed", sleeper <= 0 || wait(sleeper as u64, 0).is_ok(), &mut bb);
         check("wait-exit", exiter <= 0 || matches!(wait(exiter as u64, 0), Ok((_, 0))), &mut bb);
         check("unlink-ramfs", unlink("/tmp/mt2-unlink") == 0, &mut bb);
-        check("sysctl-sync", sysctl(SYSH, 3, 0, 1) == 0, &mut bb);
+        // sysctl sync is gated (its text may need a pipe page); an unknown action is bounded:
+        // refused for what it is, not for the heap.
+        check("sysctl-unknown", sysctl(SYSH, 99, 0, 1) == ERROR_INVALID_ARGUMENT, &mut bb);
         if irq >= 0 {
             check("irq_read", irq_read(irq as u64) != ERROR_OUT_OF_MEMORY, &mut bb);
         }

@@ -342,6 +342,30 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.94.7 — 2026-12-23
+
+**Status: the three review points of v0.94.6 (`drain_probe` with `fetch_max`, READY flags in the switch log, IPC TEST
+3/5 also inside the first batch), `[MEM] bounded over 1 KiB:` lines (self-test builds), and their first finding fixed:
+`sync` and `desofs unmount` reserve 16 KiB at the heap gate – their text to a pipe took a 4 KiB page while they were
+bounded. ABI 1.2 unchanged. TCG and KVM 52/52, 454 tests; mem-mutants 19/19; no bounded call above 1 KiB.**
+
+### Tests
+
+| | Machine | Suites | Time |
+|---|---|---|---|
+| TCG | QEMU q35, 4 CPUs, 512 MiB, `-accel tcg,thread=multi -cpu max` | 52/52, **454 tests PASS**, audio without MSI, restart, USB restart, one stick, short soak PASS (second run, with the fix) | 913 s |
+| KVM | QEMU q35, 4 CPUs, 512 MiB, `-accel kvm -cpu host` | 52/52, **454 tests PASS**, audio without MSI, restart, USB restart, one stick, short soak PASS (second run, with the fix) | 699 s |
+
+- `ACCEL=kvm tests/mem-mutants.sh` (second run): **19/19 caught**, the control LARGE TEST 11/11 and MEM TEST 6/6 PASS;
+  the gated list at the full heap now has 58 calls (56 before – `sync` and `desofs unmount` added, both refused there).
+- Second run: **no `[MEM] bounded over 1 KiB:` line** on TCG or KVM; `switch_over=0`, `quota_ok=yes` in both runs and
+  both soaks.
+- First run (before the fix; TCG 909 s / KVM 701 s 52/52, 454 PASS, mem-mutants 19/19): one line in both –
+  `SYS_sysctl:desofs_unmount held_b=4224 alloc_b=4096`, `sys_sysctl → write_fd → PipeEnd::write` (addr2line): the
+  4 224 B of v0.94.4. No other bounded row went above 1 KiB (`close` not seen).
+
+---
+
 ## v0.94.6 — 2026-12-23
 
 **Status: fixes – LOCK TEST 7/7 mode 4 without its false failures (the test let go of the lock at the wrong moment),
