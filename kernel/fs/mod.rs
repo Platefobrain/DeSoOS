@@ -1299,6 +1299,16 @@ pub fn mount_disk(disk: usize, path: &str) -> DiskMount {
     }
 }
 
+/// The partition mounted at /esp (usize::MAX – none): desoupdate writes the A/B slots there,
+/// so the kernel checks it is the start's own partition (kernel/bootab.rs).
+static ESP_DISK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(usize::MAX);
+
+/// The partition mounted at /esp by `mount_esp`, if any.
+pub fn esp_disk() -> Option<usize> {
+    let d = ESP_DISK.load(core::sync::atomic::Ordering::SeqCst);
+    (d != usize::MAX).then_some(d)
+}
+
 /// The first "EFI System" partition (GPT) with FAT32 -> /esp.  On a
 /// real SSD it is read-only (writes are blocked by the block layer).
 pub fn mount_esp() -> Option<usize> {
@@ -1306,7 +1316,10 @@ pub fn mount_esp() -> Option<usize> {
     if stat("/esp").is_ok() {
         return None; // already mounted
     }
-    for i in 0..crate::block::count() {
+    // An A/B start: its own partition first (another disk's ESP – e.g. Windows' – is not ours).
+    let own = crate::bootab::boot_partition_index();
+    let order = own.into_iter().chain((0..crate::block::count()).filter(move |&i| Some(i) != own));
+    for i in order {
         if crate::block::partition_kind(i) != Some("EFI System") {
             continue;
         }
@@ -1318,6 +1331,7 @@ pub fn mount_esp() -> Option<usize> {
                 match mount("/esp", Box::new(fs)) {
                     Ok(()) => {
                         serial_println!("[FS] /esp = fat32 ({}){}", desc, if ro { ", read-only" } else { "" });
+                        ESP_DISK.store(i, core::sync::atomic::Ordering::SeqCst);
                         return Some(i);
                     }
                     Err(e) => {

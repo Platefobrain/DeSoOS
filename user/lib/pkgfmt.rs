@@ -56,11 +56,14 @@ pub const MAX_INDEX_DAYS: u64 = 30;
 pub const DAY: u64 = 86_400;
 
 /// The ABI of the system desopkg runs on (abi/abi.toml's version; tools/desopkg.py SYSTEM_ABI).
-pub const SYSTEM_ABI: (u16, u16) = (1, 2);
+pub const SYSTEM_ABI: (u16, u16) = (1, 3);
 pub const ARCH: &str = "x86_64";
 
 /// The signed message's domain line (FORMAT.md §4).
 pub const SIG_DOMAIN: &[u8] = b"DESO-INDEX-SIGNATURE-V1\n";
+/// A kernel slot file (desoupdate, the A/B start): the same signature file, its own domain line
+/// – an index signature never passes for a slot file, nor the other way round.
+pub const EFI_SIG_DOMAIN: &[u8] = b"DESO-EFI-SIGNATURE-V1\n";
 
 // ------------------------------------------------------------
 // Small grammars
@@ -802,9 +805,14 @@ pub fn parse_signature(b: &[u8]) -> Result<Signature, Reason> {
 }
 
 /// What is signed: the domain line, `alg=…\n`, `keyid=…\n`, then the raw index bytes.
+#[allow(dead_code)]
 pub fn signed_message(alg: &str, keyid: &str, index: &[u8]) -> Vec<u8> {
-    let mut m = Vec::with_capacity(SIG_DOMAIN.len() + alg.len() + keyid.len() + 12 + index.len());
-    m.extend_from_slice(SIG_DOMAIN);
+    signed_message_in(SIG_DOMAIN, alg, keyid, index)
+}
+
+fn signed_message_in(domain: &[u8], alg: &str, keyid: &str, index: &[u8]) -> Vec<u8> {
+    let mut m = Vec::with_capacity(domain.len() + alg.len() + keyid.len() + 12 + index.len());
+    m.extend_from_slice(domain);
     m.extend_from_slice(b"alg=");
     m.extend_from_slice(alg.as_bytes());
     m.extend_from_slice(b"\nkeyid=");
@@ -843,9 +851,19 @@ pub fn parse_keys(b: &[u8]) -> Result<Vec<Key>, Reason> {
 
 /// Step 3 of `refresh`: the signature over the raw index bytes, before the index is read.
 pub fn verify_index(index: &[u8], sig: &[u8], keys: &[Key]) -> Result<(), Reason> {
+    verify_signed(SIG_DOMAIN, index, sig, keys)
+}
+
+/// desoupdate: the signature over a kernel slot file (its own domain line).
+#[allow(dead_code)]
+pub fn verify_efi(efi: &[u8], sig: &[u8], keys: &[Key]) -> Result<(), Reason> {
+    verify_signed(EFI_SIG_DOMAIN, efi, sig, keys)
+}
+
+fn verify_signed(domain: &[u8], data: &[u8], sig: &[u8], keys: &[Key]) -> Result<(), Reason> {
     let s = parse_signature(sig)?;
     let key = keys.iter().find(|k| k.keyid == s.keyid).ok_or("unknown_key")?;
-    let msg = signed_message(&s.alg, &s.keyid, index);
+    let msg = signed_message_in(domain, &s.alg, &s.keyid, data);
     // The self-test mutant "sig": a known key id is enough, the signature not checked.
     if cfg!(pkg_mutant = "sig") {
         return Ok(());

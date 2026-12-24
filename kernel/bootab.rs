@@ -1,0 +1,318 @@
+// A/B start: what the selector (boot/dssel.rs) passed on, and the three sysctl actions that
+// change /EFI/DESO/STATE on the boot partition ("DeSo boot"): BOOT_OK (only init – the
+// trial slot started well), BOOT_UPDATE_BEGIN and BOOT_UPDATE_END (desoupdate, around writing
+// the other slot).  The state's format: common/bootstate.rs.  docs/ARCHITECTURE.md, "A/B start".
+//
+// The state file is never written through the file system: its two copies are found once
+// through FAT32 (`Fat32::data_place` – a read of the directory and the FAT), checked to lie
+// each in its own 4 KiB block of the disk, and overwritten in place, sector by sector, with a
+// flush after each copy – no directory entry, no time stamp, no allocation, nothing the /esp
+// mount caches.
+
+use alloc::format;
+use alloc::string::String;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use crate::serial_println;
+
+#[path = "../common/bootstate.rs"]
+#[allow(dead_code)]
+pub mod state;
+
+use state::State;
+
+static SLOT: AtomicU64 = AtomicU64::new(0);
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+static PART_LO: AtomicU64 = AtomicU64::new(0);
+static PART_HI: AtomicU64 = AtomicU64::new(0);
+
+const STATE_PATH: &str = "/EFI/DESO/STATE";
+
+/// From BootInfo, once at startup.
+pub fn init(boot: &crate::bootinfo::BootInfo) {
+    let slot = boot.boot_slot;
+    if slot != state::SLOT_A as u64 && slot != state::SLOT_B as u64 {
+        serial_println!("[BOOT] not an A/B start (DSB started directly)");
+        return;
+    }
+    let mut lo = [0u8; 8];
+    let mut hi = [0u8; 8];
+    lo.copy_from_slice(&boot.boot_partition[..8]);
+    hi.copy_from_slice(&boot.boot_partition[8..]);
+    SLOT.store(slot, Ordering::SeqCst);
+    GENERATION.store(boot.boot_generation, Ordering::SeqCst);
+    PART_LO.store(u64::from_le_bytes(lo), Ordering::SeqCst);
+    PART_HI.store(u64::from_le_bytes(hi), Ordering::SeqCst);
+    // Called before the heap exists: no String here, the GUID is printed field by field.
+    let g = &boot.boot_partition;
+    serial_println!(
+        "[BOOT] A/B start: slot {}, STATE generation {}, partition {:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        state::slot_name(slot as u8),
+        boot.boot_generation,
+        g[3], g[2], g[1], g[0], g[5], g[4], g[7], g[6], g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]
+    );
+}
+
+/// The slot this start came from (0 = not an A/B start).
+pub fn slot() -> u8 {
+    SLOT.load(Ordering::SeqCst) as u8
+}
+
+fn partition() -> [u8; 16] {
+    let mut g = [0u8; 16];
+    g[..8].copy_from_slice(&PART_LO.load(Ordering::SeqCst).to_le_bytes());
+    g[8..].copy_from_slice(&PART_HI.load(Ordering::SeqCst).to_le_bytes());
+    g
+}
+
+/// The GUID as GPT tools print it (the first three fields little endian).
+pub fn guid_text(g: &[u8; 16]) -> String {
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        g[3], g[2], g[1], g[0], g[5], g[4], g[7], g[6], g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]
+    )
+}
+
+/// The open state file: the partition (block device number) and the disk sectors of its two
+/// copies, checked.
+struct Places {
+    disk: usize,
+    lba: [u64; 2],
+}
+
+/// Why the state could not be read or written – the text goes to the caller and the log.
+type Res<T> = Result<T, (i64, String)>;
+
+fn refuse<T>(code: i64, why: String) -> Res<T> {
+    serial_println!("[BOOT] {}", why);
+    Err((code, why))
+}
+
+/// The start's own partition, when this is an A/B start and it is here.
+pub fn boot_partition_index() -> Option<usize> {
+    if slot() == 0 {
+        return None;
+    }
+    let want = partition();
+    (0..crate::block::count()).find(|&i| crate::block::partition_kind(i) == Some("EFI System") && crate::block::partition_id(i).is_some_and(|p| p.1 == want))
+}
+
+/// The partition with the start's unique GUID, of type "EFI System".
+fn boot_partition() -> Res<usize> {
+    let want = partition();
+    for i in 0..crate::block::count() {
+        if crate::block::partition_kind(i) != Some("EFI System") {
+            continue;
+        }
+        if let Some((_, g, _)) = crate::block::partition_id(i) {
+            if g == want {
+                return Ok(i);
+            }
+        }
+    }
+    refuse(crate::userspace::syscalls::ERROR_IO, format!("the start's partition {} is not here", guid_text(&want)))
+}
+
+/// Finds both copies on partition `disk` and checks where they lie: each inside one cluster,
+/// on a 4 KiB boundary of the disk, the two in different clusters.
+fn places(disk: usize) -> Res<Places> {
+    use crate::userspace::syscalls::ERROR_IO;
+    let mut fs = match crate::fs::fat32::Fat32::open(disk) {
+        Ok(f) => f,
+        Err(e) => return refuse(ERROR_IO, format!("the start's partition: {}", e)),
+    };
+    let start = crate::block::partition_id(disk).map(|p| p.2).unwrap_or(0);
+    let mut lba = [0u64; 2];
+    let mut clusters = [0u32; 2];
+    for k in 0..2 {
+        match fs.data_place(STATE_PATH, (k * state::COPY) as u64) {
+            Ok((l, c, room)) => {
+                if room < state::COPY || (start + l) % 8 != 0 {
+                    return refuse(ERROR_IO, String::from("STATE not aligned (each copy must fill one 4 KiB block of the disk) - nothing written"));
+                }
+                lba[k] = l;
+                clusters[k] = c;
+            }
+            Err(e) => return refuse(ERROR_IO, format!("{}: {}", STATE_PATH, e)),
+        }
+    }
+    if clusters[0] == clusters[1] {
+        return refuse(ERROR_IO, String::from("STATE not aligned (both copies in one cluster) - nothing written"));
+    }
+    Ok(Places { disk, lba })
+}
+
+fn read_file(p: &Places) -> Res<[u8; state::FILE]> {
+    let mut f = [0u8; state::FILE];
+    for k in 0..2 {
+        if let Err(e) = crate::block::read(p.disk, p.lba[k], &mut f[k * state::COPY..(k + 1) * state::COPY]) {
+            return refuse(crate::userspace::syscalls::ERROR_IO, format!("STATE read: {}", e));
+        }
+    }
+    Ok(f)
+}
+
+/// Writes copy `k` and flushes the disk; the other copy is untouched.
+fn write_copy(p: &Places, k: usize, s: &State) -> Res<()> {
+    let mut b = [0u8; state::COPY];
+    s.encode(&mut b);
+    if let Err(e) = crate::block::write(p.disk, p.lba[k], &b).and_then(|_| crate::block::flush(p.disk)) {
+        return refuse(crate::userspace::syscalls::ERROR_IO, format!("STATE write: {}", e));
+    }
+    Ok(())
+}
+
+/// The current state, read where it lies on the start's partition.
+fn load() -> Res<(Places, usize, State)> {
+    let disk = boot_partition()?;
+    let p = places(disk)?;
+    let f = read_file(&p)?;
+    match state::current(&f) {
+        Some((k, s)) => Ok((p, k, s)),
+        None => refuse(crate::userspace::syscalls::ERROR_IO, String::from("STATE: no valid copy")),
+    }
+}
+
+fn store(p: &Places, k: usize, cur: &State, new: State) -> Res<State> {
+    let Some((w, n)) = state::next(k, cur, new) else {
+        return refuse(crate::userspace::syscalls::ERROR_IO, String::from("STATE: generation exhausted"));
+    };
+    write_copy(p, w, &n)?;
+    Ok(n)
+}
+
+pub const BOOT_OK: u64 = crate::shell::SYSCTL_BOOT_OK;
+pub const UPDATE_BEGIN: u64 = crate::shell::SYSCTL_BOOT_UPDATE_BEGIN;
+pub const UPDATE_END: u64 = crate::shell::SYSCTL_BOOT_UPDATE_END;
+
+/// Whether `op` is one of the A/B actions.
+pub fn is_boot_op(op: u64) -> bool {
+    matches!(op, BOOT_OK | UPDATE_BEGIN | UPDATE_END)
+}
+
+/// The A/B actions of sysctl.  `from_init`: the caller is init.  Ok = the text for the output
+/// handle; Err = (error code, the text).
+pub fn sysctl(op: u64, arg: u64, from_init: bool) -> Result<String, (i64, String)> {
+    use crate::userspace::syscalls::{ERROR_ACCESS_DENIED, ERROR_INVALID_ARGUMENT, ERROR_NOT_SUPPORTED};
+    let booted = slot();
+    match op {
+        BOOT_OK => {
+            if !from_init {
+                return Err((ERROR_ACCESS_DENIED, String::from("boot ok: only init confirms a start\n")));
+            }
+            if arg != 0 {
+                return Err((ERROR_INVALID_ARGUMENT, String::from("boot ok takes no argument\n")));
+            }
+            if booted == 0 {
+                return Ok(String::from("boot ok: not an A/B start - nothing to confirm\n"));
+            }
+            let (p, k, cur) = load().map_err(nl)?;
+            if cur.active == booted {
+                return Ok(if cur.trial == 0 {
+                    format!("boot ok: slot {} is already the active one\n", state::slot_name(booted))
+                } else {
+                    format!("boot ok: running the active slot {} - the trial of {} did not start and is rejected at the next start\n", state::slot_name(booted), state::slot_name(cur.trial))
+                });
+            }
+            let seen = GENERATION.load(Ordering::SeqCst);
+            if cur.trial != booted || !cur.started || cur.generation != seen {
+                let why = format!(
+                    "boot ok refused: started slot {} with STATE generation {}, now trial {} started {} generation {}",
+                    state::slot_name(booted),
+                    seen,
+                    state::slot_name(cur.trial),
+                    cur.started,
+                    cur.generation
+                );
+                serial_println!("[BOOT] {}", why);
+                return Err((ERROR_INVALID_ARGUMENT, why + "\n"));
+            }
+            let mut n = cur;
+            n.active = booted;
+            n.trial = 0;
+            n.started = false;
+            n.set_slot(booted, state::GOOD);
+            let n = store(&p, k, &cur, n).map_err(nl)?;
+            serial_println!("[BOOT] slot {} confirmed - active from now on (STATE generation {})", state::slot_name(booted), n.generation);
+            Ok(format!("boot ok: slot {} confirmed (STATE generation {})\n", state::slot_name(booted), n.generation))
+        }
+        UPDATE_BEGIN => {
+            if arg != 0 {
+                return Err((ERROR_INVALID_ARGUMENT, String::from("update begin takes no argument\n")));
+            }
+            if booted == 0 {
+                return Err((ERROR_NOT_SUPPORTED, String::from("not an A/B start - this system is not updated with desoupdate\n")));
+            }
+            let (p, k, cur) = load().map_err(nl)?;
+            if cur.active != booted {
+                return Err((ERROR_NOT_SUPPORTED, format!("started from slot {}, not the active slot {} - recovery first\n", state::slot_name(booted), state::slot_name(cur.active))));
+            }
+            // desoupdate writes the slot through /esp: it must be this partition.
+            if crate::fs::esp_disk() != Some(p.disk) {
+                return Err((ERROR_NOT_SUPPORTED, String::from("/esp is not the partition this system started from\n")));
+            }
+            let target = state::other(booted);
+            let mut n = cur;
+            n.trial = 0;
+            n.started = false;
+            n.set_slot(target, state::WRITING);
+            store(&p, k, &cur, n).map_err(nl)?;
+            serial_println!("[BOOT] slot {} is being written", state::slot_name(target));
+            Ok(format!("slot {}\n", state::slot_name(target)))
+        }
+        UPDATE_END => {
+            if booted == 0 {
+                return Err((ERROR_NOT_SUPPORTED, String::from("not an A/B start\n")));
+            }
+            let target = state::other(booted);
+            if arg != target as u64 {
+                return Err((ERROR_INVALID_ARGUMENT, format!("update end: the slot being written is {}\n", state::slot_name(target))));
+            }
+            let (p, k, cur) = load().map_err(nl)?;
+            if cur.active != booted || cur.slot(target) != state::WRITING {
+                return Err((ERROR_INVALID_ARGUMENT, format!("update end: slot {} is {}, not being written\n", state::slot_name(target), state::state_name(cur.slot(target)))));
+            }
+            let mut n = cur;
+            n.set_slot(target, state::GOOD);
+            n.trial = target;
+            n.started = false;
+            store(&p, k, &cur, n).map_err(nl)?;
+            serial_println!("[BOOT] slot {} written - it is tried at the next start", state::slot_name(target));
+            Ok(format!("slot {}: tried at the next start (it must confirm, or the start after it goes back to {})\n", state::slot_name(target), state::slot_name(booted)))
+        }
+        _ => Err((ERROR_INVALID_ARGUMENT, String::new())),
+    }
+}
+
+fn nl(e: (i64, String)) -> (i64, String) {
+    (e.0, e.1 + "\n")
+}
+
+/// Self-tests (UPDATE TEST): the generation the start saw (Some – set it, to see a mismatch
+/// refused); returns the value before.
+#[cfg(selftest)]
+pub fn test_generation(set: Option<u64>) -> u64 {
+    let old = GENERATION.load(Ordering::SeqCst);
+    if let Some(g) = set {
+        GENERATION.store(g, Ordering::SeqCst);
+    }
+    old
+}
+
+/// Self-tests (UPDATE TEST): the current state as one line, or why there is none.
+#[cfg(selftest)]
+pub fn describe() -> String {
+    match load() {
+        Ok((_, k, s)) => format!(
+            "copy {} generation {} active {} trial {} started {} A {} B {}",
+            k,
+            s.generation,
+            state::slot_name(s.active),
+            state::slot_name(s.trial),
+            s.started as u8,
+            state::state_name(s.slots[0]),
+            state::state_name(s.slots[1])
+        ),
+        Err((_, why)) => format!("none ({})", why),
+    }
+}

@@ -6,7 +6,7 @@ later systems without being rebuilt (programs live on `/disk/bin` since v0.80; p
 | File | What |
 |---|---|
 | [`abi/abi.toml`](../../abi/abi.toml) | **the one source of truth** – every system call (number, arguments in order with types, result, errors, rights, status, since, how it is tested) and every constant (errors, handle kinds and rights, flags, slots, loader limits) |
-| [`abi/abi-1.0.lock`](../../abi/abi-1.0.lock), [`abi/abi-1.1.lock`](../../abi/abi-1.1.lock), [`abi/abi-1.2.lock`](../../abi/abi-1.2.lock) | the frozen ABI 1.0, 1.1 and 1.2 – one readable line per entry with its SHA-256, and a total; written once, never edited (each lock holds the previous one's entries unchanged plus the new ones) |
+| [`abi/abi-1.0.lock`](../../abi/abi-1.0.lock), [`abi/abi-1.1.lock`](../../abi/abi-1.1.lock), [`abi/abi-1.2.lock`](../../abi/abi-1.2.lock), [`abi/abi-1.3.lock`](../../abi/abi-1.3.lock) | the frozen ABI 1.0, 1.1, 1.2 and 1.3 – one readable line per entry with its SHA-256, and a total; written once, never edited (each lock holds the previous one's entries unchanged plus the new ones) |
 | [`SYSCALLS.md`](SYSCALLS.md) | the system calls and constants for people – generated |
 | `sdk/desolib/src/abi.rs` | the constants of the program library `desolib` – generated; the library defines no other public constant |
 | `kernel/userspace/abi_generated.rs` | the kernel's half of ABI TEST: the rights table as text and every constant with its kernel path – generated |
@@ -17,6 +17,22 @@ later systems without being rebuilt (programs live on `/disk/bin` since v0.80; p
 | [`tools/abigen.py`](../../tools/abigen.py) | checks the description, generates the three files, guards the locks; Python 3 standard library only |
 
 Never edit a generated file – change `abi/abi.toml` and run `python3 tools/abigen.py`.
+
+## ABI 1.3 – A/B start (v0.95)
+
+ABI 1.3 = ABI 1.2 with additions only – a 1.0, 1.1 or 1.2 program runs unchanged. New: three `SYS_SYSCTL` actions
+(only with the SYSCTL handle, docs/ARCHITECTURE.md "A/B start"):
+
+- **`SYSCTL_BOOT_OK`** (17) – only init (anyone else: `ERROR_ACCESS_DENIED`): the trial slot started well and becomes
+  the active one. On a start that is not A/B, or when there is nothing to confirm, it does nothing and returns 0;
+- **`SYSCTL_BOOT_UPDATE_BEGIN`** (18) – the other slot is about to be written: marked "being written" in the state (never
+  started until it is finished), the text says which (`slot B`);
+- **`SYSCTL_BOOT_UPDATE_END`** (19, `arg` = that slot: 1 A, 2 B) – written and checked: it is tried at the next start.
+
+`SYS_SYSCTL` may now also answer `ERROR_IO` (the state cannot be read or written where it must lie) and
+`ERROR_NOT_SUPPORTED` (not an A/B start – nothing to update). Programs built with today's `desolib` carry the note
+1.3 – a 1.2 system refuses them with `ERROR_ABI`; programs built for 1.0, 1.1 and 1.2 run on 1.3. Tests: UPDATE TEST
+(`tests/update-test.sh`), abiprobe (the gate).
 
 ## ABI 1.2 – rename (v0.94)
 
@@ -60,7 +76,7 @@ space only on a volume full to the last blocks. Tests: FILE TEST 10 (`/bin/renam
 loss), abiprobe ("rename on ramfs: not supported", the gate of `renameat`); the argument order of both calls is
 FILE TEST's (`order = "FILE TEST: renametest"` – abiprobe runs on the RAM file system, where no rename succeeds).
 
-Programs built with today's `desolib` carry the note 1.2 – a 1.1 system refuses them with `ERROR_ABI` ("needs DeSo OS
+Programs built with the `desolib` of ABI 1.2 carry the note 1.2 – a 1.1 system refuses them with `ERROR_ABI` ("needs DeSo OS
 ABI 1.2, this system 1.1"); programs built for 1.0 and 1.1 run on 1.2.
 
 ## What is on disk when a call returns
@@ -129,7 +145,7 @@ processes, memory, keys, the heap, output), `errors`, `handles`, `fs` (rename an
 `svc`, `net`, `time`, `dev`, `screen` (ABI 1.1), and
 `abi` – the constants, generated from `abi/abi.toml`; everything is also at the crate root (`deso::open`,
 `deso::ERROR_NOT_FOUND`). The library defines no constant of its own (the host test refuses one). `unstable`
-(`--cfg feature="unstable"`) promises nothing and is empty in 1.0, 1.1 and 1.2.
+(`--cfg feature="unstable"`) promises nothing and is empty in 1.0, 1.1, 1.2 and 1.3.
 
 The library puts **an ABI note** into every program, and `sdk/desolib/link.ld` gives it its own `PT_NOTE` header (in
 the read-only segment; `strip` keeps it):
@@ -146,7 +162,7 @@ The kernel reads it from the program headers alone, before anything is mapped:
 |---|---|
 | no `DeSo` note of type 1 | a program from before ABI 1.0 – runs as 1.0 |
 | exactly one valid note, the same major, minor ≤ the system's | runs |
-| a newer minor / another major | refused: `ERROR_ABI`, "needs DeSo OS ABI 1.3, this system 1.2" |
+| a newer minor / another major | refused: `ERROR_ABI`, "needs DeSo OS ABI 1.4, this system 1.3" |
 | flags ≠ 0 | refused (`ERROR_ABI`) |
 | the note twice (also in two `PT_NOTE`s) | refused (`ERROR_ABI`) |
 | a damaged note – ours or another owner's: a length past its `PT_NOTE`, bytes left over, our note with `descsz` ≠ 8 | refused (`ERROR_ABI`) |

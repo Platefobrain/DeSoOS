@@ -25,6 +25,9 @@
 //   part 2 on the same volume (crash points, the lock, the shell against gc, damaged files);
 //   "pkg p1" … "pkg p5" – power losses (p1–p4 end with "POWER OFF" and QEMU is killed, the next
 //   start checks the disk); "pkg m" – the short sequence the mutant builds must fail.
+// * UPDATE phase (tests/update-test.sh): `opt/deso/phase` = "update <step>" – only UPDATE TEST: QEMU
+//   started from an A/B disk (tools/mkab.py), the step says what this start does (report, update,
+//   confirm, badsig, badback, power S1..S5); the script checks the slot and state each start reports.
 // * IOMMU phase (tests/iommu-modes.sh, tests/iommu-mutants.sh): `opt/deso/phase` = "iommu CASE" –
 //   only IOMMU TEST ("only") or one case of IOMMU MODES TEST ("off", "require-absent",
 //   "require-failed" – the last makes the IOMMU's enabling fail at startup).
@@ -67,6 +70,8 @@ static mut SDK_NAME: ([u8; 32], u8) = ([0; 32], 0);
 /// PKG phase (tests/pkg-test.sh): an index into PKG_PARTS + 1 (0 = not a PKG start,
 /// u32::MAX = bad).
 static PKG_PHASE: AtomicU32 = AtomicU32::new(0);
+/// UPDATE TEST's step (tests/update-test.sh): its text, its length (0 – none; u8::MAX – bad).
+static mut UPDATE_STEP: ([u8; 24], u8) = ([0; 24], 0);
 /// Soak phase: its length in seconds (0 = not a soak start) and the seed.
 static SOAK_SECS: AtomicU64 = AtomicU64::new(0);
 static SOAK_SEED: AtomicU64 = AtomicU64::new(0);
@@ -382,6 +387,21 @@ fn detect_phase() {
         serial_println!("[TEST] One-stick phase {}: only ONE STICK TEST (started from a make-usb.sh --with-disk image)", if first == Some("onestick1") { 1 } else { 2 });
         return;
     }
+    if first == Some("update") {
+        let rest = text["update".len()..].trim();
+        let ok = matches!(rest, "report" | "update" | "confirm" | "badsig" | "badback")
+            || rest.strip_prefix("power ").is_some_and(|p| matches!(p, "S1" | "S2" | "S3" | "S4" | "S5"));
+        let mut b = [0u8; 24];
+        if ok {
+            b[..rest.len()].copy_from_slice(rest.as_bytes());
+            serial_println!("[TEST] UPDATE phase {}: only UPDATE TEST (the A/B start)", rest);
+        } else {
+            serial_println!("[TEST] bad UPDATE phase {:?} - expected \"update\" and report / update / confirm / badsig / badback / power S1..S5", text);
+            STARTED.fetch_add(1, Ordering::SeqCst);
+        }
+        unsafe { UPDATE_STEP = (b, if ok { rest.len() as u8 } else { u8::MAX }) };
+        return;
+    }
     if first == Some("pkg") {
         let part = w.next().and_then(|p| PKG_PARTS.iter().position(|x| *x == p));
         if let (Some(i), None) = (part, w.next()) {
@@ -539,6 +559,17 @@ pub fn pkg() -> Option<&'static str> {
     }
 }
 
+/// The UPDATE start (tests/update-test.sh): Some(step); Some("") – a bad phase (fails at once).
+pub fn update() -> Option<&'static str> {
+    // Written once by detect_phase before any other core runs, only read afterwards.
+    let (b, n) = unsafe { &*core::ptr::addr_of!(UPDATE_STEP) };
+    match *n {
+        0 => None,
+        u8::MAX => Some(""),
+        n => core::str::from_utf8(&b[..n as usize]).ok(),
+    }
+}
+
 /// The IOMMU start (tests/iommu-modes.sh, tests/iommu-mutants.sh): Some(case); Some("") – a bad
 /// phase (fails at once).
 pub fn iommu() -> Option<&'static str> {
@@ -555,7 +586,7 @@ pub fn audio() -> bool {
 
 /// Restart, SDK, PKG, IOMMU, audio, soak or heap calibration start: the boot self-tests are skipped.
 pub fn skip_boot() -> bool {
-    restart() || usb_restart() || one_stick().is_some() || soak().is_some() || memcal().is_some() || sdk().is_some() || pkg().is_some() || iommu().is_some() || audio() || mem() || fs_phase() || clock_phase()
+    restart() || usb_restart() || one_stick().is_some() || soak().is_some() || memcal().is_some() || sdk().is_some() || pkg().is_some() || update().is_some() || iommu().is_some() || audio() || mem() || fs_phase() || clock_phase()
 }
 
 /// tests/fs-mutants.sh: only ABI TEST, DESOFS TEST and FILE TEST.

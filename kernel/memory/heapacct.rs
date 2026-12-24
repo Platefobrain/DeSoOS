@@ -689,8 +689,8 @@ pub fn life_read() -> (Acc, u64) {
 
 /// Syscall numbers 0..ROWS-1, the last row is "other".
 const ROWS: usize = crate::userspace::prof::SYSCALLS + 1;
-/// Sub-rows after them: `sysctl:<action>` for actions 1..=16, then `unlink:<file system>`.
-const SYSCTL_ACTIONS: [&str; 16] = [
+/// Sub-rows after them: `sysctl:<action>` for actions 1..=SYSCTL_LAST, then `unlink:<file system>`.
+const SYSCTL_ACTIONS: [&str; crate::shell::SYSCTL_LAST as usize] = [
     "reboot",
     "halt",
     "sync",
@@ -707,6 +707,9 @@ const SYSCTL_ACTIONS: [&str; 16] = [
     "snapshot_delete",
     "snapshot_restore",
     "ramdisk",
+    "boot_ok",
+    "boot_update_begin",
+    "boot_update_end",
 ];
 const UNLINK_FS: [&str; 4] = ["desofs", "ramfs", "fat32", "other"];
 const SUB_SYSCTL: usize = ROWS;

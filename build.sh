@@ -124,6 +124,19 @@ if [ -n "${DESO_CLOCK_MUTANT:-}" ]; then
   CLOCK_MUTANT_CFG=(--cfg "clock_mutant=\"$DESO_CLOCK_MUTANT\"")
 fi
 CLOCK_MUTANT_CHECK='cfg(clock_mutant, values("clockfloor"))'
+# DESO_BOOT_MUTANT (tests/update-test.sh --mutants): the A/B selector (boot/dssel.rs) never
+# rejects a trial that did not confirm – it starts it again and again.
+BOOT_MUTANTS="noabfallback"
+BOOT_RUSTFLAGS=""
+if [ -n "${DESO_BOOT_MUTANT:-}" ]; then
+  case " $BOOT_MUTANTS " in
+    *" $DESO_BOOT_MUTANT "*) ;;
+    *) echo "DESO_BOOT_MUTANT: one of $BOOT_MUTANTS (got: $DESO_BOOT_MUTANT)"; exit 1 ;;
+  esac
+  [ "$MODE" = "selftest" ] || { echo "DESO_BOOT_MUTANT only with --selftest"; exit 1; }
+  BOOT_RUSTFLAGS="--cfg boot_mutant=\"$DESO_BOOT_MUTANT\""
+fi
+
 # DESO_LOCK_MUTANT (tests/lock-mutants.sh): the lock holder watch never says "stopped" – only
 # with --selftest.
 LOCK_MUTANT_CFG=()
@@ -304,6 +317,9 @@ for entry in "${PROGRAM_LIST[@]}"; do
   # The shell's pause before starting a package program (PKG TEST: a gc between the lookup and
   # exec) – only in the self-test image.
   [ "$name" = sh ] && [ "$MODE" = "selftest" ] && EXTRA_CFG=(--cfg selftest)
+  # desoupdate's stop points (UPDATE TEST: /tmp/desoupdate-stop – a power loss at a step) – only
+  # in the self-test image.
+  [ "$name" = desoupdate ] && [ "$MODE" = "selftest" ] && EXTRA_CFG=(--cfg selftest)
   # DESO_GUI_MUTANT (tests/gui-mutants.sh only): one of windowd's rules switched off.
   [ "$name" = windowd ] && EXTRA_CFG=("${GUI_MUTANT_CFG[@]}")
   # DESO_AUDIO_MUTANT (tests/audio-mutants.sh only): one of audiod's rules switched off.
@@ -465,11 +481,14 @@ KERNEL_START=$((16#$(nm build/kernel.elf | awk '$3 == "__kernel_start" {print $1
 KERNEL_END=$((16#$(nm build/kernel.elf | awk '$3 == "__kernel_end" {print $1}')))
 echo "kernel.elf: entry $ENTRY, in-memory image $(( (KERNEL_END - KERNEL_START) / 1024 )) KiB (incl. .bss)"
 
-cargo build --release --target x86_64-unknown-uefi
+# DSB (the loader with the kernel) and DSSEL (the A/B selector, without a kernel – for a
+# "DeSo boot" partition: /EFI/BOOT/BOOTX64.EFI there, DSB as /EFI/DESO/A.EFI and B.EFI).
+RUSTFLAGS="$BOOT_RUSTFLAGS" cargo build --release --target x86_64-unknown-uefi
 
 cp target/x86_64-unknown-uefi/release/dsb.efi build/deso.efi
 cp build/deso.efi build/EFI/BOOT/BOOTX64.EFI
+cp target/x86_64-unknown-uefi/release/dssel.efi build/dssel.efi
 
 echo
 echo "Done ($MODE):"
-ls -lh build/kernel.elf build/kernel.boot.elf build/deso.efi build/EFI/BOOT/BOOTX64.EFI
+ls -lh build/kernel.elf build/kernel.boot.elf build/deso.efi build/EFI/BOOT/BOOTX64.EFI build/dssel.efi

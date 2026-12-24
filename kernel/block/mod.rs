@@ -95,6 +95,10 @@ pub trait BlockDevice {
     fn partition_kind(&self) -> Option<&'static str> {
         None
     }
+    /// A partition: (its GPT name, its unique GUID, its first 512 B sector on the parent disk).
+    fn partition_id(&self) -> Option<(String, [u8; 16], u64)> {
+        None
+    }
     /// Number of the parent disk (for a partition) or None.
     fn parent(&self) -> Option<usize> {
         None
@@ -619,6 +623,7 @@ pub struct Partition {
     block_size: usize,
     kind: &'static str,
     label: String,
+    unique: [u8; 16],
 }
 
 impl BlockDevice for Partition {
@@ -652,6 +657,9 @@ impl BlockDevice for Partition {
     }
     fn partition_kind(&self) -> Option<&'static str> {
         Some(self.kind)
+    }
+    fn partition_id(&self) -> Option<(String, [u8; 16], u64)> {
+        Some((self.label.clone(), self.unique, self.start))
     }
     fn parent(&self) -> Option<usize> {
         Some(self.parent)
@@ -741,6 +749,7 @@ pub fn scan_partitions(disk: usize) -> usize {
             block_size,
             kind: p.kind,
             label: p.name.clone(),
+            unique: p.unique,
         };
         let Some(index) = register(Box::new(part)) else {
             crate::serial_println!("[BLK] {}: disk identities used up - partition {} not registered", name, pname);
@@ -757,6 +766,11 @@ pub fn scan_partitions(disk: usize) -> usize {
         n += 1;
     }
     n
+}
+
+/// GPT name, unique GUID and first sector (on the parent disk) of partition `index`.
+pub fn partition_id(index: usize) -> Option<(String, [u8; 16], u64)> {
+    with_device(index, |d| d.partition_id()).ok().flatten()
 }
 
 /// Partition type of disk `index` (None: not a partition).

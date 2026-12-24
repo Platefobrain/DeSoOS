@@ -95,6 +95,9 @@ mod soak_run;
 // MEM TEST: kernel heap classes, reservations, waits (/bin/memtest2).
 #[cfg(selftest)]
 mod mem;
+// UPDATE TEST: the A/B start (tests/update-test.sh).
+#[cfg(selftest)]
+mod update;
 
 #[cfg(selftest)]
 pub use user::{fpu_self_test, self_test};
@@ -146,6 +149,8 @@ pub use net::self_test as net_self_test;
 pub use audio::self_test as audio_self_test;
 #[cfg(selftest)]
 pub use mem::self_test as mem_self_test;
+#[cfg(selftest)]
+pub use update::run as update_test;
 #[cfg(selftest)]
 pub use tls::self_test as tls_self_test;
 #[cfg(selftest)]

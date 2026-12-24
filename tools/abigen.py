@@ -1125,8 +1125,8 @@ MUTATIONS = [
      "ABI BREAK: SEEK_END removed", True),
     ("added without a new minor", TOML, '[[const]]\ngroup = "seek"', '[[const]]\ngroup = "seek"\nname = "SEEK_DATA"\ntype = "u64"\nvalue = 3\nkernel = ""\nlib = false\nmeaning = "x"\nsince = "1.0"\nstatus = "stable"\n\n[[const]]\ngroup = "seek"',
      "ABI ADD WITHOUT VERSION: SEEK_DATA", True),
-    ("added as the next minor without its lock", TOML, 'version = "1.2"', 'version = "1.3"\n\n[[const]]\ngroup = "seek"\nname = "SEEK_DATA"\ntype = "u64"\nvalue = 3\nkernel = ""\nlib = false\nmeaning = "x"\nsince = "1.3"\nstatus = "stable"',
-     "ABI 1.3 has no lock yet", True),
+    ("added as the next minor without its lock", TOML, 'version = "1.3"', 'version = "1.4"\n\n[[const]]\ngroup = "seek"\nname = "SEEK_DATA"\ntype = "u64"\nvalue = 3\nkernel = ""\nlib = false\nmeaning = "x"\nsince = "1.4"\nstatus = "stable"',
+     "ABI 1.4 has no lock yet", True),
     ("lock 1.1 line edited", "abi/abi-1.1.lock", "SYS_SCREEN_PRESENT number=63", "SYS_SCREEN_PRESENT number=64", "damaged", False),
     ("an entry of the newest minor renumbered", TOML, [('number = 62\nname = "SYS_SCREEN_INFO"', 'number = 63\nname = "SYS_SCREEN_INFO"'), ('number = 63\nname = "SYS_SCREEN_PRESENT"', 'number = 62\nname = "SYS_SCREEN_PRESENT"')], None,
      "ABI BREAK: SYS_SCREEN_INFO number: lock '62', now '63'", True),
@@ -1159,8 +1159,8 @@ MUTATIONS = [
     ("bounded sum over half the reserve", TOML, 'heap = "bounded"\nheap_max = 16\ntest_class = "normal"\ntest = ["abiprobe:gate", "abiprobe:close twice"', 'heap = "bounded"\nheap_max = 1024\ntest_class = "normal"\ntest = ["abiprobe:gate", "abiprobe:close twice"', "bounded calls may hold", False),
     ("kernel renumbered", SYSCALLS_RS, "pub const SYS_READ: u64 = 2;", "pub const SYS_READ: u64 = 21;", "SYS_READ = 21, abi.toml says 2", False),
     ("kernel reads another argument", SYSCALLS_RS, "SYS_CLOSE => sys_close(p, a0),", "SYS_CLOSE => sys_close(p, a0 | a1),", "SYS_CLOSE: the kernel reads 2 argument register(s)", False),
-    ("package tool left on the old ABI", "tools/desopkg.py", "SYSTEM_ABI = (1, 2)", "SYSTEM_ABI = (1, 1)", "tools/desopkg.py: SYSTEM_ABI 1.1, abi.toml says 1.2", False),
-    ("package library left on the old ABI", "user/lib/pkgfmt.rs", "pub const SYSTEM_ABI: (u16, u16) = (1, 2);", "pub const SYSTEM_ABI: (u16, u16) = (1, 1);", "user/lib/pkgfmt.rs: SYSTEM_ABI 1.1, abi.toml says 1.2", False),
+    ("package tool left on the old ABI", "tools/desopkg.py", "SYSTEM_ABI = (1, 3)", "SYSTEM_ABI = (1, 2)", "tools/desopkg.py: SYSTEM_ABI 1.2, abi.toml says 1.3", False),
+    ("package library left on the old ABI", "user/lib/pkgfmt.rs", "pub const SYSTEM_ABI: (u16, u16) = (1, 3);", "pub const SYSTEM_ABI: (u16, u16) = (1, 2);", "user/lib/pkgfmt.rs: SYSTEM_ABI 1.2, abi.toml says 1.3", False),
 ]
 
 

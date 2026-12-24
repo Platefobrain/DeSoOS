@@ -2,6 +2,61 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.95.0 — 2026-12-24 (A/B start: two kernel slots, a trial, confirmation by init, the way back)
+
+Plan: `claude/V095-PLAN-ver3.md` (with the additions written into it on 24.12), decisions D1–D3 approved. QEMU only –
+the installer (v0.95.2), recovery (v0.95.3) and the first installation on real hardware come later.
+
+- **"DeSo boot"** layout (docs/ARCHITECTURE.md "A/B start"): `/EFI/BOOT/BOOTX64.EFI` = the new selector, `/EFI/DESO/A.EFI`
+  and `B.EFI` = DSB with its kernel, `A.SIG` / `B.SIG`, `STATE` (8 KiB, two copies of 4096 B with CRC-32 and a
+  generation – `common/bootstate.rs`, shared by the selector, the kernel and the tests; the same format in Python,
+  `tools/mkab.py`). 512 MiB, FAT32 with 4 KiB clusters (FAT32 needs at least 65 525 clusters).
+- **Selector** `boot/dssel.rs` (a second UEFI program of the same crate, `build/dssel.efi`): the rules of
+  `bootstate::decide` – a trial runs once ("started" written and flushed first; a failed write starts the stable
+  slot), a trial that never confirmed is rejected (bad), a fallback only onto a good slot, no valid copy or no good slot
+  = recovery (a message, back to the firmware). It passes `DESOAB1 slot= gen= part=` in the load options; DSB reads
+  them into BootInfo (`DSBOOT14`: `boot_slot`, `boot_generation`, `boot_partition`).
+- **Kernel** `kernel/bootab.rs`: the start's slot, generation and partition kept; three sysctl actions (**ABI 1.3**):
+  `SYSCTL_BOOT_OK` (17, init only: the trial becomes active – partition, generation and slot must match),
+  `SYSCTL_BOOT_UPDATE_BEGIN` (18, the other slot "being written"), `SYSCTL_BOOT_UPDATE_END` (19, good, tried at the next
+  start). The state is written sector by sector in place – never through the file system – after checking that each
+  copy fills one 4 KiB block of the disk (`Fat32::data_place`), with a flush after each copy. `/esp` is the start's own
+  partition on an A/B start (`fs::mount_esp`). GPT partitions carry their unique GUID (`block::partition_id`).
+  `SYS_SYSCTL` may also answer `ERROR_IO` and `ERROR_NOT_SUPPORTED`. The three actions reserve 32 KiB at the heap gate.
+- **init** confirms the start (`SYSCTL_BOOT_OK`) once every service it started has run 10 s without a restart; silent
+  on a start that is not A/B.
+- **`desoupdate <kernel.EFI> <kernel.SIG>`** (new program): signature (the package key store; the slot file's own
+  domain line `DESO-EFI-SIGNATURE-V1` – `pkgfmt::verify_efi`, `tools/desopkg.py sign-efi`), BEGIN, the file written,
+  flushed, read back (SHA-256), its signature, flushed, END. Only the shell gives it the SYSCTL handle. `--target`
+  (repair another disk) comes with recovery.
+- **ABI 1.3**: `abi/abi-1.3.lock`, generated files, `SYSTEM_ABI` (1, 3) in `tools/desopkg.py` and `user/lib/pkgfmt.rs`,
+  the ABI note 1.3 (sdk-test), abigen's mutations moved to 1.3 / 1.4; docs/abi/README.md, docs/pkg/FORMAT.md.
+- **UPDATE TEST** `tests/update-test.sh` (+ `kernel/tests/update.rs`, phase `update <step>`): 23 starts of QEMU from an
+  A/B image, 21 checks – update, trial, BOOT_OK (refused outside init and with a wrong generation), a trial that never
+  confirms rejected, a damaged signature, a read-back that differs, a power loss at each step S1–S5 of desoupdate, a torn
+  copy, slots that cannot be loaded, recovery; `--mutants`: `noabfallback` (`DESO_BOOT_MUTANT`, build.sh) must be
+  caught. The 454 tests of `tests/test.sh` unchanged.
+- **Fix after the first UPDATE TEST run** (every A/B start panicked: "memory allocation of 8 bytes failed"):
+  `bootab::init` runs before the heap exists and built the partition GUID as a `String` – it now prints it field by
+  field. The test runs of `tests/test.sh` never saw it (DSB started directly, no A/B start). `tests/update-test.sh`
+  stops a start at the first `PANIC` line (before: it waited the whole limit) and the limit is 240 s (was 600 s).
+- **Second run** (19 of 23 failed: "the start's partition … is not here"): the kernel reads partition tables only on NVMe
+  and USB disks, not on virtio-blk – the test disk is now NVMe (`-device nvme`), as on the real computer. The kernel
+  unchanged.
+- **Third run** (the disk seen, the state read; stopped by hand, every update step failed): the test's shell got the SYSCTL handle in slot 3, not 4
+  (the kernel hands out root handles in a row – HW_ROOT first, as for init), so the shell never passed it to
+  desoupdate; the test shell now gets HW_ROOT too. A power step whose desoupdate never reaches its stop point now ends
+  the run with FAIL (before: it waited for a kill); a start that ends in recovery is stopped at once in every mode
+  (before: the firmware's shell waited until the limit). The kernel itself unchanged.
+- **Fourth run** (15/21; every power step failed): a process's captured output reaches the kernel only when it ends,
+  so the test never saw "desoupdate: HANG" – desoupdate now also writes `/tmp/desoupdate-hang` at its stop point and
+  the test waits for that file.
+- **mem-mutants 18/19**: `doublerelease` failed MEM TEST 5/6 with "192 KiB still promised" instead of "given back twice"
+  (underflow=4 in the same log – the double give-back was there; which check spoke first depended on timing). 5/6 now
+  waits for the promises, checks the underflow counter first, then the promises. `tests/sdk-test.sh`: the window
+  template's ABI note checked for 1.3 too (it still expected 1.2).
+- Results: docs/RELEASE.md (UPDATE TEST 21/21, 454 tests on TCG and KVM).
+
 ## v0.94.7 — 2026-12-23 (self-test diagnostics: review fixes, bounded calls over 1 KiB)
 
 Plan: `claude/V0947-PLAN.md`. Self-test builds only – the normal image unchanged; ABI 1.2, 454 tests.

@@ -20,6 +20,10 @@ id.
                                               judged here first: a verdict that is not the
                                               intended one stops the tool) + N random mutations
                                               (default 400, fixed seed) with this tool's verdict
+  desopkg.py sign-efi FILE.EFI --key K.pem [--keyid ID] -o FILE.SIG
+                                              a signature of a kernel slot file for desoupdate (the
+                                              A/B start, docs/ARCHITECTURE.md) – the index's format,
+                                              its own domain line, so neither passes as the other
   desopkg.py --test [--bin DIR]               every rule on its own (mutations), the reserved
                                               names, the time and key edge cases: "[PKG HOST TEST]"
 
@@ -67,9 +71,11 @@ MAX_GEN_PROGRAMS = 256
 MAX_INDEX_DAYS = 30
 DAY = 86400
 U64_MAX = 2**64 - 1
-SYSTEM_ABI = (1, 2)
+SYSTEM_ABI = (1, 3)
 ARCH = "x86_64"
 SIG_DOMAIN = b"DESO-INDEX-SIGNATURE-V1\n"
+# A kernel slot file (desoupdate, the A/B start): the same signature file, another domain line.
+EFI_SIG_DOMAIN = b"DESO-EFI-SIGNATURE-V1\n"
 OPS = ("install", "update", "remove", "reinstall")
 
 # P-256
@@ -748,8 +754,8 @@ def parse_signature(b):
     return {"alg": alg, "keyid": keyid, "der": der}
 
 
-def signed_message(alg, keyid, index):
-    return SIG_DOMAIN + b"alg=" + alg.encode() + b"\nkeyid=" + keyid.encode() + b"\n" + index
+def signed_message(alg, keyid, index, domain=SIG_DOMAIN):
+    return domain + b"alg=" + alg.encode() + b"\nkeyid=" + keyid.encode() + b"\n" + index
 
 
 def point_ok(p):
@@ -798,12 +804,12 @@ def openssl_verify(point, msg, der):
         return r.returncode == 0 and b"Verified OK" in r.stdout
 
 
-def verify_index(index, sig, keys):
+def verify_index(index, sig, keys, domain=SIG_DOMAIN):
     s = parse_signature(sig)
     key = next((k for k in keys if k["keyid"] == s["keyid"]), None)
     if key is None:
         fail("unknown_key")
-    if not openssl_verify(key["point"], signed_message(s["alg"], s["keyid"], index), s["der"]):
+    if not openssl_verify(key["point"], signed_message(s["alg"], s["keyid"], index, domain), s["der"]):
         fail("bad_signature")
 
 
@@ -1260,6 +1266,22 @@ def cmd_index(args):
     open(os.path.join(repodir, "index"), "wb").write(index)
     open(os.path.join(repodir, "index.sig"), "wb").write(sig)
     print("%s/index: serial %s, %d packages, valid until %s; index.sig: %s" % (repodir, serial, len(entries), fmt_date(issued + days * DAY), keyid))
+
+
+def cmd_sign_efi(args):
+    args = list(args)
+    key = opt(args, "--key")
+    keyid = opt(args, "--keyid", "decodesoft-2026-01")
+    out = opt(args, "-o")
+    if len(args) != 1 or key is None or out is None:
+        sys.exit("usage: desopkg.py sign-efi FILE.EFI --key K.pem [--keyid ID] -o FILE.SIG")
+    efi = open(args[0], "rb").read()
+    if not efi.startswith(b"MZ"):
+        sys.exit("sign-efi: %s is not an EFI program" % args[0])
+    sig = sig_file(keyid, openssl_sign(key, signed_message("p256", keyid, efi, EFI_SIG_DOMAIN)))
+    verify_index(efi, sig, [{"keyid": keyid, "point": key_point(key)}], EFI_SIG_DOMAIN)
+    open(out, "wb").write(sig)
+    print("%s: %s signed (%d bytes, sha256 %s)" % (out, args[0], len(efi), hashlib.sha256(efi).hexdigest()))
 
 
 def cmd_keys(args):
@@ -2082,6 +2104,8 @@ def main():
             cmd_index(args)
         elif cmd == "keys":
             cmd_keys(args)
+        elif cmd == "sign-efi":
+            cmd_sign_efi(args)
         elif cmd == "check":
             cmd_check(args)
         elif cmd == "published":

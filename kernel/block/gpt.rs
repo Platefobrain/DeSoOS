@@ -22,6 +22,8 @@ pub struct GptPartition {
     pub sectors: u64,
     #[allow(dead_code)]
     pub type_guid: [u8; 16],
+    /// The partition's own (unique) GUID, as on disk.
+    pub unique: [u8; 16],
     pub name: String,
     pub kind: &'static str,
 }
@@ -170,12 +172,15 @@ pub fn read(disk: usize) -> Result<Option<Vec<GptPartition>>, BlockError> {
         if start.checked_add(len).map_or(true, |end| end > total) {
             continue; // beyond the disk – skip
         }
+        let mut unique = [0u8; 16];
+        unique.copy_from_slice(&e[16..32]);
         let units: Vec<u16> = e[56..128].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
         out.push(GptPartition {
             index: i + 1,
             first_sector: start,
             sectors: len,
             type_guid,
+            unique,
             name: String::from_utf16_lossy(&units),
             kind: kind_name(&type_guid),
         });

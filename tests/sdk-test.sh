@@ -7,7 +7,7 @@
 #
 # 1. A temporary directory gets sdk/ and nothing else; with an empty environment (a new HOME, no
 #    CARGO_HOME, PATH only, working directory /) deso-build.sh makes a new program from the
-#    template and builds it.  The result: a static ELF, the ABI 1.2 note, no path of the
+#    template and builds it.  The result: a static ELF, the ABI 1.3 note, no path of the
 #    repository or of the temporary directory in the file or in the build log; the refusals
 #    (an existing directory, a bad name, no such file, not a .rs file); `new … --window` and the
 #    build of the window template (desogui built next to desolib) and of a second program from
@@ -78,10 +78,10 @@ if [ -f "$PROG" ] && readelf -h "$PROG" | grep -q EXEC && [ "$(readelf -lW "$PRO
 else
   bad "not a static ELF"
 fi
-if readelf -nW "$PROG" 2>/dev/null | grep -A1 "^ *DeSo .*0x00000008" | grep -q "description data: 01 00 02 00 00 00 00 00"; then
-  ok "the ABI 1.2 note (DeSo, type 1: 1.2, flags 0)"
+if readelf -nW "$PROG" 2>/dev/null | grep -A1 "^ *DeSo .*0x00000008" | grep -q "description data: 01 00 03 00 00 00 00 00"; then
+  ok "the ABI 1.3 note (DeSo, type 1: 1.3, flags 0)"
 else
-  bad "no ABI 1.2 note: $(readelf -nW "$PROG" 2>&1 | tail -n 3)"
+  bad "no ABI 1.3 note: $(readelf -nW "$PROG" 2>&1 | tail -n 3)"
 fi
 leak=""
 for f in "$PROG" "$PROG.full" "$W/build.log"; do
@@ -101,7 +101,7 @@ else
   bad "new --window: $(cat "$W/neww.log")"
 fi
 if run "$W/sdk/deso-build.sh" build "$WAPP/main.rs" > "$W/buildw.log" 2>&1 \
-  && readelf -nW "$WPROG" 2>/dev/null | grep -A1 "^ *DeSo .*0x00000008" | grep -q "description data: 01 00 02 00 00 00 00 00" \
+  && readelf -nW "$WPROG" 2>/dev/null | grep -A1 "^ *DeSo .*0x00000008" | grep -q "description data: 01 00 03 00 00 00 00 00" \
   && grep -aq "(desogui " "$WPROG" && ! grep -aq "$ROOT" "$WPROG" && ! grep -aq "$W" "$WPROG"; then
   ok "build of the window template: $(grep -o 'sdkwindow ([0-9]* B, DeSo OS ABI [0-9.]*)' "$W/buildw.log"), desogui in it, no build path"
 else

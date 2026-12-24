@@ -1183,6 +1183,26 @@ impl Fat32 {
     }
 }
 
+impl Fat32 {
+    /// Where byte `offset` of the file `path` lies on the disk this volume was opened on:
+    /// (its 512 B sector on that disk, its cluster, the bytes from there to the end of the
+    /// cluster).  Only a read of the directory and the FAT – nothing is written.  Used by the A/B
+    /// start state (kernel/bootab.rs), which overwrites its file in place, sector by sector,
+    /// without going through the directory (no time stamp, no allocation).
+    pub fn data_place(&mut self, path: &str, offset: u64) -> Result<(u64, u32, usize)> {
+        let (_, e) = self.file_entry(path)?;
+        if offset >= e.size as u64 || e.cluster == 0 {
+            return Err(FsError::Corrupt("offset beyond the file"));
+        }
+        let cb = self.cluster_bytes as u64;
+        let c = self.cluster_at(e.cluster, (offset / cb) as usize)?;
+        let within = offset % cb;
+        let lba = self.cluster_lba(c) + within / SECTOR_SIZE as u64;
+        let disk_lba = self.disk_lba(lba, SECTOR_SIZE)?;
+        Ok((disk_lba, c, (cb - within) as usize))
+    }
+}
+
 impl FileSystem for Fat32 {
     fn kind(&self) -> &'static str {
         "fat32"

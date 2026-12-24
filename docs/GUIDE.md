@@ -135,6 +135,18 @@ Exit codes: 0 PASS, 1 FAIL (the first error with the last 64 operations of that 
 minutes), 3 QEMU ended by itself, 4 took too long. Log: `logs/soak.log`; the summary is the `[RESULT-SOAK]` line.
 It uses its own disk images and needs the same host ports as `test.sh`, so not both at once.
 
+The A/B start (a new kernel tried once, the old one back by itself if the new one does not confirm – docs/ARCHITECTURE.md
+"A/B start"), in QEMU from a disk image made by `tools/mkab.py`:
+
+```bash
+ACCEL=kvm tests/update-test.sh            # UPDATE TEST: 23 starts of QEMU, logs/test-update.log
+ACCEL=kvm tests/update-test.sh --mutants  # the selector that never goes back must be caught
+```
+
+On such a system a new kernel goes in with `desoupdate <kernel.EFI> <kernel.SIG>` from the shell (the file signed with
+`tools/desopkg.py sign-efi` – the private key stays with its owner); the next start tries it and init confirms it once
+its services run. Installing DeSo OS on a disk ("DeSo boot" + "DeSo system") comes in a later version.
+
 Stress test in QEMU (the same autostress as on real hardware, before writing a USB stick):
 
 ```bash
@@ -424,7 +436,7 @@ programs; `run <program> <n>` starts n copies (1..16), e.g. `run xmm 16 &`.
   syscalls), ACPI, GPT, block layer, console, kernel shell, self-tests.
 - `user/` - user-space programs (`bin/` programs, `drivers/`, `services/`, `tests/` – all of them `/bin/<name>`)
   and the code they share (`lib/`).
-- `sdk/` - the SDK (copy it anywhere, `docs/abi/SDK.md`): the program library `desolib` (ABI 1.2: system calls,
+- `sdk/` - the SDK (copy it anywhere, `docs/abi/SDK.md`): the program library `desolib` (ABI 1.3: system calls,
   handles, files, channels, services, time, the screen, output) and the linker script with the ABI note – every program links to
   it –, the window library `desogui` (`sdk/desogui`: the "gui 1.0" client, drawing, the DeSo Console font – the kernel
   console takes the font from there too), two templates (a plain program, a program with a window) and `deso-build.sh`

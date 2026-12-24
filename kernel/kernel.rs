@@ -6,6 +6,7 @@ extern crate alloc;
 mod acpi;
 mod arch;
 mod block;
+mod bootab;
 mod bootinfo;
 mod console;
 // ELF parser shared with DSB.
@@ -85,6 +86,8 @@ pub extern "sysv64" fn kernel_main(
         boot.kernel_virt_base,
         boot.stack_top
     );
+    // The A/B start (which slot, which state generation, which partition) – kept for BOOT_OK.
+    bootab::init(boot);
 
     // ./test.sh – after the tests QEMU shuts down with the result.
     #[cfg(selftest)]
@@ -328,6 +331,17 @@ pub extern "sysv64" fn kernel_main(
     #[cfg(selftest)]
     if let Some(part) = selftest::pkg() {
         tests::pkg_b_test(part);
+        let ok = selftest::finish();
+        selftest::exit_if_autotest(ok);
+    }
+    // tests/update-test.sh: one start of the A/B sequence (every core – init's services run).
+    #[cfg(selftest)]
+    if let Some(step) = selftest::update() {
+        input::start_repeat_task();
+        block::ublk::start_monitor();
+        if !step.is_empty() {
+            tests::update_test(step);
+        }
         let ok = selftest::finish();
         selftest::exit_if_autotest(ok);
     }

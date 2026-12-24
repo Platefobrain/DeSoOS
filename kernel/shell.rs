@@ -2244,6 +2244,16 @@ pub const SYSCTL_SNAPSHOT_DELETE: u64 = 14;
 pub const SYSCTL_SNAPSHOT_RESTORE: u64 = 15;
 /// A RAM disk (`desofs ramdisk <MiB>`): `arg` = size in MiB.
 pub const SYSCTL_RAMDISK: u64 = 16;
+/// A/B start (17–19, kernel/bootab.rs – not through `sysctl` below): BOOT_OK – only init, the
+/// trial slot started well; BOOT_UPDATE_BEGIN – the other slot is about to be written (the
+/// text says which); BOOT_UPDATE_END – `arg` = that slot (1 A, 2 B), written and checked: it
+/// is tried at the next start.
+pub const SYSCTL_BOOT_OK: u64 = 17;
+pub const SYSCTL_BOOT_UPDATE_BEGIN: u64 = 18;
+pub const SYSCTL_BOOT_UPDATE_END: u64 = 19;
+/// The highest action number.
+#[cfg_attr(not(selftest), allow(dead_code))]
+pub const SYSCTL_LAST: u64 = SYSCTL_BOOT_UPDATE_END;
 pub const SYSCTL_YES: u64 = 1 << 32;
 
 /// Whether action `op` takes a snapshot name.

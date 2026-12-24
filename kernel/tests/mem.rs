@@ -263,7 +263,7 @@ fn gated_list() -> (String, usize) {
     }
     // sysctl: disk 999 (none), stress 601 s (refused before it runs), a RAM disk of 1 MiB – each
     // harmless if the gate did not refuse it.
-    for op in 1..=16u64 {
+    for op in 1..=crate::shell::SYSCTL_LAST {
         let arg = match op {
             crate::shell::SYSCTL_RAMDISK => 1,
             crate::shell::SYSCTL_STRESS => 601,
@@ -494,8 +494,12 @@ fn part5(fill: &mut Fill, base: usize) -> R {
         let _ = sched::request_exit(id);
     }
     check!(wait_for(10_000, || ids.iter().all(|&id| gone(id))), "killed writers did not end");
-    check!(wait_for(2000, || promised() <= base), "{} KiB still promised after 4 writers were killed ({} KiB before) – a ticket was not given back", promised() / 1024, base / 1024);
+    // Waited for first, judged after the underflow check: a ticket given back twice can also
+    // leave bytes promised (the second give-back that did not fit is only counted), and the
+    // underflow is the exact reason then.
+    let back = wait_for(2000, || promised() <= base);
     check!(heap::reserved().1 == under0, "a ticket of a killed call was given back twice ({} underflows)", heap::reserved().1 - under0);
+    check!(back, "{} KiB still promised after 4 writers were killed ({} KiB before) – a ticket was not given back", promised() / 1024, base / 1024);
     for i in 0..4 {
         let _ = crate::fs::remove(&format!("{}/k{}", MOUNT, i));
     }

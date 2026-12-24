@@ -5,8 +5,8 @@
 // (`memory::phys_to_virt`); DSB already passes the BootInfo pointer itself as
 // a direct-map address.
 
-/// "DSBOOT13" – changes together with the structure layout (last change: rng_seed_kind).
-pub const BOOTINFO_MAGIC: u64 = u64::from_le_bytes(*b"DSBOOT13");
+/// "DSBOOT14" – changes together with the structure layout (last change: the A/B start fields).
+pub const BOOTINFO_MAGIC: u64 = u64::from_le_bytes(*b"DSBOOT14");
 
 #[repr(C)]
 pub struct BootInfo {
@@ -39,4 +39,11 @@ pub struct BootInfo {
     /// (usually a DRBG fed by RDRAND – mixed, not counted).
     pub rng_seed: [u8; 64],
     pub rng_seed_kind: u64,
+    /// The A/B start (boot/dssel.rs passes it to DSB in the load options): the slot started
+    /// (0 = not an A/B start – DSB started directly, as from a stick or the tests' build
+    /// directory; 1 = A, 2 = B), the generation of /EFI/DESO/STATE the selector saw or wrote,
+    /// and the unique GUID (GPT) of the partition it was started from.
+    pub boot_slot: u64,
+    pub boot_generation: u64,
+    pub boot_partition: [u8; 16],
 }

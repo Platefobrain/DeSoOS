@@ -342,6 +342,39 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.95.0 — 2026-12-24
+
+**Status: the A/B start in QEMU – two kernel slots on a "DeSo boot" partition, the selector `boot/dssel.rs`, a new
+kernel tried once and confirmed by init (`SYSCTL_BOOT_OK`, ABI 1.3), otherwise the next start goes back by itself;
+`desoupdate` writes the other slot (signed, read back). TCG and KVM 52/52, 454 tests; UPDATE TEST 21/21 (KVM), its
+mutant caught; SDK 18/18, packages 6/6.**
+
+### Tests
+
+| | Machine | Suites | Time |
+|---|---|---|---|
+| TCG | QEMU q35, 4 CPUs, 512 MiB, `-accel tcg,thread=multi -cpu max` | 52/52, **454 tests PASS**, audio without MSI, restart, USB restart, one stick, short soak PASS (the first build of this version; not repeated after the test fixes below) | 916 s |
+| KVM | QEMU q35, 4 CPUs, 512 MiB, `-accel kvm -cpu host` | 52/52, **454 tests PASS**, audio without MSI, restart, USB restart, one stick, short soak PASS (final code) | 700 s |
+
+- `ACCEL=kvm tests/update-test.sh`: **21/21** (fifth run; the earlier ones found one kernel error – a `String` before the
+  heap exists, every A/B start panicked – and errors in the test itself, CHANGELOG). Not run on TCG.
+- `ACCEL=kvm tests/update-test.sh --mutants`: **1/1** – `noabfallback` started the unconfirmed slot B again.
+- `ACCEL=kvm tests/mem-mutants.sh`: 18/19 caught; `doublerelease` failed the right test with another message. MEM TEST 5/6
+  now checks the underflow first; `doublerelease`, `leakreserve`, `holdwait` repeated: **3/3**, the control 6/6 PASS. The
+  other 16 were not repeated after that change.
+- `tests/sdk-test.sh` **18/18** (ABI 1.3 note; the frozen SDK of ABI 1.0 runs), `tests/pkg-test.sh` **6/6**,
+  `abigen --test` **36/36**.
+
+### Known
+
+- The installer, recovery (`desoupdate --target`) and installing on real hardware are not in this version (v0.95.2,
+  v0.95.3); a USB stick from `make-usb.sh` still starts DSB directly (no A/B).
+- The read-back of `desoupdate` goes through the FAT32 driver, whose cluster cache may answer instead of the disk.
+- The kernel reads partition tables on NVMe and USB disks only: an A/B start from a virtio-blk disk finds no state
+  (UPDATE TEST uses NVMe).
+
+---
+
 ## v0.94.7 — 2026-12-23
 
 **Status: the three review points of v0.94.6 (`drain_probe` with `fetch_max`, READY flags in the switch log, IPC TEST

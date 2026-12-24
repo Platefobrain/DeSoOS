@@ -50,9 +50,44 @@ struct BootInfo {
     acpi_rsdp: u64,
     rng_seed: [u8; 64],
     rng_seed_kind: u64,
+    boot_slot: u64,
+    boot_generation: u64,
+    boot_partition: [u8; 16],
 }
 
-const BOOTINFO_MAGIC: u64 = u64::from_le_bytes(*b"DSBOOT13");
+const BOOTINFO_MAGIC: u64 = u64::from_le_bytes(*b"DSBOOT14");
+
+/// The A/B start, from the load options the selector (boot/dssel.rs) set:
+/// "DESOAB1 slot=<A|B> gen=<n> part=<32 hex>".  (0, 0, zeros) – started directly (a stick, the
+/// tests' build directory) or anything that does not parse exactly.
+fn ab_start() -> (u64, u64, [u8; 16]) {
+    let none = (0, 0, [0u8; 16]);
+    let Ok(li) = boot::open_protocol_exclusive::<uefi::proto::loaded_image::LoadedImage>(boot::image_handle()) else { return none };
+    let Some(b) = li.load_options_as_bytes() else { return none };
+    let Ok(t) = core::str::from_utf8(b) else { return none };
+    let mut w = t.split(' ');
+    if w.next() != Some("DESOAB1") {
+        return none;
+    }
+    let slot = match w.next() {
+        Some("slot=A") => 1,
+        Some("slot=B") => 2,
+        _ => return none,
+    };
+    let Some(generation) = w.next().and_then(|g| g.strip_prefix("gen=")).and_then(|g| g.parse::<u64>().ok()) else { return none };
+    let Some(hex) = w.next().and_then(|p| p.strip_prefix("part=")) else { return none };
+    if hex.len() != 32 || w.next().is_some() {
+        return none;
+    }
+    let mut part = [0u8; 16];
+    for (i, p) in part.iter_mut().enumerate() {
+        match u8::from_str_radix(&hex[2 * i..2 * i + 2], 16) {
+            Ok(v) => *p = v,
+            Err(_) => return none,
+        }
+    }
+    (slot, generation, part)
+}
 
 const PAGE: u64 = 4096;
 const HUGE_PAGE: u64 = 2 * 1024 * 1024;
@@ -320,6 +355,7 @@ fn fail(what: &str, status: Status) -> Status {
 #[entry]
 fn dsb() -> Status {
     uefi::helpers::init().unwrap();
+    let (boot_slot, boot_generation, boot_partition) = ab_start();
 
     let bootinfo_phys = match alloc_zeroed(1, MemoryType::LOADER_DATA) {
         Ok(p) => p,
@@ -420,6 +456,9 @@ fn dsb() -> Status {
         acpi_rsdp,
         rng_seed,
         rng_seed_kind,
+        boot_slot,
+        boot_generation,
+        boot_partition,
     };
     unsafe { core::ptr::write(bootinfo_phys as *mut BootInfo, info) };
     // Our copy of the firmware's random bytes goes (the kernel wipes BootInfo's).

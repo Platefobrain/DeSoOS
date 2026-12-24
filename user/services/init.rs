@@ -192,6 +192,37 @@ const EXIT_NO_DRIVER: u64 = 78;
 /// The PCI class of network cards (the network-card role).
 const NET_CLASS: u64 = 0x020000;
 
+/// A/B start: init confirms the start (SYSCTL_BOOT_OK) once every service it started has run
+/// this long without a restart – a slot whose services do not come up is never confirmed, and
+/// the start after it goes back to the old slot (docs/ARCHITECTURE.md, "A/B start").
+const BOOT_OK_STABLE_MS: u64 = 10_000;
+
+/// Asks the kernel to confirm this start; its answer is printed unless the start was not an
+/// A/B one (then there is nothing to confirm and nothing to say).
+fn boot_ok() {
+    if handle_info(SYSCTL).map(|(k, _)| k) != Ok(KIND_SYSCTL) {
+        return;
+    }
+    let Ok((r, w)) = pipe() else { return };
+    let rc = sysctl(SYSCTL, SYSCTL_BOOT_OK, 0, w);
+    close(w);
+    let mut text = [0u8; 256];
+    let mut n = 0;
+    while n < text.len() {
+        let k = read(r, &mut text[n..]);
+        if k <= 0 {
+            break;
+        }
+        n += k as usize;
+    }
+    close(r);
+    let t = core::str::from_utf8(&text[..n]).unwrap_or("").trim_end();
+    if rc == 0 && t.contains("not an A/B start") {
+        return;
+    }
+    println!("init: {} ({})", if t.is_empty() { "boot ok" } else { t }, if rc == 0 { "OK" } else { strerror(rc) });
+}
+
 enum Device {
     None,
     Pci(u64, u64, u64),
@@ -1192,9 +1223,23 @@ fn main(args: Args) -> i32 {
     let mut stop_list = [0usize; MAX_SERVICES];
     let mut nstop = 0;
     let mut stop_at = 0;
+    let mut boot_ok_done = false;
+    let mut stable_since: Option<u64> = None;
     loop {
         // Services waiting for a restart (not while `init test` is ending).
         let now = uptime_ms();
+        // A/B start: every started service running (none restarting) for BOOT_OK_STABLE_MS.
+        if !boot_ok_done && ending.is_none() {
+            if svcs.iter().all(|s| matches!(s.life.st, St::Running | St::Stopped | St::NoDevice | St::NoDriver)) {
+                let since = *stable_since.get_or_insert(now);
+                if now.saturating_sub(since) >= BOOT_OK_STABLE_MS {
+                    boot_ok_done = true;
+                    boot_ok();
+                }
+            } else {
+                stable_since = None;
+            }
+        }
         let mut timeout = 100;
         for (d, s) in defs.iter().zip(svcs.iter_mut()) {
             if let (true, Some(at)) = (s.life.may_spawn() && ending.is_none(), s.life.next_start) {

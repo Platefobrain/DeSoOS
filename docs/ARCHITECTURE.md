@@ -2825,6 +2825,55 @@ In short:
 
 Not checked: revocation (CRL, OCSP) and Certificate Transparency. Not audited, not for production use.
 
+## A/B start
+
+Two kernel slots on a **"DeSo boot"** partition (type EFI System, 512 MiB, FAT32 with 4 KiB clusters – 512 MiB because
+FAT32 needs at least 65 525 clusters): a new kernel is tried once and kept only when the system confirms it started
+well; otherwise the next start goes back to the old one by itself. Plan: `claude/V095-PLAN-ver3.md` (v0.95.0 – QEMU
+only; the installer, recovery and the first installation on real hardware follow).
+
+```
+/EFI/BOOT/BOOTX64.EFI   the selector (boot/dssel.rs) – no kernel
+/EFI/DESO/A.EFI, B.EFI  the slots: DSB with its kernel (boot/dsb.rs, build/deso.efi)
+/EFI/DESO/A.SIG, B.SIG  their signatures (P-256, the package key store; tools/desopkg.py sign-efi)
+/EFI/DESO/STATE         8 KiB: two copies of 4096 B (common/bootstate.rs)
+```
+
+**The state** (one copy): magic, generation, the active slot, the trial slot (or none), "trial started", the state of
+each slot (good / bad / being written), CRC-32. The current state is the valid copy with the greater generation; a
+write goes to the other copy with generation + 1 and is flushed before anything relies on it. Each copy fills one 4 KiB
+block of the disk: the FAT32 is made with its data area on a 4 KiB boundary (tools/mkab.py now, the installer later),
+and the kernel checks where both copies lie (through `Fat32::data_place`) before every write – each inside one cluster,
+on a 4 KiB boundary, the two in different clusters – or writes nothing (`[BOOT] STATE not aligned`). The kernel writes
+the copies sector by sector, never through the file system (no directory entry, no time stamp, no allocation).
+
+**The selector** (`bootstate::decide`): no valid copy → recovery (no slot starts – which one is bad is unknown); no
+trial → the active slot; a trial not yet started → "started" written (and flushed) first, then the trial – if that
+write fails, the active slot; a trial started and never confirmed → rejected (the slot becomes bad, the trial gone),
+the active slot. A slot that cannot be loaded (or whose start returns) → the other slot **only if it is good** – never
+a rejected trial or a slot being written; none → recovery: a message, then back to the firmware (its next boot option –
+e.g. the rescue stick). It hands DSB the load options `DESOAB1 slot=<A|B> gen=<n> part=<GUID>`; DSB passes them in
+BootInfo (`DSBOOT14`), `kernel/bootab.rs` keeps them, and `/esp` is that partition (another disk's ESP is not ours).
+
+**Three sysctl actions** (ABI 1.3, `kernel/bootab.rs`, the SYSCTL handle):
+
+| Action | Who | What |
+|---|---|---|
+| `SYSCTL_BOOT_OK` | init only (`ERROR_ACCESS_DENIED` otherwise), once every service it started has run 10 s without a restart (`BOOT_OK_STABLE_MS`) | the start's partition, generation and slot must match the state (else refused): the trial becomes the active slot; on a start that is not A/B, or with nothing to confirm, nothing happens |
+| `SYSCTL_BOOT_UPDATE_BEGIN` | `desoupdate` | the other slot marked "being written" (the trial dropped); the text says which |
+| `SYSCTL_BOOT_UPDATE_END` | `desoupdate`, `arg` = that slot | good, tried at the next start |
+
+**`desoupdate <kernel.EFI> <kernel.SIG>`** (`user/bin/desoupdate.rs`; only the shell gives it the SYSCTL handle):
+the signature first (the slot file's own domain line – an index signature never passes for a kernel), then BEGIN, the
+file written, flushed, read back and compared (SHA-256), the signature file, flushed, then END. A power loss anywhere
+before END leaves the slot "being written" – never started; the running slot stays active.
+
+**Tests**: UPDATE TEST (`tests/update-test.sh`, 21 checks on a disk image from `tools/mkab.py`, QEMU started again and
+again): update, trial, confirmation by init, a trial that never confirms rejected, a damaged signature, a read-back that
+differs, a power loss at each step of `desoupdate`, a torn copy of the state, slots that cannot be loaded, recovery
+when no slot is good or the state is gone; `--mutants`: the selector that never rejects a trial (`noabfallback`) is
+caught. The state's format is the same in Rust and Python (the kernel reads what the tool writes).
+
 ## Packages – desopkg (`user/bin/desopkg.rs`, v0.82)
 
 Programs from the internet on the writable `/disk`; the system itself (kernel, `/bin`, `/etc`) changes only with
