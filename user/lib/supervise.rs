@@ -169,6 +169,8 @@ pub struct Beat {
     pub misses: u32,
     /// The instance has answered at least once (ends the start period).
     pub answered: bool,
+    /// When this instance last gave a right answer (supervision time).
+    last_ok: Option<u64>,
     started: u64,
     next_ask: u64,
     /// Statistics for `init: heartbeat …`: questions, slowest answer, misses in total.
@@ -179,7 +181,7 @@ pub struct Beat {
 
 impl Beat {
     pub const fn new(limit: u64) -> Beat {
-        Beat { limit, in_flight: None, misses: 0, answered: false, started: 0, next_ask: 0, pings: 0, slowest: 0, missed_total: 0 }
+        Beat { limit, in_flight: None, misses: 0, answered: false, last_ok: None, started: 0, next_ask: 0, pings: 0, slowest: 0, missed_total: 0 }
     }
     /// One question every limit/3.
     pub fn period(&self) -> u64 {
@@ -190,6 +192,7 @@ impl Beat {
         self.in_flight = None;
         self.misses = 0;
         self.answered = false;
+        self.last_ok = None;
         self.started = clock;
         self.next_ask = clock + self.period();
     }
@@ -203,6 +206,12 @@ impl Beat {
     /// 2× limit + 3 periods = 3× limit.
     fn counts(&self, sent: u64) -> bool {
         self.answered || sent >= self.started + 2 * self.limit
+    }
+    /// Is the instance known to answer now: a right answer at most two periods old and no miss
+    /// since (init confirms an A/B start only then)?  Misses alone do not say it – in the start
+    /// period they are not counted.  `heartbeat off`: nothing to ask, true.
+    pub fn fresh(&self, clock: u64) -> bool {
+        self.limit == 0 || (self.misses == 0 && self.last_ok.is_some_and(|t| clock.saturating_sub(t) <= 2 * self.period()))
     }
     /// The question was sent at `clock` with number `qid`.
     pub fn sent(&mut self, qid: u64, clock: u64) {
@@ -227,6 +236,7 @@ impl Beat {
             self.in_flight = None;
             self.misses = 0;
             self.answered = true;
+            self.last_ok = Some(clock);
             self.slowest = self.slowest.max(clock.saturating_sub(sent));
             return BeatDo::Nothing;
         }

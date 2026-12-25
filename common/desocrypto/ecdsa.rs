@@ -121,8 +121,8 @@ pub fn verify(curve: Curve, public_key: &[u8], msg: &[u8], sig_der: &[u8]) -> Re
     }
 }
 
-/// Test only: the same with a ready digest (Python-made vectors on edge-case digests).
-#[cfg(any(selftest, desocrypto_test))]
+/// The same with a ready digest – for a message hashed as a stream (common/slotsig.rs) and for
+/// Python-made vectors on edge-case digests.
 pub fn verify_digest(curve: Curve, public_key: &[u8], digest: &[u8], sig_der: &[u8]) -> Result<(), Error> {
     if digest.len() != curve.field_len() {
         return Err(Error::InvalidLength);

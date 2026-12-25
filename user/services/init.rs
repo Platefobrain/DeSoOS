@@ -193,7 +193,8 @@ const EXIT_NO_DRIVER: u64 = 78;
 const NET_CLASS: u64 = 0x020000;
 
 /// A/B start: init confirms the start (SYSCTL_BOOT_OK) once every service it started has run
-/// this long without a restart – a slot whose services do not come up is never confirmed, and
+/// this long without a restart and answers its heartbeat (a right answer at most two periods
+/// old, `Beat::fresh`) – a slot whose services do not come up, or hang, is never confirmed, and
 /// the start after it goes back to the old slot (docs/ARCHITECTURE.md, "A/B start").
 const BOOT_OK_STABLE_MS: u64 = 10_000;
 
@@ -1228,11 +1229,15 @@ fn main(args: Args) -> i32 {
     loop {
         // Services waiting for a restart (not while `init test` is ending).
         let now = uptime_ms();
-        // A/B start: every started service running (none restarting) for BOOT_OK_STABLE_MS.
+        // A/B start: every started service running (none restarting) for BOOT_OK_STABLE_MS, at
+        // least one of them, and each answering now.
         if !boot_ok_done && ending.is_none() {
             if svcs.iter().all(|s| matches!(s.life.st, St::Running | St::Stopped | St::NoDevice | St::NoDriver)) {
                 let since = *stable_since.get_or_insert(now);
-                if now.saturating_sub(since) >= BOOT_OK_STABLE_MS {
+                let running = || svcs.iter().filter(|s| s.life.st == St::Running);
+                // Mutant (tests/update-test.sh --mutants): "running" is enough.
+                let answering = cfg!(boot_mutant = "hungok") || (running().count() > 0 && running().all(|s| s.beat.fresh(sup.clock.now)));
+                if now.saturating_sub(since) >= BOOT_OK_STABLE_MS && answering {
                     boot_ok_done = true;
                     boot_ok();
                 }

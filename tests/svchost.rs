@@ -258,9 +258,27 @@ fn main() {
     b.answered = true;
     b.sent(31, 2000);
     p.check(b.closed() == BeatDo::Missed && b.misses == 1, "closed without an answer was not a miss");
+    // Fresh (init confirms an A/B start): only with a right answer at most two periods old and no
+    // miss since; one answer long ago is not enough, a new instance starts without one.
+    let mut b = Beat::new(l);
+    b.start(0);
+    p.check(!b.fresh(0) && !b.fresh(2000), "fresh without any answer");
+    b.sent(1, 2000);
+    p.check(b.due(4000) == BeatDo::Missed && b.misses == 0 && !b.fresh(4000), "fresh after an uncounted miss of the start period");
+    b.sent(2, 4000);
+    b.reply(b"pong 2", 0, 4100);
+    p.check(b.fresh(4100) && b.fresh(4100 + 2 * (l / 3)), "not fresh right after a right answer");
+    p.check(!b.fresh(4101 + 2 * (l / 3)), "fresh with an answer older than two periods");
+    b.sent(3, 6000);
+    p.check(b.due(8000) == BeatDo::Missed && !b.fresh(8000), "fresh with a missed question");
+    b.sent(4, 8000);
+    b.reply(b"pong 4", 0, 8100);
+    b.start(8200);
+    p.check(!b.fresh(8200), "a new instance is fresh by the old one's answer");
     // heartbeat off: never asks.
     let mut b = Beat::new(0);
     b.start(0);
+    p.check(b.fresh(1_000_000), "heartbeat off not fresh");
     p.check(b.due(1_000_000) == BeatDo::Nothing, "heartbeat off asked");
     p.end(&mut fails);
 

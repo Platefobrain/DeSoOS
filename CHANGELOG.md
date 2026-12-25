@@ -2,6 +2,40 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.95.1 — 2026-12-24 (A/B start: the review's fixes)
+
+Plan: `claude/V0951-PLAN.md` (N1: these fixes are v0.95.1, so desopkg's kept version becomes v0.95.2, the installer
+v0.95.3, recovery v0.95.4; N2: the selector checks signatures). The state's format, the A/B rules and ABI 1.3 unchanged.
+
+- **The selector checks a slot's signature before every start** (`boot/dssel.rs`): `A.SIG` / `B.SIG` over the whole file,
+  with the public keys built in (`build/boot-keys` = the keys desopkg trusts; a self-test build has only the test key).
+  Missing or wrong = the slot does not start, the other one does if it is good. One implementation for the selector
+  and `desoupdate`: `common/slotsig.rs` (no allocation; the file is hashed as a stream, no copy of it).
+  It finds a damaged file; it does not stop someone who can write the partition (docs/SECURITY.md 3).
+- **One action, one update at a time** (`kernel/bootab.rs`): a sleeping lock around every whole action (look at the
+  owner, read the state, write it), so BOOT_OK and BOOT_UPDATE_BEGIN at once can no longer start from the same state
+  and lose one write. An update belongs to the process that began it: a second BEGIN, and an END from anyone else, get
+  `ERROR_ACCESS_DENIED`. It ends with END or with the process – in `exit_current`, after its files are closed, so after
+  its last write. In memory only: after a power loss the next update begins as before.
+- **BOOT_OK only when the services answer** (`user/services/init.rs`, `Beat::fresh`): besides 10 s without a restart, each
+  running service needs a right heartbeat answer at most two periods old and no miss, and there must be a running
+  service. Before, a service that hung at once passed: "running" after 10 s, found by the heartbeat only later.
+  A confirmation comes a little later than before (the first question of the default heartbeat is asked after 10 s).
+- **Two partitions with the start's GUID** (a cloned disk connected): neither is used – BOOT_OK and updates are refused.
+  `/esp` of an A/B start is its own partition or nothing: before, `mount_esp` went on to any other EFI System partition.
+- **The selector gives its memory back**: the file's buffer right after the firmware loaded it and on every way out, the
+  load options and a loaded but not started program too.
+- **`desoupdate`** reads the written file back piece by piece (64 KiB, no second copy of 14 MiB); the length must match
+  too, a read error is a failure, never the end of the file.
+- **Tests**: UPDATE TEST 30 checks (was 21): 8 BEGINs at once, a second desoupdate, one killed in the middle, BOOT_OK and
+  BEGIN at once, a hung service, one changed byte in a slot, no signature file, a shorter / longer file and a read error
+  at the read-back, a clone and a foreign ESP connected; mutants 3 (new `nobootsig`, `hungok`). SVC HOST TEST: the
+  freshness rule and 3 more broken copies (18).
+- **First UPDATE TEST run** 29/30: the kernel's part of `dup` passed, the comparison of the whole images did not. The
+  writer is the firmware (OVMF without a variable store keeps "NvVars" on a FAT partition – confirmed: the second run found that file);
+  the check now covers everything DeSo OS could write (`tools/mkab.py sum`: STATE, the slots, signatures, the
+  selector, the partition table, all of DeSo system) and logs the names in the root of DeSo boot. Tests only. Second run 30/30.
+
 ## v0.95.0 — 2026-12-24 (A/B start: two kernel slots, a trial, confirmation by init, the way back)
 
 Plan: `claude/V095-PLAN-ver3.md` (with the additions written into it on 24.12), decisions D1–D3 approved. QEMU only –

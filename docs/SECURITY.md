@@ -104,7 +104,7 @@ program tries to fake init's heartbeat or its `stop`, to keep a hung service "al
   closed without an answer.
 
 **How it is tested.** SVC HOST TEST (`tests/svchost.rs`: the rules of `user/lib/supervise.rs`, the file init includes,
-with 15 broken copies that must fail); SVC TEST 6/7 (a hung echo and a hung netd come back by themselves, a slow one
+with 18 broken copies that must fail); SVC TEST 6/7 (a hung echo and a hung netd come back by themselves, a slow one
 does not, a late answer and an answer with a handle do not count and the handle is closed, 100 bad pulses against an
 echod of the test's own leave no handle, stop and start at once never give two processes, start / stop refused on
 the program channel); USB DISK TEST 4/4 (a hung usbd stopped with `/disk` mounted); `reliability-mutants.sh`
@@ -117,3 +117,24 @@ the program channel); USB DISK TEST 4/4 (a hung usbd stopped with `/disk` mounte
   answered) – clients wait that long, each with its own limit (`ERROR_TIMED_OUT`).
 - A service that answers `pong` while its other work is stuck (a loop that only reads the connection channel) passes:
   the heartbeat proves the loop that accepts clients runs, not every part of the service.
+
+## 3. A damaged or replaced kernel on the "DeSo boot" partition – v0.95
+
+**Threat.** A slot file (`/EFI/DESO/A.EFI`, `B.EFI`) changes after `desoupdate` checked it – a bad block, a cut write,
+another system writing to the partition – or an update is made of a file nobody signed.
+
+**What stops it.**
+- `desoupdate` changes nothing without a good signature (P-256, the package key store, a domain line of its own: a
+  package index's signature never passes for a kernel) and compares what it wrote (length, SHA-256).
+- The selector checks the same signature before **every** start, with the public keys built into it; a slot whose
+  signature is missing or wrong does not start – the other one does if it is good, otherwise recovery.
+- One update at a time; only the process that began it can finish it.
+- With two partitions of the start's GUID (a clone) the kernel writes to neither.
+
+**How it is tested.** UPDATE TEST (one changed byte, no signature file, a damaged signature, a shorter / longer file, a
+read error, several updates at once, a clone of the disk); mutant `nobootsig`.
+
+**Not covered.**
+- **Someone who can write the partition.** The selector lies next to the slots and Secure Boot is off: they can replace
+  it, and with it the check. The same holds for the state file. The check is against damage and mistakes.
+- An older kernel with a good signature is accepted (no protection against going back).

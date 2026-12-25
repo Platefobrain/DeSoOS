@@ -1850,8 +1850,9 @@ fn sys_sysctl(p: &mut Process, h: u64, op: u64, arg: u64, fd: u64, name_ptr: u64
         if name_ptr != 0 || name_len != 0 {
             return Err(ERROR_INVALID_ARGUMENT);
         }
-        let from_init = crate::sched::current_id() == crate::userspace::procs::init_pid();
-        return match crate::bootab::sysctl(op, arg, from_init) {
+        let caller = crate::sched::current_id();
+        let from_init = caller == crate::userspace::procs::init_pid();
+        return match crate::bootab::sysctl(op, arg, caller, from_init) {
             Ok(text) => {
                 write_fd(p, fd, text.as_bytes())?;
                 Ok(0)

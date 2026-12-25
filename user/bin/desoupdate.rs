@@ -2,11 +2,12 @@
 // start (docs/ARCHITECTURE.md, "A/B start"; docs/GUIDE.md).
 //
 // 1. the signature (the package key store /etc/desopkg/keys, the slot file's own domain line –
-//    tools/desopkg.py sign-efi) – nothing is changed without a good one;
+//    tools/desopkg.py sign-efi, common/slotsig.rs) – nothing is changed without a good one;
 // 2. SYSCTL_BOOT_UPDATE_BEGIN: the kernel marks the other slot "being written" (never started
-//    until it is finished) and says which;
-// 3. the file to /esp/EFI/DESO/<slot>.EFI, flushed (sysctl sync), read back: its SHA-256 must be
-//    the signed file's;
+//    until it is finished) and says which; from here on no other process can begin an update
+//    until this one ends;
+// 3. the file to /esp/EFI/DESO/<slot>.EFI, flushed (sysctl sync), read back piece by piece to its
+//    end: the length and the SHA-256 must be the signed file's, a read error is a failure;
 // 4. the signature to /esp/EFI/DESO/<slot>.SIG, flushed;
 // 5. SYSCTL_BOOT_UPDATE_END: the slot is good and tried at the next start – it must start well
 //    (init confirms it), or the start after it goes back to the slot running now.
@@ -29,6 +30,8 @@ use desolib as deso;
 #[path = "../../common/desocrypto/mod.rs"]
 #[allow(dead_code)]
 mod desocrypto;
+#[path = "../../common/slotsig.rs"]
+mod slotsig;
 #[path = "../../common/elf.rs"]
 #[allow(dead_code)]
 mod elf;
@@ -60,7 +63,8 @@ fn fail<T>(code: i32, msg: impl Into<String>) -> Result<T, Fail> {
 /// kernel test sees the file at once – captured output only arrives when the process ends) and
 /// waits for ever (tests/update-test.sh kills QEMU then: a power loss at that moment); "badsig" – a byte of the file changed after
 /// it was read (the signature must refuse it); "badback" – a byte of the written slot file
-/// changed before it is read back (the read-back must refuse it).
+/// changed before it is read back (the read-back must refuse it); "backshort" / "backlong" – the
+/// written file one byte shorter / longer; "backerr" – the read-back's reads fail.
 #[cfg(selftest)]
 fn test_mode() -> String {
     pkgstate::read_file("/tmp/desoupdate-stop", 16).ok().and_then(|b| core::str::from_utf8(&b).ok().map(|s| String::from(s.trim()))).unwrap_or_default()
@@ -118,6 +122,36 @@ fn write_whole(path: &str, data: &[u8]) -> Result<(), Fail> {
     Ok(())
 }
 
+/// The SHA-256 and the length of a file, read piece by piece to its end.  Any read error is an
+/// error, never the end of the file.
+fn hash_file(path: &str) -> Result<([u8; 32], u64), i64> {
+    let fd = deso::open(path, deso::O_READ);
+    if fd < 0 {
+        return Err(fd);
+    }
+    if test_mode() == "backerr" {
+        deso::close(fd as u64);
+    }
+    let mut h = desocrypto::sha256::Sha256::new();
+    let mut buf = alloc::vec![0u8; 64 * 1024];
+    let mut len = 0u64;
+    let end = loop {
+        match deso::read(fd as u64, &mut buf) {
+            0 => break 0,
+            n if n < 0 => break n,
+            n => {
+                h.update(&buf[..n as usize]);
+                len += n as u64;
+            }
+        }
+    };
+    deso::close(fd as u64);
+    if end < 0 {
+        return Err(end);
+    }
+    h.finish().map(|d| (d, len)).map_err(|_| deso::ERROR_IO)
+}
+
 fn sync() -> Result<(), Fail> {
     action(deso::SYSCTL_SYNC, 0).map(|_| ()).or_else(|(rc, t)| fail(4, format!("sync: {} {}", deso::strerror(rc), t)))
 }
@@ -128,12 +162,12 @@ fn run(efi_path: &str, sig_path: &str) -> Result<(), Fail> {
     if test_mode() == "badsig" && efi.len() > 4096 {
         efi[4096] ^= 0x55;
     }
-    let sig = pkgstate::read_file(sig_path, pkgfmt::MAX_SIG).or_else(|e| fail(1, format!("{}: {}", sig_path, deso::strerror(e))))?;
+    let sig = pkgstate::read_file(sig_path, slotsig::MAX_SIG).or_else(|e| fail(1, format!("{}: {}", sig_path, deso::strerror(e))))?;
     if !efi.starts_with(b"MZ") {
         return fail(2, format!("{}: not an EFI program", efi_path));
     }
-    let keys = pkgstate::read_file(KEYS, 64 * 1024).ok().and_then(|b| pkgfmt::parse_keys(&b).ok()).unwrap_or_default();
-    if let Err(r) = pkgfmt::verify_efi(&efi, &sig, &keys) {
+    let keys = pkgstate::read_file(KEYS, 64 * 1024).unwrap_or_default();
+    if let Err(r) = slotsig::verify(&efi, &sig, &keys) {
         return fail(2, format!("refused: signature: {} - nothing changed", r));
     }
     let sum = desocrypto::sha256::sha256(&efi);
@@ -153,6 +187,17 @@ fn run(efi_path: &str, sig_path: &str) -> Result<(), Fail> {
     // 3. The file, flushed, read back.
     let file = format!("{}/{}.EFI", DIR, slot);
     write_whole(&file, &efi)?;
+    if test_mode() == "backshort" {
+        write_whole(&file, &efi[..efi.len() - 1])?;
+    }
+    if test_mode() == "backlong" {
+        let fd = deso::open(&file, deso::O_WRITE);
+        if fd >= 0 {
+            deso::seek(fd as u64, efi.len() as i64, deso::SEEK_SET);
+            deso::write(fd as u64, b"+");
+            deso::close(fd as u64);
+        }
+    }
     if test_mode() == "badback" {
         let fd = deso::open(&file, deso::O_WRITE);
         if fd >= 0 {
@@ -163,9 +208,9 @@ fn run(efi_path: &str, sig_path: &str) -> Result<(), Fail> {
     }
     stop_point("S2");
     sync()?;
-    let back = pkgstate::read_file(&file, SLOT_MAX).or_else(|e| fail(4, format!("{}: read back: {}", file, deso::strerror(e))))?;
-    if back.len() != efi.len() || desocrypto::sha256::sha256(&back) != sum {
-        return fail(4, format!("{}: read back differs from the signed file - slot {} stays unfinished (never started)", file, slot));
+    let (back, len) = hash_file(&file).or_else(|e| fail(4, format!("{}: read back: {} - slot {} stays unfinished (never started)", file, deso::strerror(e), slot)))?;
+    if len != efi.len() as u64 || back != sum {
+        return fail(4, format!("{}: read back differs from the signed file ({} bytes, signed {}) - slot {} stays unfinished (never started)", file, len, efi.len(), slot));
     }
     stop_point("S3");
     // 4. Its signature.

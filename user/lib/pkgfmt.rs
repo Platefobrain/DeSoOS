@@ -61,9 +61,6 @@ pub const ARCH: &str = "x86_64";
 
 /// The signed message's domain line (FORMAT.md §4).
 pub const SIG_DOMAIN: &[u8] = b"DESO-INDEX-SIGNATURE-V1\n";
-/// A kernel slot file (desoupdate, the A/B start): the same signature file, its own domain line
-/// – an index signature never passes for a slot file, nor the other way round.
-pub const EFI_SIG_DOMAIN: &[u8] = b"DESO-EFI-SIGNATURE-V1\n";
 
 // ------------------------------------------------------------
 // Small grammars
@@ -852,12 +849,6 @@ pub fn parse_keys(b: &[u8]) -> Result<Vec<Key>, Reason> {
 /// Step 3 of `refresh`: the signature over the raw index bytes, before the index is read.
 pub fn verify_index(index: &[u8], sig: &[u8], keys: &[Key]) -> Result<(), Reason> {
     verify_signed(SIG_DOMAIN, index, sig, keys)
-}
-
-/// desoupdate: the signature over a kernel slot file (its own domain line).
-#[allow(dead_code)]
-pub fn verify_efi(efi: &[u8], sig: &[u8], keys: &[Key]) -> Result<(), Reason> {
-    verify_signed(EFI_SIG_DOMAIN, efi, sig, keys)
 }
 
 fn verify_signed(domain: &[u8], data: &[u8], sig: &[u8], keys: &[Key]) -> Result<(), Reason> {

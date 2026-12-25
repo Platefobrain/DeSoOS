@@ -1316,10 +1316,17 @@ pub fn mount_esp() -> Option<usize> {
     if stat("/esp").is_ok() {
         return None; // already mounted
     }
-    // An A/B start: its own partition first (another disk's ESP – e.g. Windows' – is not ours).
-    let own = crate::bootab::boot_partition_index();
-    let order = own.into_iter().chain((0..crate::block::count()).filter(move |&i| Some(i) != own));
-    for i in order {
+    // An A/B start: its own partition or none (another disk's ESP – e.g. Windows' – is not ours,
+    // and with two partitions of the same GUID neither is known to be).
+    let own = crate::bootab::own_esp();
+    if own == Some(None) {
+        serial_println!("[FS] /esp not mounted: the A/B start's own partition is not known");
+        return None;
+    }
+    for i in 0..crate::block::count() {
+        if own.is_some_and(|o| o != Some(i)) {
+            continue;
+        }
         if crate::block::partition_kind(i) != Some("EFI System") {
             continue;
         }

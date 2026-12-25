@@ -389,14 +389,14 @@ fn detect_phase() {
     }
     if first == Some("update") {
         let rest = text["update".len()..].trim();
-        let ok = matches!(rest, "report" | "update" | "confirm" | "badsig" | "badback")
+        let ok = matches!(rest, "report" | "update" | "confirm" | "badsig" | "badback" | "race" | "okrace" | "hung" | "dup")
             || rest.strip_prefix("power ").is_some_and(|p| matches!(p, "S1" | "S2" | "S3" | "S4" | "S5"));
         let mut b = [0u8; 24];
         if ok {
             b[..rest.len()].copy_from_slice(rest.as_bytes());
             serial_println!("[TEST] UPDATE phase {}: only UPDATE TEST (the A/B start)", rest);
         } else {
-            serial_println!("[TEST] bad UPDATE phase {:?} - expected \"update\" and report / update / confirm / badsig / badback / power S1..S5", text);
+            serial_println!("[TEST] bad UPDATE phase {:?} - expected \"update\" and report / update / confirm / badsig / badback / race / okrace / hung / dup / power S1..S5", text);
             STARTED.fetch_add(1, Ordering::SeqCst);
         }
         unsafe { UPDATE_STEP = (b, if ok { rest.len() as u8 } else { u8::MAX }) };

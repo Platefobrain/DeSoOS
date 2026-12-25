@@ -1135,7 +1135,7 @@ When the last `DEVICE` handle disappears (process exit, close), the kernel, in t
   device", no attempts. **Roles are disjoint** (v0.92): at most one of `grant net` (a network client), `device class
   020000` (a network card) and `grant blk` (a disk service) – more is a bad manifest ("roles: … exclude each other").
 - **Supervision (v0.92)** – the rules are one file without system calls, `user/lib/supervise.rs`, included by init and
-  by the host test `tests/svchost.rs` (SVC HOST TEST: the same code, plus 15 broken copies that must each fail):
+  by the host test `tests/svchost.rs` (SVC HOST TEST: the same code, plus 18 broken copies that must each fail):
   - **Restart:** after a failure, a delay of 100 ms, 1, 2, 4, 8, 16, 30 s (then 30 s) by the *streak*; 60 s of real
     (`uptime_ms`), unbroken healthy running (`running` and no missed heartbeat question) sets the streak back to 0.
     **"Broken"** by a separate *window*: the times of the last 5 failures; broken when the 5th comes less than
@@ -2829,7 +2829,7 @@ Not checked: revocation (CRL, OCSP) and Certificate Transparency. Not audited, n
 
 Two kernel slots on a **"DeSo boot"** partition (type EFI System, 512 MiB, FAT32 with 4 KiB clusters – 512 MiB because
 FAT32 needs at least 65 525 clusters): a new kernel is tried once and kept only when the system confirms it started
-well; otherwise the next start goes back to the old one by itself. Plan: `claude/V095-PLAN-ver3.md` (v0.95.0 – QEMU
+well; otherwise the next start goes back to the old one by itself. Plan: `claude/V095-PLAN-ver3.md` (v0.95.0, fixes `claude/V0951-PLAN.md` – QEMU
 only; the installer, recovery and the first installation on real hardware follow).
 
 ```
@@ -2852,26 +2852,35 @@ trial → the active slot; a trial not yet started → "started" written (and fl
 write fails, the active slot; a trial started and never confirmed → rejected (the slot becomes bad, the trial gone),
 the active slot. A slot that cannot be loaded (or whose start returns) → the other slot **only if it is good** – never
 a rejected trial or a slot being written; none → recovery: a message, then back to the firmware (its next boot option –
-e.g. the rescue stick). It hands DSB the load options `DESOAB1 slot=<A|B> gen=<n> part=<GUID>`; DSB passes them in
-BootInfo (`DSBOOT14`), `kernel/bootab.rs` keeps them, and `/esp` is that partition (another disk's ESP is not ours).
+e.g. the rescue stick). Before a slot starts, the selector checks its signature (`common/slotsig.rs`, the same code as
+`desoupdate`; the public keys are built in from the package key store): missing or wrong counts as "cannot be loaded".
+That finds a damaged file, not someone who can write the partition (docs/SECURITY.md 3). It hands DSB the load options `DESOAB1 slot=<A|B> gen=<n> part=<GUID>`; DSB passes them in
+BootInfo (`DSBOOT14`), `kernel/bootab.rs` keeps them, and `/esp` is that partition or nothing: another disk's ESP is
+not ours, and with two partitions of the same GUID (a cloned disk) neither is used – no `/esp`, no action.
 
 **Three sysctl actions** (ABI 1.3, `kernel/bootab.rs`, the SYSCTL handle):
 
 | Action | Who | What |
 |---|---|---|
-| `SYSCTL_BOOT_OK` | init only (`ERROR_ACCESS_DENIED` otherwise), once every service it started has run 10 s without a restart (`BOOT_OK_STABLE_MS`) | the start's partition, generation and slot must match the state (else refused): the trial becomes the active slot; on a start that is not A/B, or with nothing to confirm, nothing happens |
-| `SYSCTL_BOOT_UPDATE_BEGIN` | `desoupdate` | the other slot marked "being written" (the trial dropped); the text says which |
-| `SYSCTL_BOOT_UPDATE_END` | `desoupdate`, `arg` = that slot | good, tried at the next start |
+| `SYSCTL_BOOT_OK` | init only (`ERROR_ACCESS_DENIED` otherwise), once every service it started has run 10 s without a restart (`BOOT_OK_STABLE_MS`) and answers now: a right heartbeat answer at most two periods old, no miss (`Beat::fresh`), at least one service running | the start's partition, generation and slot must match the state (else refused): the trial becomes the active slot; on a start that is not A/B, or with nothing to confirm, nothing happens |
+| `SYSCTL_BOOT_UPDATE_BEGIN` | `desoupdate` | the other slot marked "being written" (the trial dropped); the text says which. The update belongs to this process; another one is refused (`ERROR_ACCESS_DENIED`) until END or this process's end |
+| `SYSCTL_BOOT_UPDATE_END` | the process that began it, `arg` = that slot | good, tried at the next start |
+
+Every action holds one sleeping lock from its first look to its last write, so two at once never start from the same
+state. The owner of an update is kept in memory only and let go in `exit_current` after the process's files are closed –
+after its last write; after a power loss there is none, and an unfinished slot is simply written again.
 
 **`desoupdate <kernel.EFI> <kernel.SIG>`** (`user/bin/desoupdate.rs`; only the shell gives it the SYSCTL handle):
 the signature first (the slot file's own domain line – an index signature never passes for a kernel), then BEGIN, the
-file written, flushed, read back and compared (SHA-256), the signature file, flushed, then END. A power loss anywhere
+file written, flushed, read back in pieces and compared (length and SHA-256; a read error is a failure), the signature file, flushed, then END. A power loss anywhere
 before END leaves the slot "being written" – never started; the running slot stays active.
 
-**Tests**: UPDATE TEST (`tests/update-test.sh`, 21 checks on a disk image from `tools/mkab.py`, QEMU started again and
+**Tests**: UPDATE TEST (`tests/update-test.sh`, 30 checks on a disk image from `tools/mkab.py`, QEMU started again and
 again): update, trial, confirmation by init, a trial that never confirms rejected, a damaged signature, a read-back that
 differs, a power loss at each step of `desoupdate`, a torn copy of the state, slots that cannot be loaded, recovery
-when no slot is good or the state is gone; `--mutants`: the selector that never rejects a trial (`noabfallback`) is
+when no slot is good or the state is gone, several updates at once, BOOT_OK and an update at once, a hung service, a slot
+with a changed byte or no signature, a clone of the disk connected; `--mutants`: a selector that never rejects a trial
+(`noabfallback`) or does not check signatures (`nobootsig`) and an init that confirms with a hung service (`hungok`) are
 caught. The state's format is the same in Rust and Python (the kernel reads what the tool writes).
 
 ## Packages – desopkg (`user/bin/desopkg.rs`, v0.82)

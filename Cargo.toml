@@ -1,6 +1,6 @@
 [package]
 name = "deso-boot"
-version = "0.95.0"
+version = "0.95.1"
 edition = "2024"
 license = "GPL-3.0-or-later AND OFL-1.1"
 build = "build.rs"
@@ -17,4 +17,4 @@ path = "boot/dssel.rs"
 uefi = "0.41"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(boot_mutant, values("noabfallback"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(boot_mutant, values("noabfallback", "nobootsig"))', 'cfg(selftest, desocrypto_test, desocrypto_no_simd, desotls_test)'] }

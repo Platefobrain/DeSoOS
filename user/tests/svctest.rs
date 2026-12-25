@@ -142,7 +142,26 @@ fn shell_cmd_map(cmd: &str, extra: &[(u64, u64)], r: u64, w: u64, out: &mut [u8]
     (st, n)
 }
 
-fn main(_args: Args) -> i32 {
+/// `svctest hangecho` (UPDATE TEST, step "hung"): echo is made to hang at once, then nothing for
+/// 16 s – longer than init's 10 s of stable services, shorter than the 18 s after which the
+/// heartbeat declares a service with `heartbeat 6` dead: all that time init sees it "running".
+fn hang_echo() -> i32 {
+    let mut out = [0u8; MSG_MAX];
+    if wait_state("echo", "running", 5000, |p, _| p != 0).is_none() {
+        println!("svctest: echo is not running");
+        return 1;
+    }
+    let c = svc_connect("echo").unwrap_or(0);
+    let hangs = matches!(echo(c, b"hang", &mut out), Ok(7)) && &out[..7] == b"hanging";
+    println!("svctest: echo {}", if hangs { "hangs" } else { "did not take the order to hang" });
+    sleep_ms(16_000);
+    if hangs { 0 } else { 1 }
+}
+
+fn main(args: Args) -> i32 {
+    if args.get(1) == Some("hangecho") {
+        return hang_echo();
+    }
     let mut n = 0;
     let mut out = [0u8; MSG_MAX];
 

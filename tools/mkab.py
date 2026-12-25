@@ -17,8 +17,9 @@
 #   python3 tools/mkab.py set FILE key=value ...         a new state written as the system would
 #                (into the older copy, generation + 1): active=A|B trial=-|A|B started=0|1
 #                A=good|bad|writing B=…  (the tests' own starting points)
-#   python3 tools/mkab.py damage FILE newest|both|slotA|slotB
-#                                                        a copy / both copies / a slot file damaged
+#   python3 tools/mkab.py damage FILE newest|both|slotA|slotB|byteA|byteB|nosigA|nosigB
+#                                                        a copy / both copies / a slot's program header /
+#                                                        its last byte damaged / its signature deleted
 #   python3 tools/mkab.py restore FILE A|B deso.efi      a damaged slot file written back in place
 #   python3 tools/mkab.py places FILE                    the disk sectors of the two copies
 #
@@ -231,6 +232,17 @@ class Fat:
             cur = (struct.unpack_from("<H", hit, 20)[0] << 16) | struct.unpack_from("<H", hit, 26)[0]
         return cur, struct.unpack_from("<I", hit, 28)[0]
 
+    def entry_place(self, path):
+        """Byte offset in the image of the file's directory entry."""
+        d, _, name = path.rpartition("/")
+        for x in self.chain(self.entry(d)[0]):
+            o = self.data0 + (x - 2) * self.cl
+            b = self.t.read(o, self.cl)
+            for i in range(0, len(b), 32):
+                if b[i + 11] != 0x0F and b[i:i + 11] == short(name):
+                    return o + i
+        raise Fail("DeSo boot: %s not found" % path)
+
     def place(self, path, off):
         """Byte offset in the image of byte `off` of the file."""
         c, size = self.entry(path)
@@ -363,8 +375,17 @@ def cmd_damage(a):
     elif a.what in ("slotA", "slotB"):
         # The PE header: the firmware refuses to load it.
         t.write(fat.place("EFI/DESO/%s.EFI" % a.what[-1], 0), b"\0" * 512)
+    elif a.what in ("byteA", "byteB"):
+        # One bit of the file's last byte: still a program the firmware loads, no longer the
+        # signed one.
+        path = "EFI/DESO/%s.EFI" % a.what[-1]
+        o = fat.place(path, fat.entry(path)[1] - 1)
+        t.write(o, bytes([t.read(o, 1)[0] ^ 1]))
+    elif a.what in ("nosigA", "nosigB"):
+        # The signature file deleted (its directory entry; the cluster stays allocated).
+        t.write(fat.entry_place("EFI/DESO/%s.SIG" % a.what[-1]), b"\xE5")
     else:
-        raise Fail("damage: newest, both, slotA or slotB")
+        raise Fail("damage: newest, both, slotA, slotB, byteA, byteB, nosigA or nosigB")
     t.flush()
     print("mkab: %s damaged; state now: %s" % (a.what, describe(current(state_file(t, fat)))))
 
@@ -387,6 +408,33 @@ def cmd_restore(a):
 def cmd_places(a):
     t, fat = open_img(a.image)
     print(" ".join(str(fat.place("EFI/DESO/STATE", k * COPY) // SECTOR) for k in (0, 1)))
+
+
+def cmd_sum(a):
+    """One SHA-256 over everything DeSo OS could write: every file of the A/B start, the partition
+    table and the whole "DeSo system" partition.  Then the names in the root of DeSo boot – the
+    firmware itself may keep its settings there (OVMF without a variable store: "NvVars")."""
+    t, fat = open_img(a.image)
+    h = hashlib.sha256()
+    for p in ("EFI/BOOT/BOOTX64.EFI", "EFI/DESO/A.EFI", "EFI/DESO/B.EFI", "EFI/DESO/A.SIG", "EFI/DESO/B.SIG", "EFI/DESO/STATE"):
+        b = fat.read(p)
+        h.update(b"%s %d\n" % (p.encode(), len(b)) + b)
+    h.update(t.read(0, P1_START * SECTOR))
+    first, last = mkusb.read_gpt(t.read, t.size // SECTOR)[1][1:3]
+    o, end = first * SECTOR, (last + 1) * SECTOR
+    while o < end:
+        n = min(8 << 20, end - o)
+        h.update(t.read(o, n))
+        o += n
+    root = b"".join(t.read(fat.data0 + (x - 2) * fat.cl, fat.cl) for x in fat.chain(fat.root))
+    names = []
+    for i in range(0, len(root), 32):
+        e = root[i:i + 32]
+        if e[0] == 0:
+            break
+        if e[0] != 0xE5 and e[11] != 0x0F and not e[11] & 0x08:
+            names.append(e[:11].decode("ascii", "replace").rstrip())
+    print("%s root: %s" % (h.hexdigest(), ", ".join(names)))
 
 
 def main():
@@ -412,9 +460,11 @@ def main():
     p.add_argument("efi")
     p = sub.add_parser("places")
     p.add_argument("image")
+    p = sub.add_parser("sum")
+    p.add_argument("image")
     a = ap.parse_args()
     try:
-        {"image": cmd_image, "state": cmd_state, "set": cmd_set, "damage": cmd_damage, "restore": cmd_restore, "places": cmd_places}[a.cmd](a)
+        {"image": cmd_image, "state": cmd_state, "set": cmd_set, "damage": cmd_damage, "restore": cmd_restore, "places": cmd_places, "sum": cmd_sum}[a.cmd](a)
     except (Fail, mkusb.Fail) as e:
         sys.exit("mkab: %s" % e)
 

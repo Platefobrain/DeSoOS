@@ -342,6 +342,39 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.95.1 — 2026-12-24
+
+**Status: the fixes of the v0.95.0 review – the selector checks a slot's signature before every start, one update at a
+time, BOOT_OK only when the services answer their heartbeat, no guessing between two partitions with the same GUID, the
+read-back in pieces. The state's format, the A/B rules and ABI 1.3 unchanged. TCG and KVM 52/52, 454 tests; UPDATE
+TEST 30/30 (KVM), its 3 mutants caught; mem-mutants 19/19. Not run on real hardware as an A/B start.**
+
+### Tests
+
+| | Machine | Suites | Time |
+|---|---|---|---|
+| TCG | QEMU q35, 4 CPUs, 512 MiB, `-accel tcg,thread=multi -cpu max` | 52/52, **454 tests PASS**, audio without MSI, restart, USB restart, one stick, short soak PASS | about 900 s |
+| KVM | QEMU q35, 4 CPUs, 512 MiB, `-accel kvm -cpu host` | 52/52, **454 tests PASS**, audio without MSI, restart, USB restart, one stick, short soak PASS | about 700 s |
+
+- `ACCEL=kvm tests/update-test.sh`: **30/30** (second run; the first 29/30 – the comparison of whole disk images saw the
+  firmware's own file `NvVars`, the check was corrected, CHANGELOG). Not run on TCG.
+- `ACCEL=kvm tests/update-test.sh --mutants`: **3/3** (`noabfallback`, `nobootsig`, `hungok`).
+- `ACCEL=kvm tests/mem-mutants.sh`: **19/19** (18 in one run, then the host computer reset by itself while compiling, QEMU
+  not running; `budgetskip` run separately after that).
+- `tests/sdk-test.sh` and `tests/pkg-test.sh`: not repeated since v0.95.0.
+
+### Known
+
+- Someone who can write the "DeSo boot" partition can replace the selector itself: the signature check finds damage, not
+  an attacker (Secure Boot is off; docs/SECURITY.md 3).
+- A new package key needs a new selector (the installer or recovery writes it).
+- A kernel that no longer finds a device is still confirmed: a service without its device does not count.
+- The read-back of `desoupdate` goes through the FAT32 driver, whose cluster cache may answer instead of the disk; the
+  selector's check at the next start reads the disk through the firmware.
+- The installer, recovery and installing on real hardware are not in this version (v0.95.3, v0.95.4).
+
+---
+
 ## v0.95.0 — 2026-12-24
 
 **Status: the A/B start in QEMU – two kernel slots on a "DeSo boot" partition, the selector `boot/dssel.rs`, a new
@@ -364,6 +397,9 @@ mutant caught; SDK 18/18, packages 6/6.**
   other 16 were not repeated after that change.
 - `tests/sdk-test.sh` **18/18** (ABI 1.3 note; the frozen SDK of ABI 1.0 runs), `tests/pkg-test.sh` **6/6**,
   `abigen --test` **36/36**.
+
+- **Real hardware (Legion, 24.12)**, started from a USB stick (DSB directly, not an A/B start): the desktop, the clock, the
+  SDK's window program (`okno2`), mouse and keyboard worked smoothly (seen by Dawid). Sound not tried.
 
 ### Known
 

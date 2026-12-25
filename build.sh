@@ -124,17 +124,25 @@ if [ -n "${DESO_CLOCK_MUTANT:-}" ]; then
   CLOCK_MUTANT_CFG=(--cfg "clock_mutant=\"$DESO_CLOCK_MUTANT\"")
 fi
 CLOCK_MUTANT_CHECK='cfg(clock_mutant, values("clockfloor"))'
-# DESO_BOOT_MUTANT (tests/update-test.sh --mutants): the A/B selector (boot/dssel.rs) never
-# rejects a trial that did not confirm – it starts it again and again.
-BOOT_MUTANTS="noabfallback"
-BOOT_RUSTFLAGS=""
+# DESO_BOOT_MUTANT (tests/update-test.sh --mutants): one rule of the A/B start switched off.
+# noabfallback – the selector (boot/dssel.rs) never rejects a trial that did not confirm;
+# nobootsig – the selector does not check a slot's signature; hungok – init confirms a start
+# without waiting for its services' heartbeat answers.
+BOOT_MUTANTS="noabfallback nobootsig hungok"
+# The firmware's target has no SSE registers: DeSoCrypto's plain code, as in the kernel.
+BOOT_RUSTFLAGS="--cfg desocrypto_no_simd"
+BOOT_INIT_CFG=()
 if [ -n "${DESO_BOOT_MUTANT:-}" ]; then
   case " $BOOT_MUTANTS " in
     *" $DESO_BOOT_MUTANT "*) ;;
     *) echo "DESO_BOOT_MUTANT: one of $BOOT_MUTANTS (got: $DESO_BOOT_MUTANT)"; exit 1 ;;
   esac
   [ "$MODE" = "selftest" ] || { echo "DESO_BOOT_MUTANT only with --selftest"; exit 1; }
-  BOOT_RUSTFLAGS="--cfg boot_mutant=\"$DESO_BOOT_MUTANT\""
+  if [ "$DESO_BOOT_MUTANT" = hungok ]; then
+    BOOT_INIT_CFG=(--cfg "boot_mutant=\"hungok\"")
+  else
+    BOOT_RUSTFLAGS="$BOOT_RUSTFLAGS --cfg boot_mutant=\"$DESO_BOOT_MUTANT\""
+  fi
 fi
 
 # DESO_LOCK_MUTANT (tests/lock-mutants.sh): the lock holder watch never says "stopped" – only
@@ -312,8 +320,9 @@ for entry in "${PROGRAM_LIST[@]}"; do
     [ -n "${DESO_PKG_MUTANT:-}" ] && EXTRA_CFG+=(--cfg "pkg_mutant=\"$DESO_PKG_MUTANT\"")
   fi
   # init's panic on request (INIT RESTART TEST: /tmp/init-panic) – only in the self-test image;
-  # DESO_RELIAB_MUTANT noheartbeat / stoporder switch off one of init's supervision rules.
-  [ "$name" = init ] && [ "$MODE" = "selftest" ] && EXTRA_CFG=(--cfg selftest "${RELIAB_CFG[@]}")
+  # DESO_RELIAB_MUTANT noheartbeat / stoporder and DESO_BOOT_MUTANT hungok switch off one of init's
+  # rules.
+  [ "$name" = init ] && [ "$MODE" = "selftest" ] && EXTRA_CFG=(--cfg selftest "${RELIAB_CFG[@]}" "${BOOT_INIT_CFG[@]}")
   # The shell's pause before starting a package program (PKG TEST: a gc between the lookup and
   # exec) – only in the self-test image.
   [ "$name" = sh ] && [ "$MODE" = "selftest" ] && EXTRA_CFG=(--cfg selftest)
@@ -336,6 +345,7 @@ for entry in "${PROGRAM_LIST[@]}"; do
     -L dependency=build/user \
     --check-cfg 'cfg(selftest, desocrypto_test, desotls_test, desocrypto_no_simd)' \
     --check-cfg 'cfg(pkg_mutant, values("sig", "serial", "expires", "paths", "order", "hash"))' \
+    --check-cfg 'cfg(boot_mutant, values("hungok"))' \
     --check-cfg "$GUI_MUTANT_CHECK" \
     --check-cfg "$AUDIO_MUTANT_CHECK" \
     --check-cfg "$RELIAB_CHECK" \
@@ -483,6 +493,8 @@ echo "kernel.elf: entry $ENTRY, in-memory image $(( (KERNEL_END - KERNEL_START) 
 
 # DSB (the loader with the kernel) and DSSEL (the A/B selector, without a kernel – for a
 # "DeSo boot" partition: /EFI/BOOT/BOOTX64.EFI there, DSB as /EFI/DESO/A.EFI and B.EFI).
+# The selector checks a slot's signature with the same public keys desopkg trusts (build.rs).
+cp "$DESOPKG_KEYS" build/boot-keys
 RUSTFLAGS="$BOOT_RUSTFLAGS" cargo build --release --target x86_64-unknown-uefi
 
 cp target/x86_64-unknown-uefi/release/dsb.efi build/deso.efi

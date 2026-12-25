@@ -808,6 +808,8 @@ pub(crate) fn exit_current() -> ! {
         // Descriptors are closed immediately (not at reap) – a reader of a
         // pipe gets end-of-data when the last writer exits.
         p.fds.clear();
+        // Its last call is over and its files are closed: a kernel update it was writing ends.
+        crate::bootab::process_ended(id);
         // The current directory's pin too – a zombie must not keep a mount busy.
         p.cwd_pin = crate::fs::MountPin::none();
         // Shared mappings (shared memory, device registers) are also released

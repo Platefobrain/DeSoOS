@@ -8,6 +8,11 @@
 // each in its own 4 KiB block of the disk, and overwritten in place, sector by sector, with a
 // flush after each copy – no directory entry, no time stamp, no allocation, nothing the /esp
 // mount caches.
+//
+// One action at a time (ACTIONS): each reads the state, decides and writes it as one step, so two
+// of them can never both start from the same state and lose one write.  One update at a time
+// (OWNER): BOOT_UPDATE_BEGIN belongs to the process that asked, until its BOOT_UPDATE_END or its
+// end – in memory only, so an update cut short by a power loss just starts again.
 
 use alloc::format;
 use alloc::string::String;
@@ -20,6 +25,12 @@ use crate::serial_println;
 pub mod state;
 
 use state::State;
+
+/// Held by every action from its first look at OWNER and the state to the last write.
+static ACTIONS: crate::sched::sync::Mutex<()> = crate::sched::sync::Mutex::new_named("boot state", ());
+/// The process whose update is running (0 = none).  Set and cleared by its own actions under
+/// ACTIONS; at its end cleared by `process_ended`.
+static OWNER: AtomicU64 = AtomicU64::new(0);
 
 static SLOT: AtomicU64 = AtomicU64::new(0);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -88,29 +99,38 @@ fn refuse<T>(code: i64, why: String) -> Res<T> {
     Err((code, why))
 }
 
-/// The start's own partition, when this is an A/B start and it is here.
-pub fn boot_partition_index() -> Option<usize> {
-    if slot() == 0 {
-        return None;
-    }
-    let want = partition();
-    (0..crate::block::count()).find(|&i| crate::block::partition_kind(i) == Some("EFI System") && crate::block::partition_id(i).is_some_and(|p| p.1 == want))
-}
-
-/// The partition with the start's unique GUID, of type "EFI System".
+/// The partition with the start's unique GUID, of type "EFI System" – exactly one: with a clone
+/// of the disk connected nobody can tell which of the two is meant, so neither is used.
 fn boot_partition() -> Res<usize> {
     let want = partition();
+    let mut found = None;
+    let mut n = 0;
     for i in 0..crate::block::count() {
-        if crate::block::partition_kind(i) != Some("EFI System") {
-            continue;
-        }
-        if let Some((_, g, _)) = crate::block::partition_id(i) {
-            if g == want {
-                return Ok(i);
-            }
+        if crate::block::partition_kind(i) == Some("EFI System") && crate::block::partition_id(i).is_some_and(|p| p.1 == want) {
+            found = Some(i);
+            n += 1;
         }
     }
-    refuse(crate::userspace::syscalls::ERROR_IO, format!("the start's partition {} is not here", guid_text(&want)))
+    match (n, found) {
+        (1, Some(i)) => Ok(i),
+        (0, _) => refuse(crate::userspace::syscalls::ERROR_IO, format!("the start's partition {} is not here", guid_text(&want))),
+        _ => refuse(crate::userspace::syscalls::ERROR_IO, format!("{} partitions with the start's GUID {} (a cloned disk?) - none is used", n, guid_text(&want))),
+    }
+}
+
+/// Which partition may be /esp: None – not an A/B start (any will do); Some(None) – an A/B
+/// start whose own partition is not here or not the only one: no /esp at all; Some(Some(i)) –
+/// this one and no other.
+pub fn own_esp() -> Option<Option<usize>> {
+    (slot() != 0).then(|| boot_partition().ok())
+}
+
+/// A process has ended and its handles are closed – its last write is over: an update it had
+/// begun is no longer running (the slot stays "being written" until the next one).
+pub fn process_ended(id: u64) {
+    if id != 0 && OWNER.compare_exchange(id, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        serial_println!("[BOOT] process {} ended in the middle of an update - its slot stays unfinished", id);
+    }
 }
 
 /// Finds both copies on partition `disk` and checks where they lie: each inside one cluster,
@@ -190,10 +210,11 @@ pub fn is_boot_op(op: u64) -> bool {
     matches!(op, BOOT_OK | UPDATE_BEGIN | UPDATE_END)
 }
 
-/// The A/B actions of sysctl.  `from_init`: the caller is init.  Ok = the text for the output
-/// handle; Err = (error code, the text).
-pub fn sysctl(op: u64, arg: u64, from_init: bool) -> Result<String, (i64, String)> {
+/// The A/B actions of sysctl.  `caller`: the process; `from_init`: it is init.  Ok = the text for
+/// the output handle; Err = (error code, the text).
+pub fn sysctl(op: u64, arg: u64, caller: u64, from_init: bool) -> Result<String, (i64, String)> {
     use crate::userspace::syscalls::{ERROR_ACCESS_DENIED, ERROR_INVALID_ARGUMENT, ERROR_NOT_SUPPORTED};
+    let _one = ACTIONS.lock();
     let booted = slot();
     match op {
         BOOT_OK => {
@@ -243,6 +264,11 @@ pub fn sysctl(op: u64, arg: u64, from_init: bool) -> Result<String, (i64, String
             if booted == 0 {
                 return Err((ERROR_NOT_SUPPORTED, String::from("not an A/B start - this system is not updated with desoupdate\n")));
             }
+            // Only this action sets OWNER, under ACTIONS: checked and taken as one step.
+            let owner = OWNER.load(Ordering::SeqCst);
+            if owner != 0 {
+                return Err((ERROR_ACCESS_DENIED, format!("another update is running (process {})\n", owner)));
+            }
             let (p, k, cur) = load().map_err(nl)?;
             if cur.active != booted {
                 return Err((ERROR_NOT_SUPPORTED, format!("started from slot {}, not the active slot {} - recovery first\n", state::slot_name(booted), state::slot_name(cur.active))));
@@ -257,12 +283,16 @@ pub fn sysctl(op: u64, arg: u64, from_init: bool) -> Result<String, (i64, String
             n.started = false;
             n.set_slot(target, state::WRITING);
             store(&p, k, &cur, n).map_err(nl)?;
-            serial_println!("[BOOT] slot {} is being written", state::slot_name(target));
+            OWNER.store(caller, Ordering::SeqCst);
+            serial_println!("[BOOT] slot {} is being written (process {})", state::slot_name(target), caller);
             Ok(format!("slot {}\n", state::slot_name(target)))
         }
         UPDATE_END => {
             if booted == 0 {
                 return Err((ERROR_NOT_SUPPORTED, String::from("not an A/B start\n")));
+            }
+            if OWNER.load(Ordering::SeqCst) != caller {
+                return Err((ERROR_ACCESS_DENIED, String::from("update end: this process has no update running\n")));
             }
             let target = state::other(booted);
             if arg != target as u64 {
@@ -277,6 +307,7 @@ pub fn sysctl(op: u64, arg: u64, from_init: bool) -> Result<String, (i64, String
             n.trial = target;
             n.started = false;
             store(&p, k, &cur, n).map_err(nl)?;
+            OWNER.store(0, Ordering::SeqCst);
             serial_println!("[BOOT] slot {} written - it is tried at the next start", state::slot_name(target));
             Ok(format!("slot {}: tried at the next start (it must confirm, or the start after it goes back to {})\n", state::slot_name(target), state::slot_name(booted)))
         }
@@ -299,9 +330,16 @@ pub fn test_generation(set: Option<u64>) -> u64 {
     old
 }
 
+/// Self-tests (UPDATE TEST): the process whose update is running (0 = none).
+#[cfg(selftest)]
+pub fn test_owner() -> u64 {
+    OWNER.load(Ordering::SeqCst)
+}
+
 /// Self-tests (UPDATE TEST): the current state as one line, or why there is none.
 #[cfg(selftest)]
 pub fn describe() -> String {
+    let _one = ACTIONS.lock();
     match load() {
         Ok((_, k, s)) => format!(
             "copy {} generation {} active {} trial {} started {} A {} B {}",

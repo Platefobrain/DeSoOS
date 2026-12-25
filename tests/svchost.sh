@@ -69,8 +69,11 @@ broken startstopping "            St::Stopping => StartAns::Stopping," "        
 broken stuckstopped "                self.stuck = true;\n                LifeDo::StopFailed" "                self.stuck = true;\n                self.st = St::Stopped;\n                LifeDo::StopFailed"
 broken endonlystopped "            St::Stopping => self.stuck," "            St::Stopping => false,"
 broken startnotreversed "    let rev = |j: usize| stop[n - 1 - j];" "    let rev = |j: usize| stop[j];"
+broken freshforever "clock.saturating_sub(t) <= 2 * self.period()" "clock >= t"
+broken freshmissed "(self.misses == 0 && self.last_ok" "(self.last_ok"
+broken freshinherited "        self.last_ok = None;\n" ""
 if [ "$caught" = "$total" ]; then
-  echo "[SVC HOST TEST] 11/11 broken copies ($total: window 30 s, window cleared by health, window edge <=, no 500 ms cap, misses not in a row, any number, an answer with a handle, time before the answer, start period off by one, a failure written at kill, Running until wait, start while stopping, stuck stop = stopped, the end waits only for stopped, start not reversed) each caught PASS"
+  echo "[SVC HOST TEST] 11/11 broken copies ($total: window 30 s, window cleared by health, window edge <=, no 500 ms cap, misses not in a row, any number, an answer with a handle, time before the answer, start period off by one, a failure written at kill, Running until wait, start while stopping, stuck stop = stopped, the end waits only for stopped, start not reversed, an old answer still fresh, fresh with a miss, the old instance's answer kept) each caught PASS"
 else
   ok=0
 fi

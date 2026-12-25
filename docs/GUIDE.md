@@ -139,13 +139,14 @@ The A/B start (a new kernel tried once, the old one back by itself if the new on
 "A/B start"), in QEMU from a disk image made by `tools/mkab.py`:
 
 ```bash
-ACCEL=kvm tests/update-test.sh            # UPDATE TEST: 23 starts of QEMU, logs/test-update.log
-ACCEL=kvm tests/update-test.sh --mutants  # the selector that never goes back must be caught
+ACCEL=kvm tests/update-test.sh            # UPDATE TEST: 32 starts of QEMU, logs/test-update.log
+ACCEL=kvm tests/update-test.sh --mutants  # three broken rules must be caught
 ```
 
 On such a system a new kernel goes in with `desoupdate <kernel.EFI> <kernel.SIG>` from the shell (the file signed with
-`tools/desopkg.py sign-efi` – the private key stays with its owner); the next start tries it and init confirms it once
-its services run. Installing DeSo OS on a disk ("DeSo boot" + "DeSo system") comes in a later version.
+`tools/desopkg.py sign-efi` – the private key stays with its owner); the selector checks the same signature before every
+start. The next start tries the new kernel and init confirms it once its services run and answer (about 10–20 s; switched
+off before that, the start after it goes back to the old kernel). Installing DeSo OS on a disk ("DeSo boot" + "DeSo system") comes in a later version.
 
 Stress test in QEMU (the same autostress as on real hardware, before writing a USB stick):
 

@@ -26,8 +26,10 @@ ABI 1.3 = ABI 1.2 with additions only – a 1.0, 1.1 or 1.2 program runs unchang
 - **`SYSCTL_BOOT_OK`** (17) – only init (anyone else: `ERROR_ACCESS_DENIED`): the trial slot started well and becomes
   the active one. On a start that is not A/B, or when there is nothing to confirm, it does nothing and returns 0;
 - **`SYSCTL_BOOT_UPDATE_BEGIN`** (18) – the other slot is about to be written: marked "being written" in the state (never
-  started until it is finished), the text says which (`slot B`);
-- **`SYSCTL_BOOT_UPDATE_END`** (19, `arg` = that slot: 1 A, 2 B) – written and checked: it is tried at the next start.
+  started until it is finished), the text says which (`slot B`). The update belongs to the calling process until END or its
+  end; another BEGIN meanwhile: `ERROR_ACCESS_DENIED`;
+- **`SYSCTL_BOOT_UPDATE_END`** (19, `arg` = that slot: 1 A, 2 B) – written and checked: it is tried at the next start
+  (only from the process that began: `ERROR_ACCESS_DENIED` otherwise).
 
 `SYS_SYSCTL` may now also answer `ERROR_IO` (the state cannot be read or written where it must lie) and
 `ERROR_NOT_SUPPORTED` (not an A/B start – nothing to update). Programs built with today's `desolib` carry the note

@@ -3,14 +3,14 @@
 #
 #   tests/update-test.sh
 #   ACCEL=kvm tests/update-test.sh
-#   tests/update-test.sh --mutants     the selector that never rejects a trial must be caught
+#   tests/update-test.sh --mutants     three broken rules must be caught
 #
 # 1. ./build.sh --selftest; build/deso.efi signed with the test key (tests/pkg/test-key.pem –
 #    the self-test image trusts it) by tools/desopkg.py sign-efi; an A/B disk image: "DeSo boot"
 #    (512 MiB, FAT32 with 4 KiB clusters: the selector build/dssel.efi as BOOTX64.EFI, slots A and B,
 #    their signatures, STATE) and "DeSo system".
-# 2. QEMU started from that disk again and again (NVMe – the kernel reads partition tables on NVMe and USB disks, not on virtio; the phase "update <step>",
-#    kernel/tests/update.rs).  Every start prints "[UPDATE TEST] booted <slot> state <…>"; this
+# 2. QEMU started from that disk again and again (NVMe – the kernel reads partition tables on NVMe
+#    and USB disks, not on virtio; the phase "update <step>", kernel/tests/update.rs).  Every start prints "[UPDATE TEST] booted <slot> state <…>"; this
 #    script checks the slot started and the state against what the previous starts must have led
 #    to.  The sequence:
 #      update (A)  confirm (B, init's BOOT_OK)  update (B)  report (A tried, never confirmed)
@@ -22,8 +22,13 @@
 #    slot that cannot be loaded – the active one runs and the trial is rejected next time; the
 #    active slot that cannot be loaded – the other one if it is good; no good slot – recovery
 #    (the selector says so and starts nothing); both copies damaged – recovery.
-#    --mutants instead: DESO_BOOT_MUTANT=noabfallback – a trial that never confirms must still be
-#    rejected at the next start; the mutant starts it again, the sequence must fail.
+# 3. A new image: race (one update at a time), hung (a service that hangs – no confirmation, the
+#    next start goes back), okrace (BOOT_OK and an update at once); a slot file with one changed
+#    byte and one without its signature – the other slot; both changed – recovery; dup (a clone
+#    of the disk and a foreign ESP connected – nothing is written, no /esp).
+#    --mutants instead (DESO_BOOT_MUTANT): noabfallback – a trial that never confirms is started
+#    again; nobootsig – the selector starts a slot whose signature is wrong; hungok – init confirms
+#    a start with a hung service.  Each must be seen.
 # Log: logs/test-update.log ("[UPDATE HOST TEST] … PASS" per check).  Ends with the self-test
 # build in build/ (as tests/test.sh leaves it).
 set -uo pipefail
@@ -55,6 +60,8 @@ LOG="$ROOT/logs/test-update.log"
 W="$(mktemp -d /tmp/deso-update-test.XXXXXX)"
 IMG="$W/ab.img"
 QPID=""
+# More disks for one start (step "dup").
+EXTRA=()
 cleanup() {
   [ -n "$QPID" ] && kill -9 "$QPID" 2>/dev/null
   rm -rf "$W"
@@ -90,6 +97,7 @@ boot() {
   qemu-system-x86_64 -machine q35 -m 512M -smp 2 "${ACCEL_ARGS[@]}" \
     -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
     -drive file="$IMG",format=raw,if=none,id=vd0 -device nvme,serial=deso-ab,drive=vd0,bootindex=0 \
+    "${EXTRA[@]}" \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
     -fw_cfg name=opt/deso/autotest,string=1 \
     -fw_cfg "name=opt/deso/phase,string=update $step" \
@@ -172,27 +180,49 @@ recovery() {
 
 mkab() { python3 tools/mkab.py "$@" >> "$W/mkab.log" 2>&1 || bad "tools/mkab.py $*"; }
 
+caught() { CAUGHT=$((CAUGHT + 1)); echo "[UPDATE HOST TEST] mutant $1: caught - $2" >> "$LOG"; echo "mutant $1: caught - $2"; }
+missed() { echo "[UPDATE HOST TEST] mutant $1: NOT caught - $2" >> "$LOG"; echo "mutant $1: NOT caught - $2"; }
 if [ "$MUTANTS" = 1 ]; then
   CAUGHT=0
-  if build DESO_BOOT_MUTANT=noabfallback && fresh_image; then
-    boot update end
-    boot report end
-    # A correct selector goes back to A here; the mutant starts the unconfirmed trial B again.
-    if boot report end && [ "$(booted)" = A ]; then
-      echo "[UPDATE HOST TEST] mutant noabfallback: NOT caught - the start after an unconfirmed trial went back to A" >> "$LOG"
-    else
-      CAUGHT=1
-      echo "[UPDATE HOST TEST] mutant noabfallback: caught - the start after an unconfirmed trial was slot '$(booted)', not A" >> "$LOG"
+  for m in noabfallback nobootsig hungok; do
+    echo "mutant $m: building..."
+    if ! build DESO_BOOT_MUTANT=$m || ! fresh_image; then
+      missed "$m" "the build or its image failed"
+      continue
     fi
-  else
-    bad "the mutant build or its image"
-  fi
-  build
-  if [ "$CAUGHT" = 1 ] && [ "$FAIL" = 0 ]; then
-    echo "PASS - 1/1 mutants caught (logs/test-update.log)"
+    case "$m" in
+      noabfallback)
+        boot update end
+        boot report end
+        # A correct selector goes back to A here; the mutant starts the unconfirmed trial B again.
+        if boot report end && [ "$(booted)" = B ]; then
+          caught "$m" "the start after an unconfirmed trial was B again, not A"
+        else
+          missed "$m" "the start after an unconfirmed trial: slot '$(booted)'"
+        fi ;;
+      nobootsig)
+        mkab damage "$IMG" byteA
+        # A correct selector starts B; the mutant the changed A.
+        if boot report end && [ "$(booted)" = A ]; then
+          caught "$m" "slot A with a changed byte was started"
+        else
+          missed "$m" "slot A with a changed byte: slot '$(booted)' started"
+        fi ;;
+      hungok)
+        boot update end
+        if ! boot hung end && grep -aq "a start with a hung service was confirmed" "$Q"; then
+          caught "$m" "init confirmed a start with a hung service"
+        else
+          missed "$m" "a start with a hung service was not confirmed"
+        fi ;;
+    esac
+  done
+  build || FAIL=$((FAIL + 1))
+  if [ "$CAUGHT" = 3 ] && [ "$FAIL" = 0 ]; then
+    echo "PASS - 3/3 mutants caught (logs/test-update.log)"
     exit 0
   fi
-  echo "FAIL - the mutant was not caught (logs/test-update.log)"
+  echo "FAIL - $CAUGHT/3 mutants caught (logs/test-update.log)"
   exit 1
 fi
 
@@ -258,6 +288,55 @@ mkab damage "$IMG" both
 recovery "both copies of STATE damaged (which slot is good is unknown)"
 P="$(python3 tools/mkab.py places "$IMG" 2>/dev/null)"
 if [ -n "$P" ]; then ok "STATE's two copies at sectors $P: each on a 4 KiB boundary, in different clusters (checked by tools/mkab.py and by the kernel before every write)"; fi
+
+
+# ------------------------------------------------------------------ 4. one update, hung services
+new_image() { fresh_image || bad "tools/mkab.py image: $(tail -n 3 "$W/mkab.log")"; }
+new_image
+expect race end A "generation 1 active A trial - $G" "active A trial B started 0 A good B good" \
+  "one update at a time: 1 of 8 at once accepted, a second desoupdate refused, a new one after the first was killed"
+expect hung end B "active A trial B started 1" "active A trial B started 1" \
+  "a service that hangs at once: the trial is not confirmed"
+expect report end A "active A trial - started 0 A good B bad" "" \
+  "the start after it went back to A"
+expect update end A "" "active A trial B started 0 A good B good" \
+  "desoupdate writes B again"
+expect okrace end B "active A trial B started 1" "active B trial - started 0 A writing B good" \
+  "BOOT_OK and the beginning of an update at once: neither write lost"
+
+# ------------------------------------------------------------------ 5. slots that are not the signed ones
+new_image
+mkab damage "$IMG" byteA
+expect report end B "active A trial - $G" "" \
+  "one byte of slot A changed (the firmware would load it): its signature refuses it, B runs"
+mkab damage "$IMG" byteB
+recovery "one byte of both slots changed"
+new_image
+mkab damage "$IMG" nosigA
+expect report end B "active A trial - $G" "" \
+  "slot A without its signature file: B runs"
+
+# ------------------------------------------------------------------ 6. a clone of the disk
+new_image
+cp --sparse=always "$IMG" "$W/clone.img"
+MAIN="$IMG"; IMG="$W/foreign.img"; new_image; IMG="$MAIN"
+# Everything DeSo OS could write (tools/mkab.py sum), not the whole image: OVMF without a variable
+# store keeps its settings in a file "NvVars" in the root of a FAT partition.
+sum_of() { python3 tools/mkab.py sum "$1" 2>&1 | cut -d' ' -f1; }
+SUM1="$(sum_of "$IMG")"
+EXTRA=(-drive "file=$W/clone.img,format=raw,if=none,id=vd1" -device nvme,serial=deso-clone,drive=vd1
+       -drive "file=$W/foreign.img,format=raw,if=none,id=vd2" -device nvme,serial=deso-foreign,drive=vd2)
+DUP=0
+boot dup end && DUP=1
+echo "[UPDATE HOST TEST] dup: root of DeSo boot now: $(python3 tools/mkab.py sum "$IMG" 2>&1 | cut -d' ' -f2-); clone: $(python3 tools/mkab.py sum "$W/clone.img" 2>&1 | cut -d' ' -f2-)" >> "$LOG"
+if [ "$DUP" = 1 ] && [ ${#SUM1} = 64 ] && [ "$SUM1" = "$(sum_of "$IMG")" ] && [ "$SUM1" = "$(sum_of "$W/clone.img")" ]; then
+  ok "a clone of the disk connected: BOOT_OK and an update refused, no /esp; STATE, the slots, the selector and DeSo system unchanged on both disks (SHA-256)"
+elif [ "$DUP" = 1 ]; then
+  bad "a clone of the disk connected: DeSo OS wrote to a disk (before $SUM1, now $(sum_of "$IMG"), clone $(sum_of "$W/clone.img"))"
+else
+  bad "a clone of the disk connected: $(tr -d '\r' < "$Q" | grep -a "UPDATE TEST\] FAIL" | tail -n 1)"
+fi
+EXTRA=()
 
 TOTAL=$((PASS + FAIL))
 echo "[UPDATE HOST TEST] $PASS/$TOTAL checks passed ($ACCEL)" >> "$LOG"
