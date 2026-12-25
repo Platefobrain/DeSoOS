@@ -43,8 +43,8 @@ fi
 # DESO_PKG_MUTANT (tests/pkg-test.sh --mutants): only with --selftest, only a known name.
 if [ -n "${DESO_PKG_MUTANT:-}" ]; then
   case "$DESO_PKG_MUTANT" in
-    sig|serial|expires|paths|order|hash) ;;
-    *) echo "DESO_PKG_MUTANT: sig, serial, expires, paths, order or hash (got: $DESO_PKG_MUTANT)"; exit 1 ;;
+    sig|serial|expires|paths|order|hash|prevhash|prevgc) ;;
+    *) echo "DESO_PKG_MUTANT: sig, serial, expires, paths, order, hash, prevhash or prevgc (got: $DESO_PKG_MUTANT)"; exit 1 ;;
   esac
   [ "$MODE" = "selftest" ] || { echo "DESO_PKG_MUTANT only with --selftest"; exit 1; }
 fi
@@ -127,8 +127,9 @@ CLOCK_MUTANT_CHECK='cfg(clock_mutant, values("clockfloor"))'
 # DESO_BOOT_MUTANT (tests/update-test.sh --mutants): one rule of the A/B start switched off.
 # noabfallback – the selector (boot/dssel.rs) never rejects a trial that did not confirm;
 # nobootsig – the selector does not check a slot's signature; hungok – init confirms a start
-# without waiting for its services' heartbeat answers.
-BOOT_MUTANTS="noabfallback nobootsig hungok"
+# without waiting for its services' heartbeat answers; okonce – init asks once, even after an
+# error that may pass.
+BOOT_MUTANTS="noabfallback nobootsig hungok okonce"
 # The firmware's target has no SSE registers: DeSoCrypto's plain code, as in the kernel.
 BOOT_RUSTFLAGS="--cfg desocrypto_no_simd"
 BOOT_INIT_CFG=()
@@ -138,11 +139,10 @@ if [ -n "${DESO_BOOT_MUTANT:-}" ]; then
     *) echo "DESO_BOOT_MUTANT: one of $BOOT_MUTANTS (got: $DESO_BOOT_MUTANT)"; exit 1 ;;
   esac
   [ "$MODE" = "selftest" ] || { echo "DESO_BOOT_MUTANT only with --selftest"; exit 1; }
-  if [ "$DESO_BOOT_MUTANT" = hungok ]; then
-    BOOT_INIT_CFG=(--cfg "boot_mutant=\"hungok\"")
-  else
-    BOOT_RUSTFLAGS="$BOOT_RUSTFLAGS --cfg boot_mutant=\"$DESO_BOOT_MUTANT\""
-  fi
+  case "$DESO_BOOT_MUTANT" in
+    hungok|okonce) BOOT_INIT_CFG=(--cfg "boot_mutant=\"$DESO_BOOT_MUTANT\"") ;;
+    *) BOOT_RUSTFLAGS="$BOOT_RUSTFLAGS --cfg boot_mutant=\"$DESO_BOOT_MUTANT\"" ;;
+  esac
 fi
 
 # DESO_LOCK_MUTANT (tests/lock-mutants.sh): the lock holder watch never says "stopped" – only
@@ -320,7 +320,7 @@ for entry in "${PROGRAM_LIST[@]}"; do
     [ -n "${DESO_PKG_MUTANT:-}" ] && EXTRA_CFG+=(--cfg "pkg_mutant=\"$DESO_PKG_MUTANT\"")
   fi
   # init's panic on request (INIT RESTART TEST: /tmp/init-panic) – only in the self-test image;
-  # DESO_RELIAB_MUTANT noheartbeat / stoporder and DESO_BOOT_MUTANT hungok switch off one of init's
+  # DESO_RELIAB_MUTANT noheartbeat / stoporder and DESO_BOOT_MUTANT hungok / okonce switch off one of init's
   # rules.
   [ "$name" = init ] && [ "$MODE" = "selftest" ] && EXTRA_CFG=(--cfg selftest "${RELIAB_CFG[@]}" "${BOOT_INIT_CFG[@]}")
   # The shell's pause before starting a package program (PKG TEST: a gc between the lookup and
@@ -344,8 +344,8 @@ for entry in "${PROGRAM_LIST[@]}"; do
     --extern desogui=build/user/libdesogui.rlib \
     -L dependency=build/user \
     --check-cfg 'cfg(selftest, desocrypto_test, desotls_test, desocrypto_no_simd)' \
-    --check-cfg 'cfg(pkg_mutant, values("sig", "serial", "expires", "paths", "order", "hash"))' \
-    --check-cfg 'cfg(boot_mutant, values("hungok"))' \
+    --check-cfg 'cfg(pkg_mutant, values("sig", "serial", "expires", "paths", "order", "hash", "prevhash", "prevgc"))' \
+    --check-cfg 'cfg(boot_mutant, values("hungok", "okonce"))' \
     --check-cfg "$GUI_MUTANT_CHECK" \
     --check-cfg "$AUDIO_MUTANT_CHECK" \
     --check-cfg "$RELIAB_CHECK" \

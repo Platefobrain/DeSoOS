@@ -1,19 +1,22 @@
 // desopkg – programs from the internet (docs/pkg/README.md; formats: docs/pkg/FORMAT.md).
 //
 //   desopkg refresh                      fetch and check the signed index
-//   desopkg [-y] install <name>[=<ver>]… install (a lower version than installed: a downgrade)
+//   desopkg [-y] install <name>[=<ver>]… install (a lower version than installed: a downgrade);
+//                                        the version a package had before: from the disk
 //   desopkg [-y] update [<name>…]        everything with a newer version, or only the named ones
 //   desopkg [-y] remove <name>…          remove
 //   desopkg [-y] reinstall <name>…       the same version again (repair after verify)
 //   desopkg list                         installed packages, newer versions available
 //   desopkg search <phrase>              the accepted index: names and summaries
-//   desopkg info <name>                  one package: installed, available, dependencies, size
+//   desopkg info <name>                  one package: installed, previous, available, dependencies
 //   desopkg verify [<name>]              every installed file against its manifest
 //
 // How a change is made: the new package directories are built next to the old
 // ones, then one new generation file `gen/<m>` names the new set – the highest valid generation
 // is the current one (like the DeSoFS superblock).  A crash anywhere leaves the old or the new
-// generation whole; `gc` removes what nothing points to, also after a crash.
+// generation whole; `gc` removes what nothing points to, also after a crash.  Each package's
+// previous version stays on the disk (`previous=` in the generation): going back to it is a new
+// generation pointing to that directory – checked whole first, nothing copied, no network.
 //
 // Trust: the index is signed (P-256, /etc/desopkg/keys), every package pinned by its size and
 // SHA-256 in the index; HTTPS to exactly the host of /etc/desopkg/repo (no redirects), the CA
@@ -62,7 +65,7 @@ use desotls::record::Suite;
 use desotls::roots::Anchors;
 #[cfg(not(selftest))]
 use desotls::roots::Roots;
-use pkgfmt::{GenEntry, Index, IndexEntry, InstallReason, Key, RepoConfig, Version};
+use pkgfmt::{GenEntry, Index, IndexEntry, InstallReason, Key, Manifest, Previous, RepoConfig, Version};
 use pkgsolve::{Action, Installed, Plan, Request};
 use pkgstate::{Current, ROOT};
 
@@ -488,8 +491,120 @@ fn reason_text(r: InstallReason) -> &'static str {
     if r == InstallReason::Explicit { "explicit" } else { "dependency" }
 }
 
+// ------------------------------------------------------------------ previous versions on the disk
+
+/// A package's previous version, checked whole: ready to be the current one again.
+struct Copy {
+    dir: String,
+    manifest: [u8; 32],
+    programs: Vec<String>,
+    /// What the solver needs, made from the manifest (nothing to download: size 0).
+    entry: IndexEntry,
+}
+
+/// A version directory against its manifest: every file's size and SHA-256, nothing missing,
+/// nothing extra (empty directories are not looked at).  Each problem goes to `found` (its kind,
+/// the path); returns how many.
+fn check_dir(vdir: &str, m: &Manifest, found: &mut dyn FnMut(&str, &str)) -> usize {
+    let mut bad = 0;
+    let mut problem = |kind: &str, path: &str| {
+        bad += 1;
+        found(kind, path);
+    };
+    let mut expect: Vec<String> = vec![format!("{}/package", vdir)];
+    for f in &m.files {
+        let path = format!("{}/{}", vdir, f.path);
+        match pkgstate::read_file(&path, pkgfmt::MAX_DATA as usize + 1) {
+            Err(_) => problem("MISSING", &path),
+            Ok(b) if b.len() as u64 != f.size || desocrypto::sha256::sha256(&b) != f.sha256 => problem("MODIFIED", &path),
+            Ok(_) => {}
+        }
+        expect.push(path);
+    }
+    let mut stack = vec![vdir.to_string()];
+    while let Some(d) = stack.pop() {
+        for (is_dir, n) in pkgstate::list(&d).unwrap_or_default() {
+            let p = format!("{}/{}", d, n);
+            if is_dir {
+                stack.push(p);
+            } else if !expect.contains(&p) {
+                problem("UNEXPECTED", &p);
+            }
+        }
+    }
+    bad
+}
+
+/// The previous version `p` of the package `name`, if the whole of it is on the disk as it was
+/// installed: the `package` file by its hash in the generation, then every file by it.
+/// Err = what is wrong with it.
+fn disk_copy(name: &str, p: &Previous) -> Result<Copy, String> {
+    let vdir = pkgstate::version_dir(name, &p.dir);
+    let raw = pkgstate::read_file(&format!("{}/package", vdir), pkgfmt::MAX_MANIFEST).map_err(|_| String::from("missing"))?;
+    // The self-test mutant "prevhash": the copy not checked.
+    let check = !cfg!(pkg_mutant = "prevhash");
+    if check && desocrypto::sha256::sha256(&raw) != p.manifest {
+        return Err(String::from("damaged: its package file"));
+    }
+    let m = pkgfmt::parse_manifest(&raw, &system_name).map_err(|r| format!("damaged: {}", r))?;
+    if m.name != name || m.version != p.version {
+        return Err(String::from("damaged: another package"));
+    }
+    let mut why = String::new();
+    let mut note = |kind: &str, path: &str| {
+        if why.is_empty() {
+            why = format!("damaged: {} {}", kind, path);
+        }
+    };
+    if check && check_dir(&vdir, &m, &mut note) > 0 {
+        return Err(why);
+    }
+    Ok(Copy {
+        dir: p.dir.clone(),
+        manifest: desocrypto::sha256::sha256(&raw),
+        programs: m.programs().iter().map(|s| s.to_string()).collect(),
+        entry: IndexEntry { name: m.name, version: m.version, abi: m.abi, size: 0, sha256: [0; 32], depends_raw: m.depends_raw, depends: m.depends, conflicts: m.conflicts, summary: m.summary },
+    })
+}
+
+fn copy_of<'a>(copies: &'a [Copy], name: &str, version: Version) -> Option<&'a Copy> {
+    copies.iter().find(|c| c.entry.name == name && c.entry.version == version)
+}
+
+/// `idx` with the copies on the disk in place of the same versions in the repository.
+fn with_copies(mut idx: Index, copies: &[Copy]) -> Index {
+    idx.packages.retain(|e| copy_of(copies, &e.name, e.version).is_none());
+    idx.packages.extend(copies.iter().map(|c| c.entry.clone()));
+    idx
+}
+
+fn empty_index() -> Index {
+    Index { repo: String::new(), channel: String::new(), arch: String::new(), serial: 0, issued: 0, expires: 0, packages: Vec::new() }
+}
+
+/// The packages of `list` asked for in the version they had before (`name=version`), as good
+/// copies on the disk.  A copy that is not whole is said and left out: the repository then.
+fn requested_copies(cur: &Current, list: &[(String, Option<Version>)]) -> Res<Vec<Copy>> {
+    let mut copies: Vec<Copy> = Vec::new();
+    for (name, want) in list {
+        let prev = cur.generation.packages.iter().find(|e| e.name == *name).and_then(|e| e.previous.as_ref());
+        let Some(p) = prev.filter(|p| Some(p.version) == *want) else { continue };
+        if copy_of(&copies, name, p.version).is_some() {
+            continue;
+        }
+        match disk_copy(name, p) {
+            Ok(c) if !pkgsolve::compatible(&c.entry) => {
+                return fail(EXIT_REFUSED, format!("{} {} needs ABI {}.{} - this system has {}.{}", name, p.version, c.entry.abi.0, c.entry.abi.1, pkgfmt::SYSTEM_ABI.0, pkgfmt::SYSTEM_ABI.1));
+            }
+            Ok(c) => copies.push(c),
+            Err(why) => println!("the copy of {} {} on the disk is not used ({}) - asking the repository", name, p.version, why),
+        }
+    }
+    Ok(copies)
+}
+
 /// The plan on the screen and the y/N question (`-y` skips it).  false = not confirmed.
-fn confirm(plan: &Plan, idx: &Index, yes: bool) -> bool {
+fn confirm(plan: &Plan, idx: &Index, copies: &[Copy], yes: bool) -> bool {
     trace(&format!("confirm: {} steps", plan.steps.len()));
     let mut bytes = 0u64;
     for s in &plan.steps {
@@ -501,6 +616,10 @@ fn confirm(plan: &Plan, idx: &Index, yes: bool) -> bool {
             Action::Downgrade(f) => format!("  downgrade  {} {} -> {}  (WARNING: an older version)", s.name, f, s.version),
             Action::Reinstall => format!("  reinstall  {} {}", s.name, s.version),
         };
+        if copy_of(copies, &s.name, s.version).is_some() {
+            println!("{}  (from the disk, no download)", line);
+            continue;
+        }
         if let Some(e) = idx.find(&s.name, s.version) {
             bytes += e.size;
         }
@@ -602,11 +721,7 @@ fn build_package(e: &IndexEntry, cfg: &RepoConfig, now: u64, before_dir: &mut dy
     let bytes = download(&url, e.size as usize, Some(e.size), now)?;
     let pkg = pkgfmt::check_pkg_against_index(&bytes, e, &system_name).map_err(|r| Fail(EXIT_REFUSED, format!("{} {} refused: {}", e.name, e.version, r)))?;
     let programs: Vec<String> = pkg.manifest.programs().iter().map(|s| s.to_string()).collect();
-    for p in &programs {
-        if deso::stat(&format!("/disk/bin/{}", p)).is_ok() {
-            return fail(EXIT_REFUSED, format!("{} {} refused: its program {} is already in /disk/bin (copied by hand) - remove that copy first", e.name, e.version, p));
-        }
-    }
+    no_clash(e, &programs)?;
     crash_point("K5");
     let dir = format!("{}-{}", e.version, dir_id()?);
     before_dir(&dir, desocrypto::sha256::sha256(pkg.manifest_bytes), &programs)?;
@@ -629,12 +744,35 @@ fn build_package(e: &IndexEntry, cfg: &RepoConfig, now: u64, before_dir: &mut dy
     Ok((dir, desocrypto::sha256::sha256(pkg.manifest_bytes), programs))
 }
 
-/// Carries out a plan: packages built, then the new generation (the moment of change), then gc.
-fn apply(plan: &Plan, op: &str, cur: Option<&Current>, idx: Option<&Index>, cfg: Option<&RepoConfig>) -> Res<u64> {
+/// Programs already in /disk/bin (copied by hand) win over a package's: refused.
+fn no_clash(e: &IndexEntry, programs: &[String]) -> Res<()> {
+    for p in programs {
+        if deso::stat(&format!("/disk/bin/{}", p)).is_ok() {
+            return fail(EXIT_REFUSED, format!("{} {} refused: its program {} is already in /disk/bin (copied by hand) - remove that copy first", e.name, e.version, p));
+        }
+    }
+    Ok(())
+}
+
+/// The spare the package `s` has after the change: another version – the one it had; the same
+/// version (kept or reinstalled) – the spare it had; new – none.
+fn previous_after(cur: Option<&Current>, s: &pkgsolve::Step) -> Option<Previous> {
+    let old = cur?.generation.packages.iter().find(|p| p.name == s.name)?;
+    if old.version == s.version {
+        return old.previous.clone();
+    }
+    Some(Previous { version: old.version, dir: old.dir.clone(), manifest: old.manifest })
+}
+
+/// Carries out a plan: packages built (those in `copies` are on the disk already), then the new
+/// generation (the moment of change), then gc.
+fn apply(plan: &Plan, op: &str, cur: Option<&Current>, idx: Option<&Index>, cfg: Option<&RepoConfig>, copies: &[Copy]) -> Res<u64> {
     trace("apply");
-    let now = if plan.fetches().is_empty() { 0 } else { trusted_now()? };
-    // Space: the packages' sizes + spare.
-    let need: u64 = plan.fetches().iter().filter_map(|s| idx.and_then(|i| i.find(&s.name, s.version))).map(|e| e.size).sum::<u64>();
+    let mut downloads = plan.fetches();
+    downloads.retain(|s| copy_of(copies, &s.name, s.version).is_none());
+    let now = if downloads.is_empty() { 0 } else { trusted_now()? };
+    // Space: the sizes of what is downloaded + spare.
+    let need: u64 = downloads.iter().filter_map(|s| idx.and_then(|i| i.find(&s.name, s.version))).map(|e| e.size).sum::<u64>();
     if need > 0 {
         if let Some(free) = free_on_disk() {
             if free < need + SPARE {
@@ -648,11 +786,25 @@ fn apply(plan: &Plan, op: &str, cur: Option<&Current>, idx: Option<&Index>, cfg:
     let mut early: Option<u64> = None;
     for s in &plan.steps {
         let kept = cur.and_then(|c| c.generation.packages.iter().find(|p| p.name == s.name && p.version == s.version));
-        let e = match (s.action, kept) {
-            (Action::Keep, Some(k)) => {
+        let e = match (s.action, kept, copy_of(copies, &s.name, s.version)) {
+            (Action::Keep, Some(k), _) => {
                 let mut k = k.clone();
                 k.reason = s.reason;
                 k
+            }
+            (_, _, Some(c)) => {
+                no_clash(&c.entry, &c.programs)?;
+                GenEntry {
+                    name: s.name.clone(),
+                    version: s.version,
+                    dir: c.dir.clone(),
+                    reason: s.reason,
+                    manifest: c.manifest,
+                    previous: previous_after(cur, s),
+                    depends_raw: c.entry.depends_raw.clone(),
+                    conflicts: c.entry.conflicts.clone(),
+                    programs: c.programs.clone(),
+                }
             }
             _ => {
                 let (Some(idx), Some(cfg)) = (idx, cfg) else {
@@ -670,7 +822,7 @@ fn apply(plan: &Plan, op: &str, cur: Option<&Current>, idx: Option<&Index>, cfg:
                     Ok(())
                 };
                 let (dir, manifest, programs) = build_package(ie, cfg, now, &mut before_dir)?;
-                GenEntry { name: s.name.clone(), version: s.version, dir, reason: s.reason, manifest, depends_raw: ie.depends_raw.clone(), conflicts: ie.conflicts.clone(), programs }
+                GenEntry { name: s.name.clone(), version: s.version, dir, reason: s.reason, manifest, previous: previous_after(cur, s), depends_raw: ie.depends_raw.clone(), conflicts: ie.conflicts.clone(), programs }
             }
         };
         entries.push(e);
@@ -707,7 +859,7 @@ fn apply(plan: &Plan, op: &str, cur: Option<&Current>, idx: Option<&Index>, cfg:
 #[cfg(pkg_mutant = "order")]
 fn mutant_early_generation(op: &str, so_far: &[GenEntry], ie: &IndexEntry, dir: &str, manifest: [u8; 32], programs: &[String]) -> Res<u64> {
     let mut e: Vec<GenEntry> = so_far.to_vec();
-    e.push(GenEntry { name: ie.name.clone(), version: ie.version, dir: dir.to_string(), reason: InstallReason::Explicit, manifest, depends_raw: ie.depends_raw.clone(), conflicts: ie.conflicts.clone(), programs: programs.to_vec() });
+    e.push(GenEntry { name: ie.name.clone(), version: ie.version, dir: dir.to_string(), reason: InstallReason::Explicit, manifest, previous: None, depends_raw: ie.depends_raw.clone(), conflicts: ie.conflicts.clone(), programs: programs.to_vec() });
     let m = pkgstate::generations(&system_name).highest + 1;
     pkgstate::write_new(&format!("{}/{}", pkgstate::GEN_DIR, m), &[&pkgfmt::make_generation(m, op, &e)]).map_err(|r| Fail(EXIT_DISK, deso::strerror(r).to_string()))?;
     Ok(m)
@@ -744,15 +896,57 @@ fn parse_name_ver(a: &str) -> Res<(String, Option<Version>)> {
     Ok((n.to_string(), v))
 }
 
+fn refused(r: pkgsolve::Refusal) -> Fail {
+    Fail(EXIT_REFUSED, r.msg)
+}
+
+/// The plan of an `install` whose every package is a version it had before and is on the disk: no
+/// index, no time, no network.  Ok(None) = something it needs is not on the disk.
+fn plan_from_disk(cur: &Current, req: &Request, copies: &mut Vec<Copy>) -> Res<Option<Plan>> {
+    match pkgsolve::solve(&installed_of(Some(cur)), &with_copies(empty_index(), copies), req) {
+        Ok(p) => return Ok(Some(p)),
+        Err(r) if r.id != "unsatisfied" => return Err(refused(r)),
+        Err(_) => {}
+    }
+    // A dependency is missing: the previous versions of the other packages may have it.
+    let asked = copies.len();
+    for e in &cur.generation.packages {
+        if let Some(p) = e.previous.as_ref().filter(|p| copy_of(copies, &e.name, p.version).is_none()) {
+            copies.extend(disk_copy(&e.name, p).ok());
+        }
+    }
+    if let Ok(p) = pkgsolve::solve(&installed_of(Some(cur)), &with_copies(empty_index(), copies), req) {
+        return Ok(Some(p));
+    }
+    copies.truncate(asked);
+    println!("not everything it needs is on the disk - asking the repository");
+    Ok(None)
+}
+
 fn change(req: Request, op: &str, yes: bool) -> Res<()> {
-    let keys = keys()?;
-    let cfg = repo()?;
     let g = pkgstate::generations(&system_name);
     let cur = g.current.as_ref();
+    // `install name=version` of the version a package had before: from the disk.
+    let mut copies: Vec<Copy> = Vec::new();
+    if let (Request::Install(list), Some(c)) = (&req, cur) {
+        copies = requested_copies(c, list)?;
+        if !copies.is_empty() && list.iter().all(|(n, v)| v.is_some_and(|v| copy_of(&copies, n, v).is_some())) {
+            if let Some(plan) = plan_from_disk(c, &req, &mut copies)? {
+                return carry_out(&plan, &req, op, cur, None, None, &copies, yes);
+            }
+        }
+    }
+    let keys = keys()?;
+    let cfg = repo()?;
     let needs_index = !matches!(req, Request::Remove(_));
-    let idx = if needs_index { Some(index_for_change(&keys, &cfg, matches!(req, Request::Update(_)))?) } else { None };
-    let empty = Index { repo: String::new(), channel: String::new(), arch: String::new(), serial: 0, issued: 0, expires: 0, packages: Vec::new() };
-    let plan = pkgsolve::solve(&installed_of(cur), idx.as_ref().unwrap_or(&empty), &req).map_err(|r| Fail(EXIT_REFUSED, r.msg))?;
+    let idx = if needs_index { with_copies(index_for_change(&keys, &cfg, matches!(req, Request::Update(_)))?, &copies) } else { empty_index() };
+    let plan = pkgsolve::solve(&installed_of(cur), &idx, &req).map_err(refused)?;
+    carry_out(&plan, &req, op, cur, Some(&idx), Some(&cfg), &copies, yes)
+}
+
+/// The plan shown, confirmed and applied.
+#[allow(clippy::too_many_arguments)]
+fn carry_out(plan: &Plan, req: &Request, op: &str, cur: Option<&Current>, idx: Option<&Index>, cfg: Option<&RepoConfig>, copies: &[Copy], yes: bool) -> Res<()> {
     if !plan.changes() {
         println!("{}", if matches!(req, Request::Update(_)) { "nothing to update" } else { "nothing to do" });
         for n in &plan.unneeded {
@@ -760,10 +954,10 @@ fn change(req: Request, op: &str, yes: bool) -> Res<()> {
         }
         return Ok(());
     }
-    if !confirm(&plan, idx.as_ref().unwrap_or(&empty), yes) {
+    if !confirm(plan, idx.unwrap_or(&empty_index()), copies, yes) {
         return fail(EXIT_ABORTED, "aborted - nothing changed");
     }
-    let m = apply(&plan, op, cur, idx.as_ref(), Some(&cfg))?;
+    let m = apply(plan, op, cur, idx, cfg, copies)?;
     println!("generation {} is now current", m);
     Ok(())
 }
@@ -835,6 +1029,12 @@ fn cmd_info(name: &str) -> Res<()> {
         Some(p) => println!("installed  {} ({}, {})", p.version, reason_text(p.reason), pkgstate::version_dir(&p.name, &p.dir)),
         None => println!("installed  -"),
     }
+    if let Some(v) = inst.as_ref().and_then(|p| p.previous.as_ref()) {
+        match disk_copy(name, v) {
+            Ok(_) => println!("previous   {} (on the disk - no network needed)", v.version),
+            Err(why) => println!("previous   {} (its copy on the disk is {} - it would be downloaded)", v.version, why),
+        }
+    }
     let newest = idx.as_ref().and_then(|i| pkgsolve::newest(i, name));
     if let Some(n) = newest {
         println!("available  {}", n.version);
@@ -900,36 +1100,8 @@ fn cmd_verify(only: Option<&str>) -> Res<()> {
             continue;
         }
         let vdir = pkgstate::version_dir(&e.name, &e.dir);
-        let mut expect: Vec<String> = vec![format!("{}/package", vdir)];
-        for f in &m.files {
-            let path = format!("{}/{}", vdir, f.path);
-            expect.push(path.clone());
-            files += 1;
-            match pkgstate::read_file(&path, pkgfmt::MAX_DATA as usize + 1) {
-                Err(_) => {
-                    println!("MISSING     {}", path);
-                    bad += 1;
-                }
-                Ok(b) if b.len() as u64 != f.size || desocrypto::sha256::sha256(&b) != f.sha256 => {
-                    println!("MODIFIED    {}", path);
-                    bad += 1;
-                }
-                Ok(_) => {}
-            }
-        }
-        // Files outside the manifest (empty directories are not looked at).
-        let mut stack = vec![vdir.clone()];
-        while let Some(d) = stack.pop() {
-            for (is_dir, n) in pkgstate::list(&d).unwrap_or_default() {
-                let p = format!("{}/{}", d, n);
-                if is_dir {
-                    stack.push(p);
-                } else if !expect.contains(&p) {
-                    println!("UNEXPECTED  {}", p);
-                    bad += 1;
-                }
-            }
-        }
+        files += m.files.len();
+        bad += check_dir(&vdir, m, &mut |kind, path| println!("{:<11} {}", kind, path));
         for p in &e.programs {
             if deso::stat(&format!("/disk/bin/{}", p)).is_ok() {
                 println!("SHADOWED    {}/bin/{} (a copy in /disk/bin/{} runs instead)", vdir, p, p);

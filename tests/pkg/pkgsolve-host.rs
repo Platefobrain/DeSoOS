@@ -207,5 +207,5 @@ fn main() {
         println!("[PKG HOST TEST] FAIL solver: {} of {} cases", fails, cases.len());
         std::process::exit(1);
     }
-    println!("[PKG HOST TEST] 6/6 solver (user/lib/pkgsolve.rs on the host): {} cases – every rule PASS", cases.len());
+    println!("[PKG HOST TEST] 6/7 solver (user/lib/pkgsolve.rs on the host): {} cases – every rule PASS", cases.len());
 }

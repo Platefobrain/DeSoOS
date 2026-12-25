@@ -197,14 +197,26 @@ const NET_CLASS: u64 = 0x020000;
 /// old, `Beat::fresh`) – a slot whose services do not come up, or hang, is never confirmed, and
 /// the start after it goes back to the old slot (docs/ARCHITECTURE.md, "A/B start").
 const BOOT_OK_STABLE_MS: u64 = 10_000;
+/// An error that may pass (no memory, no pipe, a disk error) does not cost the start its
+/// confirmation: init asks again, no sooner than this after the last attempt …
+const BOOT_OK_RETRY_MS: u64 = 10_000;
+/// … and at most this many times in all.  Any other refusal is final.
+const BOOT_OK_TRIES: u32 = 5;
 
 /// Asks the kernel to confirm this start; its answer is printed unless the start was not an
-/// A/B one (then there is nothing to confirm and nothing to say).
-fn boot_ok() {
+/// A/B one (then there is nothing to confirm and nothing to say).  true = settled (confirmed,
+/// nothing to confirm, or a final refusal); false = an error that may pass.
+fn boot_ok() -> bool {
     if handle_info(SYSCTL).map(|(k, _)| k) != Ok(KIND_SYSCTL) {
-        return;
+        return true;
     }
-    let Ok((r, w)) = pipe() else { return };
+    let (r, w) = match pipe() {
+        Ok(p) => p,
+        Err(e) => {
+            println!("init: boot ok: no pipe ({})", strerror(e));
+            return false;
+        }
+    };
     let rc = sysctl(SYSCTL, SYSCTL_BOOT_OK, 0, w);
     close(w);
     let mut text = [0u8; 256];
@@ -219,9 +231,10 @@ fn boot_ok() {
     close(r);
     let t = core::str::from_utf8(&text[..n]).unwrap_or("").trim_end();
     if rc == 0 && t.contains("not an A/B start") {
-        return;
+        return true;
     }
     println!("init: {} ({})", if t.is_empty() { "boot ok" } else { t }, if rc == 0 { "OK" } else { strerror(rc) });
+    !matches!(rc, ERROR_OUT_OF_MEMORY | ERROR_IO)
 }
 
 enum Device {
@@ -1225,21 +1238,32 @@ fn main(args: Args) -> i32 {
     let mut nstop = 0;
     let mut stop_at = 0;
     let mut boot_ok_done = false;
+    let mut boot_ok_tries = 0u32;
+    let mut boot_ok_next = 0u64;
     let mut stable_since: Option<u64> = None;
     loop {
         // Services waiting for a restart (not while `init test` is ending).
         let now = uptime_ms();
         // A/B start: every started service running (none restarting) for BOOT_OK_STABLE_MS, at
-        // least one of them, and each answering now.
+        // least one of them, and each answering now – looked at again before every attempt.
         if !boot_ok_done && ending.is_none() {
             if svcs.iter().all(|s| matches!(s.life.st, St::Running | St::Stopped | St::NoDevice | St::NoDriver)) {
                 let since = *stable_since.get_or_insert(now);
                 let running = || svcs.iter().filter(|s| s.life.st == St::Running);
                 // Mutant (tests/update-test.sh --mutants): "running" is enough.
                 let answering = cfg!(boot_mutant = "hungok") || (running().count() > 0 && running().all(|s| s.beat.fresh(sup.clock.now)));
-                if now.saturating_sub(since) >= BOOT_OK_STABLE_MS && answering {
-                    boot_ok_done = true;
-                    boot_ok();
+                if now.saturating_sub(since) >= BOOT_OK_STABLE_MS && answering && now >= boot_ok_next {
+                    boot_ok_tries += 1;
+                    // Mutant (tests/update-test.sh --mutants): one attempt, whatever its result.
+                    if boot_ok() || cfg!(boot_mutant = "okonce") {
+                        boot_ok_done = true;
+                    } else if boot_ok_tries == BOOT_OK_TRIES {
+                        boot_ok_done = true;
+                        // "may": a write that reached the disk and then reported an error counts.
+                        println!("init: boot ok failed {} times - this start may not be confirmed and the next one may go back to the old kernel", BOOT_OK_TRIES);
+                    } else {
+                        boot_ok_next = uptime_ms() + BOOT_OK_RETRY_MS;
+                    }
                 }
             } else {
                 stable_since = None;

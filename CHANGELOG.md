@@ -2,6 +2,38 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.95.2 — 2026-12-25 (BOOT_OK tried again, one rule for key files, desopkg keeps each package's previous version)
+
+Plan: `claude/V0952-PLAN.md` (P1 dropped – nobody has an older version installed; P2, P3 yes). ABI 1.3, the A/B state's
+format and the A/B rules unchanged.
+
+- **init asks for BOOT_OK again after an error that may pass** (`user/services/init.rs`): no pipe, `ERROR_OUT_OF_MEMORY`
+  or `ERROR_IO` – the next attempt no sooner than 10 s later, five in all; before every one the whole condition again
+  (every service up 10 s, at least one, each answering its heartbeat). Any other refusal is final, as before. After the
+  fifth one line: the start *may* not be confirmed and the next one *may* go back (a write can reach the disk and still
+  report an error). Before, one passing error cost a good kernel its confirmation.
+- **The A/B start reads key files by desopkg's rules** (`common/slotsig.rs`): the whole file first – the header, 0–16
+  keys, valid and different ids, three fields, a point on the curve, `end`, nothing after it, the text rules – and one
+  wrong line anywhere means no key counts. Before, the first line that began like the wanted key was enough. Still no
+  allocation. The host test gives both readers every "keys" and "sig" vector (PKG HOST TEST 7/7). It found one more
+  difference at once: a high-S signature of a slot passed the selector, desopkg refuses it – refused by both now
+  (`tools/desopkg.py sign-efi` always made low-S ones).
+- **desopkg keeps the version a package had before** (`user/bin/desopkg.rs`): `desopkg install <name>=<that version>` goes
+  back to it from the disk – no server, no index, no time from the network needed. The generation names it (`previous=`,
+  `previous_hash=`, docs/pkg/FORMAT.md 5), `gc` keeps its directory. Nothing is copied: the new generation points to
+  the old directory, and the version left becomes the previous one, so forward again works the same way. One spare per
+  package, whatever happens to other packages; `reinstall` keeps it, `remove` drops it.
+  - The copy is checked whole before it is used: its `package` file by the hash in the generation, every file by size
+    and SHA-256, nothing missing, nothing extra. Not whole = never used: a message, then the repository.
+  - The rules are the same as for a download: dependencies (from the disk too, if that is where they are), "would
+    break", conflicts, ABI, a program already in `/disk/bin`. Several packages, some from the disk and some downloaded:
+    one new generation or none.
+  - The question says "from the disk, no download"; `desopkg info` has the line `previous`.
+- **Tests**: UPDATE TEST 34 checks (new steps `oklimit`, `okretry`), 4 mutants (new `okonce`: init asks once). PKG TEST 7
+  checks: part 3 (`pkg b3`, a fresh volume), eight power losses (were four), mutants 8 (new `prevhash`: the copy not
+  checked; `prevgc`: `gc` deletes it). Part 2's crash points of a download use 1.0.1 – 1.1.0 is on the disk by then.
+  24 new vectors (generations, key files). All passed on the first run (docs/RELEASE.md); 455 tests in `tests/test.sh`.
+
 ## v0.95.1 — 2026-12-24 (A/B start: the review's fixes)
 
 Plan: `claude/V0951-PLAN.md` (N1: these fixes are v0.95.1, so desopkg's kept version becomes v0.95.2, the installer

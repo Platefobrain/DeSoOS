@@ -251,6 +251,8 @@ version=1.2.0
 dir=1.2.0-5f2a9c01d4e7b3a8
 reason=explicit
 manifest=<SHA-256 of the package file in that directory>
+previous=1.1.0-00112233445566aa     (this line and the next: both or neither)
+previous_hash=<SHA-256 of the package file in the previous directory>
 depends=fonts>=1.0.0                (0–16)
 conflicts=oldwitaj                  (0–16)
 program=witaj                       (0–256; 256 in the whole generation)
@@ -269,6 +271,8 @@ hash=<64 hex>
 | `dir` | `<version of this block>-<16 hex>` | `bad_dir` |
 | `reason` | `explicit` or `dependency` | `bad_reason` |
 | `manifest` | 64 hex | `bad_manifest` |
+| `previous` | `<version>-<16 hex>`, a version other than this block's; `previous_hash` must follow | `bad_previous`, `unexpected_key` |
+| `previous_hash` | 64 hex | `bad_previous` |
 | `program` | name grammar; not a system name; not used by any package of the generation; ≤ 256 in all | `bad_program_name`, `reserved_name`, `dup_program`, `too_many` |
 | `hash` | 64 hex == SHA-256 of the file from its first byte to the `\n` just before `hash=` | `bad_hash` |
 
@@ -276,6 +280,10 @@ Then each package against `/disk/pkg/<package>/<dir>/package`: missing (`missing
 SHA-256 of that file == `manifest` (`manifest_mismatch`); the manifest valid (§3); `name`,
 `version`, the program list (in manifest order), `depends` and `conflicts` equal
 (`entry_mismatch`).
+
+`previous` is the version the package had before, still on the disk. Its directory is **not** looked at here: a
+missing or damaged one does not make the generation invalid. Whoever uses it checks it first: `package` ==
+`previous_hash`, the manifest valid with this name and version, every file its size and SHA-256, no other file.
 
 **The current generation is the highest `n` whose file passes all of this** – like the DeSoFS
 superblock. A file that is unfinished or damaged fails and the previous one stays in force.
@@ -313,7 +321,7 @@ Run on the host by `tests/test.sh` (PKG HOST TEST: `tools/desopkg.py --test`,
 | package | `bad_header` `size_mismatch` `file_sha_mismatch` `bad_elf` `abi_mismatch` |
 | index | `bad_repo` `bad_channel` `bad_serial` `bad_date` `bad_times` `dup_package` `expired` `issued_in_future` `repo_mismatch` `pkg_size_mismatch` `pkg_sha_mismatch` `index_mismatch` `not_in_index` |
 | signature, keys, repo | `bad_alg` `bad_keyid` `sig_encoding` `high_s` `unknown_key` `bad_signature` `bad_key` `bad_url` |
-| generation | `bad_generation` `generation_mismatch` `bad_op` `bad_dir` `bad_reason` `bad_manifest` `dup_program` `bad_hash` `missing_package` `manifest_mismatch` `entry_mismatch` |
+| generation | `bad_generation` `generation_mismatch` `bad_op` `bad_dir` `bad_reason` `bad_manifest` `bad_previous` `dup_program` `bad_hash` `missing_package` `manifest_mismatch` `entry_mismatch` |
 
 ## 8. What this does not protect against
 

@@ -10,14 +10,14 @@ on the writable `/disk`. The system itself (kernel, `/bin`, `/etc`) is changed o
 |---|---|
 | `desopkg refresh` | fetches and checks the signed index |
 | `desopkg install <name>…` | the newest version with its dependencies |
-| `desopkg install <name>=<version>` | exactly that version – also an older one (a downgrade warning and `y/N`) |
+| `desopkg install <name>=<version>` | exactly that version – also an older one (a downgrade warning and `y/N`); the version the package had before comes from the disk, without the network |
 | `desopkg update` | everything with a newer version (always refreshes the index first) |
 | `desopkg update <name>…` | only the named packages (and what their new versions need) |
 | `desopkg remove <name>…` | removes; dependencies nobody needs any more are listed as "no longer needed" |
 | `desopkg reinstall <name>…` | the same version again, downloaded anew (repair after `verify`) |
 | `desopkg list` | installed packages, why (explicit / dependency), newer versions available, the generation |
 | `desopkg search <phrase>` | names and summaries in the accepted index |
-| `desopkg info <name>` | installed and available versions, dependencies, size, programs |
+| `desopkg info <name>` | installed, previous and available versions, dependencies, size, programs |
 | `desopkg verify [<name>]` | every installed file against its manifest: `OK`, `MISSING`, `MODIFIED`, `UNEXPECTED`, `SHADOWED`, `DAMAGED` |
 
 `-y` answers the question itself. Exit codes: 0 OK, 1 usage, 2 refused (signature, rules,
@@ -44,10 +44,29 @@ finds its data in `../share/`.
 3. A new file `gen/<m>` names the new set. **The current generation is the highest one that is
    valid** (like the DeSoFS superblock): until `gen/<m>` is whole, the old one is in force.
 4. `gc`: everything nothing points to is removed (the previous generation and its directories stay
-   as a spare, and the two newest indexes).
+   as a spare, the previous version of every package, and the two newest indexes).
 
 A crash or a power loss at any point leaves the old or the new generation whole; the next desopkg
 command finishes the clean-up. There is no journal and nothing to repair.
+
+## Going back to the previous version
+
+The version a package had before the one it has stays on the disk (`desopkg info` shows it as `previous`). When a new
+one does not work:
+
+```
+desopkg info witaj                previous   1.0.0 (on the disk - no network needed)
+desopkg install witaj=1.0.0       downgrade  witaj 1.1.0 -> 1.0.0 …  (from the disk, no download)
+```
+
+- No server, index or time is needed. The new generation points to the directory that is there; the version left (1.1.0)
+  becomes the previous one, so `desopkg install witaj=1.1.0` goes forward again the same way.
+- One previous version per package: with 1.0.0 → 1.1.0 → 1.2.0 only 1.1.0 stays; 1.0.0 would be downloaded. Changes of
+  other packages do not touch it; `reinstall` keeps it, `remove` drops it.
+- Before use every file is checked against its SHA-256; a copy with anything changed, missing or added is not used –
+  desopkg says so and asks the repository.
+- The rules are those of any change: a version another package cannot work with is refused. A dependency missing from the
+  disk is downloaded – then the network is needed.
 
 ## Trust
 
@@ -129,10 +148,10 @@ Their systems then trust only their key: DecodeSoft's packages no longer install
 
 | Test | What |
 |---|---|
-| PKG HOST TEST (`tests/test.sh`) | `tools/desopkg.py --test`, Rust = Python on the formats' vectors, the solver's table |
+| PKG HOST TEST (`tests/test.sh`) | `tools/desopkg.py --test`, Rust = Python on the formats' vectors, the solver's table, the A/B start's reader of keys and signatures (`common/slotsig.rs`) = desopkg's |
 | PKG FORMAT TEST (`tests/test.sh`, QEMU) | the vectors judged by `pkgfmt.rs` in user space, `/etc/desopkg`, every `/bin` program through `check_program` |
-| PKG TEST (`tests/pkg-test.sh`, QEMU) | part 1: desopkg against `tests/repo-stub.py` – install, run, update, downgrade, dependencies, refusals, remove, verify, reinstall, refused indexes and transfers, no memory, a big package; part 2: desopkg killed at every crash point (K1–K10), the lock, the shell against `gc`, damaged indexes and generations; four power losses (QEMU killed at K2h, K6, K7h, K9); the normal image holds nothing of the self-test image |
-| `tests/pkg-test.sh --mutants` (QEMU, TCG) | six builds, each with one check of desopkg switched off (signature, serial, expiry, paths, directories before the generation, the generation's hash) – each must fail the short sequence a normal desopkg passes |
+| PKG TEST (`tests/pkg-test.sh`, QEMU) | part 1: desopkg against `tests/repo-stub.py` – install, run, update, downgrade, dependencies, refusals, remove, verify, reinstall, refused indexes and transfers, no memory, a big package; part 2: desopkg killed at every crash point (K1–K10), the lock, the shell against `gc`, damaged indexes and generations; part 3: the previous version from the disk with the server stopped and no index (one package, two, a dependency, two versions on, damaged copies, some downloaded, killed at K7–K9); eight power losses (QEMU killed at K2h, K6, K7h, K9 of a download and K7, K7h, K8, K9 of going back); the normal image holds nothing of the self-test image |
+| `tests/pkg-test.sh --mutants` (QEMU, TCG) | eight builds, each with one check of desopkg switched off (signature, serial, expiry, paths, directories before the generation, the generation's hash, the previous version checked before use and kept by `gc`) – each must fail the short sequence a normal desopkg passes |
 
 The self-test image (desopkg and sh built with `--cfg selftest`) trusts the test CA
 `/etc/desopkg/ca` and the self-test time instead of NTS, and has the tests' switches in `/tmp`:
@@ -153,7 +172,7 @@ image. Lost unflushed writes and failed writes / flushes are tested by DeSoFS it
 | K2 / K2h / K3 | before / in the middle of / after writing `index/<serial>` | the previous index; a half-written file does not count; a whole one counts (valid by its signature) |
 | K4, K5 | before the download / after the checks | nothing on the disk |
 | K6 | in the middle of a version directory | a directory without `package` – nothing points to it, `gc` removes it |
-| K7 | before `gen/<m>` | a complete directory nothing points to – `gc` removes it |
+| K7 | before `gen/<m>` | a complete directory nothing points to – `gc` removes it (going back to the previous version makes none: nothing changed) |
 | K7h | in the middle of `gen/<m>` | the file is not valid: the old generation is in force; it stays until a newer one exists |
 | K8 | after `gen/<m>` | the new generation is in force whole |
 | K9 | inside `gc` (after the generation files) | the new generation; the next command finishes `gc` |

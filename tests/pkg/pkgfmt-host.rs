@@ -18,6 +18,45 @@ mod cmdnames;
 mod pkgfmt;
 #[path = "../../user/lib/pkgvec.rs"]
 mod pkgvec;
+#[path = "../../common/slotsig.rs"]
+#[allow(dead_code)]
+mod slotsig;
+
+/// The A/B start's reader of key and signature files (common/slotsig.rs) against desopkg's: every
+/// "keys" and "sig" vector, and the key files of the images – the same verdict from both.
+fn slotsig_agrees(data: &[u8]) -> Result<(usize, usize, usize), String> {
+    let (mut keys, mut sigs) = (0, 0);
+    for r in pkgvec::parse(data)? {
+        let part = |l: &str| r.parts.iter().find(|(k, _)| *k == l).map(|(_, b)| *b).ok_or(format!("{}: no part {}", r.desc, l));
+        let (a, b) = match r.kind {
+            "keys" => {
+                keys += 1;
+                let k = part("keys")?;
+                (pkgfmt::parse_keys(k).is_ok(), slotsig::check_keys(k).is_ok())
+            }
+            "sig" => {
+                sigs += 1;
+                let (i, s, k) = (part("index")?, part("sig")?, part("keys")?);
+                (pkgfmt::parse_keys(k).is_ok_and(|k| pkgfmt::verify_index(i, s, &k).is_ok()), slotsig::verify_in(pkgfmt::SIG_DOMAIN, i, s, k).is_ok())
+            }
+            _ => continue,
+        };
+        if a != b || a != (r.expect == "ok") {
+            return Err(format!("{} \"{}\": expected {}, desopkg's reader {}, the slot reader {}", r.kind, r.desc, r.expect, a, b));
+        }
+    }
+    let files = ["user/etc/desopkg/keys", "user/etc/desopkg/keys.test"];
+    for f in files {
+        let k = std::fs::read(f).map_err(|e| format!("{}: {}", f, e))?;
+        if pkgfmt::parse_keys(&k).is_err() || slotsig::check_keys(&k).is_err() {
+            return Err(format!("{} refused", f));
+        }
+    }
+    if keys < 20 || sigs < 20 {
+        return Err(format!("only {} key files and {} signatures in the vectors", keys, sigs));
+    }
+    Ok((keys, sigs, files.len()))
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -44,9 +83,16 @@ fn main() {
     }
     names.sort();
     names.dedup();
+    match slotsig_agrees(&data) {
+        Ok((k, s, f)) => println!("[PKG HOST TEST] 7/7 the A/B start's reader (common/slotsig.rs): {} key files and {} signatures, the same verdict as desopkg's; {} key files of the images accepted PASS", k, s, f),
+        Err(e) => {
+            println!("[PKG HOST TEST] FAIL the A/B start's reader (common/slotsig.rs): {}", e);
+            std::process::exit(1);
+        }
+    }
     match pkgvec::run(&data, &system_name, &names) {
         Ok((n, fails)) if fails.is_empty() => println!(
-            "[PKG HOST TEST] 5/6 Rust (user/lib/pkgfmt.rs on the host): {} vectors, the same verdict and reason as tools/desopkg.py ({} system names) PASS",
+            "[PKG HOST TEST] 5/7 Rust (user/lib/pkgfmt.rs on the host): {} vectors, the same verdict and reason as tools/desopkg.py ({} system names) PASS",
             n,
             names.len()
         ),

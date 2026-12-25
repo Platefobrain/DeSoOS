@@ -36,7 +36,7 @@ use crate::bootab;
 use crate::sched::{self, TaskId};
 use crate::serial_println;
 use crate::time::ticks;
-use crate::userspace::syscalls::{ERROR_ACCESS_DENIED, ERROR_INVALID_ARGUMENT, ERROR_IO};
+use crate::userspace::syscalls::{ERROR_ACCESS_DENIED, ERROR_INVALID_ARGUMENT, ERROR_IO, ERROR_OUT_OF_MEMORY};
 use crate::userspace::*;
 
 macro_rules! check {
@@ -104,18 +104,42 @@ fn desoupdate_task() -> Result<TaskId, String> {
 
 /// The real init with its services and `args` as its test program; its output.
 fn init(args: &[&str]) -> Result<String, String> {
+    init_with(args, || {})
+}
+
+/// The same; `each` runs every few milliseconds while init does.
+fn init_with(args: &[&str], each: impl Fn()) -> Result<String, String> {
     let opts = SpawnOptions { stdin: Some(Vec::new()), capture: true, hw_root: true, sysctl: true, input: true, blk: true, ..SpawnOptions::default() };
     let mut all = alloc::vec!["init", "test"];
     all.extend_from_slice(args);
     let id: TaskId = exec("/bin/init", &all, "/", &opts).map_err(|_| String::from("cannot start /bin/init"))?;
     procs::set_init_pid(id);
-    let ended = wait_for(120_000, || sched::task_info(id).is_none());
+    let ended = wait_for(120_000, || {
+        each();
+        sched::task_info(id).is_none()
+    });
     procs::set_init_pid(0);
     if !ended {
         let _ = sched::request_exit(id);
         return Err(String::from("init did not end"));
     }
     Ok(String::from_utf8_lossy(&captured_output(id).unwrap_or_default()).into_owned())
+}
+
+/// Made by the kernel once init's first BOOT_OK was refused: `svctest hangafter` waits for it.
+const HANG_NOW: &str = "/tmp/hang-now";
+
+/// The real init while the kernel refuses its next `n` BOOT_OK requests with `error`; the requests
+/// are counted by bootab::test_asked().
+fn refused(n: u64, error: i64, args: &[&str]) -> Result<String, String> {
+    bootab::test_refuse(n, error);
+    let out = init(args);
+    bootab::test_refuse_end();
+    out
+}
+
+fn init_lines(out: &str) -> String {
+    out.lines().filter(|l| l.contains("boot ok")).collect::<Vec<_>>().join(" | ")
 }
 
 // The callers of the race steps: kernel tasks acting for made-up processes RACER + k.
@@ -293,6 +317,42 @@ fn step(step: &str) -> Result<String, String> {
             let after = report();
             check!(after == before, "the state changed: {} -> {}", before, after);
             Ok(String::from("a service that hangs at once: init did not confirm the start in 16 s"))
+        }
+        // init's attempts at BOOT_OK when the kernel refuses them (bootab::test_refuse).
+        "oklimit" => {
+            // Errors that never end: five attempts, not one more.
+            let out = refused(u64::MAX, ERROR_IO, &["/bin/sleep", "75000"])?;
+            check!(bootab::test_asked() == 5, "endless errors: {} attempts, expected 5: {}", bootab::test_asked(), init_lines(&out));
+            check!(out.contains("boot ok failed 5 times"), "nothing said after 5 attempts: {}", init_lines(&out));
+            // A final refusal: one attempt.
+            let out = refused(u64::MAX, ERROR_INVALID_ARGUMENT, &["/bin/sleep", "35000"])?;
+            check!(bootab::test_asked() == 1, "a final refusal: {} attempts, expected 1: {}", bootab::test_asked(), init_lines(&out));
+            let after = report();
+            check!(after == before, "the state changed: {} -> {}", before, after);
+            Ok(String::from("endless errors: exactly 5 attempts; a final refusal: exactly 1; the state unchanged"))
+        }
+        "okretry" => {
+            // A service hangs right after the first attempt (an error): no second one.
+            let _ = crate::fs::remove(HANG_NOW);
+            bootab::test_refuse(1, ERROR_IO);
+            let out = init_with(&["/bin/svctest", "hangafter"], || {
+                if bootab::test_asked() > 0 && crate::fs::stat(HANG_NOW).is_err() {
+                    let _ = crate::fs::create(HANG_NOW);
+                }
+            });
+            bootab::test_refuse_end();
+            let asked = bootab::test_asked();
+            let _ = crate::fs::remove(HANG_NOW);
+            let out = out?;
+            check!(out.contains("svctest: echo hangs"), "echo did not hang: {}", out.lines().filter(|l| l.contains("svctest")).collect::<Vec<_>>().join(" | "));
+            check!(asked == 1 && bootab::describe() == before, "a service hung after the first attempt: {} attempts, state {}", asked, bootab::describe());
+            // Two errors, then the kernel does it: confirmed by the third attempt.
+            let out = refused(2, ERROR_OUT_OF_MEMORY, &["/bin/sleep", "55000"])?;
+            let asked = bootab::test_asked();
+            check!(asked == 3, "two errors: {} attempts, expected 3: {}", asked, init_lines(&out));
+            check!(out.contains("confirmed (STATE generation"), "two errors, then no confirmation: {}", init_lines(&out));
+            let after = report();
+            Ok(alloc::format!("a service hung after the first attempt: no second one; two errors: confirmed by the third ({})", after))
         }
         s if s.starts_with("power ") => {
             let point = &s[6..];

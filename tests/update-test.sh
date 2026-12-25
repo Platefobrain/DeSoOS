@@ -3,7 +3,7 @@
 #
 #   tests/update-test.sh
 #   ACCEL=kvm tests/update-test.sh
-#   tests/update-test.sh --mutants     three broken rules must be caught
+#   tests/update-test.sh --mutants     four broken rules must be caught
 #
 # 1. ./build.sh --selftest; build/deso.efi signed with the test key (tests/pkg/test-key.pem –
 #    the self-test image trusts it) by tools/desopkg.py sign-efi; an A/B disk image: "DeSo boot"
@@ -23,12 +23,13 @@
 #    active slot that cannot be loaded – the other one if it is good; no good slot – recovery
 #    (the selector says so and starts nothing); both copies damaged – recovery.
 # 3. A new image: race (one update at a time), hung (a service that hangs – no confirmation, the
-#    next start goes back), okrace (BOOT_OK and an update at once); a slot file with one changed
+#    next start goes back), okrace (BOOT_OK and an update at once), oklimit and okretry (the kernel
+#    refuses init's BOOT_OK: how often init tries again, and when it does not); a slot file with one changed
 #    byte and one without its signature – the other slot; both changed – recovery; dup (a clone
 #    of the disk and a foreign ESP connected – nothing is written, no /esp).
 #    --mutants instead (DESO_BOOT_MUTANT): noabfallback – a trial that never confirms is started
 #    again; nobootsig – the selector starts a slot whose signature is wrong; hungok – init confirms
-#    a start with a hung service.  Each must be seen.
+#    a start with a hung service; okonce – init never tries BOOT_OK again.  Each must be seen.
 # Log: logs/test-update.log ("[UPDATE HOST TEST] … PASS" per check).  Ends with the self-test
 # build in build/ (as tests/test.sh leaves it).
 set -uo pipefail
@@ -184,7 +185,7 @@ caught() { CAUGHT=$((CAUGHT + 1)); echo "[UPDATE HOST TEST] mutant $1: caught - 
 missed() { echo "[UPDATE HOST TEST] mutant $1: NOT caught - $2" >> "$LOG"; echo "mutant $1: NOT caught - $2"; }
 if [ "$MUTANTS" = 1 ]; then
   CAUGHT=0
-  for m in noabfallback nobootsig hungok; do
+  for m in noabfallback nobootsig hungok okonce; do
     echo "mutant $m: building..."
     if ! build DESO_BOOT_MUTANT=$m || ! fresh_image; then
       missed "$m" "the build or its image failed"
@@ -215,14 +216,21 @@ if [ "$MUTANTS" = 1 ]; then
         else
           missed "$m" "a start with a hung service was not confirmed"
         fi ;;
+      okonce)
+        boot update end
+        if ! boot okretry end && grep -aq "two errors: 1 attempts, expected 3" "$Q"; then
+          caught "$m" "init asked once and gave up after an error that passes"
+        else
+          missed "$m" "init tried again after an error"
+        fi ;;
     esac
   done
   build || FAIL=$((FAIL + 1))
-  if [ "$CAUGHT" = 3 ] && [ "$FAIL" = 0 ]; then
-    echo "PASS - 3/3 mutants caught (logs/test-update.log)"
+  if [ "$CAUGHT" = 4 ] && [ "$FAIL" = 0 ]; then
+    echo "PASS - 4/4 mutants caught (logs/test-update.log)"
     exit 0
   fi
-  echo "FAIL - $CAUGHT/3 mutants caught (logs/test-update.log)"
+  echo "FAIL - $CAUGHT/4 mutants caught (logs/test-update.log)"
   exit 1
 fi
 
@@ -303,6 +311,16 @@ expect update end A "" "active A trial B started 0 A good B good" \
   "desoupdate writes B again"
 expect okrace end B "active A trial B started 1" "active B trial - started 0 A writing B good" \
   "BOOT_OK and the beginning of an update at once: neither write lost"
+
+new_image
+expect update end A "generation 1 active A trial - $G" "active A trial B started 0 A good B good" \
+  "desoupdate for init's repeated attempts"
+expect oklimit end B "active A trial B started 1" "active A trial B started 1" \
+  "BOOT_OK refused every time: 5 attempts after an error, 1 after a final refusal, nothing written"
+expect update end A "active A trial - started 0 A good B bad" "active A trial B started 0 A good B good" \
+  "the start after it went back to A"
+expect okretry end B "active A trial B started 1" "active B trial - started 0 A good B good" \
+  "BOOT_OK refused twice: no attempt with a hung service, confirmed by the third"
 
 # ------------------------------------------------------------------ 5. slots that are not the signed ones
 new_image

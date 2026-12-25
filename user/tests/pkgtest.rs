@@ -27,6 +27,10 @@
 //   pkgtest b2:pa … b2:pd    with the kernel: the shell paused before exec while an
 //                            update and its gc remove the program (it looks again); a bad ELF in
 //                            a valid generation (no second try)
+//   pkgtest b3:r1 … b3:r6    PKG TEST part 3: a package's previous version – back and forward
+//                            without the server and without an index, two packages, two versions
+//                            on, damaged copies, some from the disk and some downloaded, killed
+//                            on the way
 //   pkgtest ph:N / pc:N      power losses: desopkg hangs at a crash point (the kernel then says
 //                            POWER OFF and tests/pkg-test.sh kills QEMU); after the next start
 //                            pc:N checks what the disk holds
@@ -222,11 +226,12 @@ fn main(args: deso::Args) -> i32 {
         [_, "b1-notime"] => b1::notime(),
         [_, m] if m.starts_with("b1:") => b1::main(&m[3..]),
         [_, m] if m.starts_with("b2:") => b1::b2_main(&m[3..]),
+        [_, m] if m.starts_with("b3:") => b1::b2_main(&m[3..]),
         [_, m] if m.starts_with("pc:") => b1::power_check(&m[3..]),
         [_, m] if m.starts_with("ph:") => b1::power_hang(&m[3..]),
         [_, "m"] => b1::mutants(),
         _ => {
-            eprintln!("usage: pkgtest vectors <file> | etc | elf | b1-notime | b1:s1 .. b1:s8 | b2:<segment> | pc:<n> | ph:<n> | m");
+            eprintln!("usage: pkgtest vectors <file> | etc | elf | b1-notime | b1:s1 .. b1:s8 | b2:<segment> | b3:<segment> | pc:<n> | ph:<n> | m");
             1
         }
     }
@@ -240,6 +245,8 @@ mod b1 {
 
     const IN: &str = "/tmp/pt-in";
     const OUT: &str = "/tmp/pt-out";
+    /// repo-stub's counters: nobody connected.
+    const NO_HITS: &str = "index=0 sig=0 pkg=0 refused=0";
     static mut CHECKS: u32 = 0;
 
     macro_rules! check {
@@ -402,7 +409,7 @@ mod b1 {
             let (code, out) = desopkg(&["refresh"], "");
             check!(code == 3 && out.contains("not set by the time service"), "refresh without the time service's time: {} {}", code, short(&out));
             let h = control("/hits");
-            check!(h == "index=0 sig=0 pkg=0", "repo-stub was contacted: {}", h);
+            check!(h == NO_HITS, "repo-stub was contacted: {}", h);
             Ok(())
         })();
         match r {
@@ -721,6 +728,60 @@ mod b1 {
         }
     }
 
+    /// The previous version of a package in the current generation and its directory ("" – none).
+    fn spare_of(pkg: &str) -> (String, String) {
+        let c = pkgstate::generations(&sys_name).current;
+        let e = c.as_ref().and_then(|c| c.generation.packages.iter().find(|p| p.name == pkg));
+        e.and_then(|e| e.previous.as_ref()).map(|v| (v.version.to_string(), pkgstate::version_dir(pkg, &v.dir))).unwrap_or_default()
+    }
+
+    /// The previous version of `pkg` is `version` (in the directory `dir`, "" – any), whole on the
+    /// disk, and `desopkg info` says so.
+    fn spare_is(pkg: &str, version: &str, dir: &str) -> Result<(), ()> {
+        let sp = spare_of(pkg);
+        check!(sp.0 == version && (dir.is_empty() || sp.1 == dir) && deso::stat(&format!("{}/package", sp.1)).is_ok(), "{}: the previous version is {:?} (want {} {})", pkg, sp, version, dir);
+        let (code, out) = desopkg(&["info", pkg], "");
+        check!(code == 0 && out.contains(&format!("previous   {} (on the disk", version)), "info {}: {} {}", pkg, code, short(&out));
+        Ok(())
+    }
+
+    /// The server stopped and no accepted index on the disk; repo-stub counts from 0.
+    fn offline() -> Result<(), ()> {
+        scenario("down")?;
+        for n in entries(pkgstate::INDEX_DIR) {
+            check!(deso::unlink(&format!("{}/{}", pkgstate::INDEX_DIR, n)) >= 0, "remove index/{}", n);
+        }
+        check!(accepted_serial() == 0, "an accepted index is still there");
+        check!(control("/reset") == "ok reset", "repo-stub reset");
+        Ok(())
+    }
+
+    /// Nobody connected to the server since `offline`.
+    fn still_offline() -> Result<(), ()> {
+        let h = control("/hits");
+        check!(h == NO_HITS && accepted_serial() == 0, "the server was contacted: {} (index {})", h, accepted_serial());
+        Ok(())
+    }
+
+    fn online() -> Result<(), ()> {
+        scenario("tx")
+    }
+
+    /// Back to the version before, from the disk.
+    fn back(pkg: &str, version: &str) -> Result<(), ()> {
+        let g = gen_now();
+        let (code, out) = desopkg(&["-y", "install", &format!("{}={}", pkg, version)], "");
+        check!(code == 0 && out.contains("from the disk, no download") && !out.contains("downloading") && gen_now() == g + 1 && version_of(pkg) == version, "{} back to {}: {} {}", pkg, version, code, short(&out));
+        Ok(())
+    }
+
+    /// The sweep without the network or the time: a refused command sweeps first too.
+    fn sweep_by_refusal(what: &str) -> Result<(), ()> {
+        let (code, out) = desopkg(&["remove", "nosuch"], "");
+        check!(code == 2 && out.contains("nosuch is not installed") && !locked(), "{}: remove nosuch (which sweeps first): {} {}", what, code, short(&out));
+        Ok(())
+    }
+
     fn b2_segment(seg: &str) -> Result<String, ()> {
         net_ready()?;
         let inst = |v: &str| -> String { format!("witaj={}", v) };
@@ -751,39 +812,40 @@ mod b1 {
                 check!(code == 0 && !locked(), "list after K1 (the dead one's lock taken over): {} {}", code, short(&out));
             }
             // 11. The crash points of a change before its generation: nothing changes in force,
-            //     the next command sweeps what was left.
+            //     the next command sweeps what was left.  1.0.1, as 1.1.0 is on the disk already
+            //     (the previous version): it would not be downloaded.
             "k2" => {
                 let g = gen_now();
                 let top = top_generation();
                 let before = entries(WITAJ);
                 let d0 = before.len();
                 for point in ["K4", "K5"] {
-                    killed_at(point, &["-y", "install", &inst("1.1.0")])?;
+                    killed_at(point, &["-y", "install", &inst("1.0.1")])?;
                     check!(gen_now() == g && top_generation() == top && files_in(WITAJ) == d0, "{} changed the disk (generation {} top {} dirs {})", point, gen_now(), top_generation(), files_in(WITAJ));
                 }
-                killed_at("K6", &["-y", "install", &inst("1.1.0")])?;
+                killed_at("K6", &["-y", "install", &inst("1.0.1")])?;
                 let new: Vec<String> = entries(WITAJ).into_iter().filter(|d| !before.contains(d)).collect();
                 check!(gen_now() == g && top_generation() == top && new.len() == 1, "K6: generation {} top {} new dirs {:?}", gen_now(), top_generation(), new);
                 check!(deso::stat(&format!("{}/{}/package", WITAJ, new[0])).is_err(), "K6: the unfinished directory has no package file");
                 sweep_by_refresh("after K6")?;
                 check!(files_in(WITAJ) == d0, "after K6 gc left {} dirs (want {})", files_in(WITAJ), d0);
-                killed_at("K7", &["-y", "install", &inst("1.1.0")])?;
+                killed_at("K7", &["-y", "install", &inst("1.0.1")])?;
                 let new: Vec<String> = entries(WITAJ).into_iter().filter(|d| !before.contains(d)).collect();
                 check!(gen_now() == g && top_generation() == top && new.len() == 1 && deso::stat(&format!("{}/{}/package", WITAJ, new[0])).is_ok(), "K7: a complete directory no generation points to: generation {} top {} new {:?}", gen_now(), top_generation(), new);
                 sweep_by_refresh("after K7")?;
                 check!(files_in(WITAJ) == d0, "after K7 gc left {} dirs (want {})", files_in(WITAJ), d0);
-                killed_at("K7h", &["-y", "install", &inst("1.1.0")])?;
+                killed_at("K7h", &["-y", "install", &inst("1.0.1")])?;
                 check!(gen_now() == g && top_generation() == top + 1 && files_in(WITAJ) == d0 + 1, "K7h: a half-written gen/{} must not count: generation {} top {} dirs {}", top + 1, gen_now(), top_generation(), files_in(WITAJ));
                 sweep_by_refresh("after K7h")?;
                 check!(files_in(WITAJ) == d0 && top_generation() == top + 1, "after K7h: dirs {} top {} (the highest file stays until a newer one)", files_in(WITAJ), top_generation());
-                let (code, out) = desopkg(&["-y", "install", &inst("1.1.0")], "");
+                let (code, out) = desopkg(&["-y", "install", &inst("1.0.1")], "");
                 check!(code == 0 && out.contains(&format!("generation {} is now current", top + 2)) && deso::stat(&format!("{}/{}", pkgstate::GEN_DIR, top + 1)).is_err(), "install after K7h: {} {}", code, short(&out));
             }
             // 11. K8 – after the generation, before gc: the new one is in force whole.
             "k3" => {
                 let g = gen_now();
-                killed_at("K8", &["-y", "install", &inst("1.0.1")])?;
-                check!(gen_now() > g && gen_now() == top_generation() && version_of("witaj") == "1.0.1", "K8: generation {} (before {}), witaj {}", gen_now(), g, version_of("witaj"));
+                killed_at("K8", &["-y", "install", &inst("1.1.0")])?;
+                check!(gen_now() > g && gen_now() == top_generation() && version_of("witaj") == "1.1.0", "K8: generation {} (before {}), witaj {}", gen_now(), g, version_of("witaj"));
                 sweep_by_refresh("after K8")?;
                 check!(files_in(WITAJ) <= 2, "after K8 gc left {} witaj dirs", files_in(WITAJ));
             }
@@ -952,6 +1014,150 @@ mod b1 {
                 check!(code == 0 && code2 == 0, "reinstall repairs the program: {} {} {} {}", code, code2, short(&out), short(&out2));
                 let _ = deso::unlink("/disk/pt-pause");
             }
+            // Previous versions (tests/pkg-test.sh, part 3) on a fresh volume: r1 … r6.
+            // r1. One package back and forward without the server, without an index.
+            "r1" => {
+                scenario("v100")?;
+                let (code, out) = desopkg(&["-y", "install", "witaj"], "");
+                check!(code == 0 && version_of("witaj") == "1.0.0", "install witaj 1.0.0: {} {}", code, short(&out));
+                let raw = read_file(&format!("{}/{}", pkgstate::GEN_DIR, gen_now())).unwrap_or_default();
+                check!(!raw.is_empty() && !raw.windows(9).any(|w| w == b"previous="), "a new package must have no previous version in its generation");
+                let (_, out) = desopkg(&["info", "witaj"], "");
+                check!(!out.contains("previous"), "info of a new package: {}", short(&out));
+                let d100 = dir_of("witaj");
+                scenario("v101")?;
+                let (code, out) = desopkg(&["-y", "update"], "");
+                check!(code == 0 && version_of("witaj") == "1.1.0", "update to 1.1.0: {} {}", code, short(&out));
+                let d110 = dir_of("witaj");
+                spare_is("witaj", "1.0.0", &d100)?;
+                spare_is("fonts", "1.0.0", "")?;
+                offline()?;
+                let g = gen_now();
+                let (code, out) = desopkg(&["install", "witaj=1.0.0"], "n\n");
+                check!(code == 5 && out.contains("downgrade  witaj 1.1.0 -> 1.0.0") && out.contains("from the disk, no download") && !out.contains("download:") && gen_now() == g, "the question before going back: {} {}", code, short(&out));
+                for (v, dir, was, was_dir) in [("1.0.0", &d100, "1.1.0", &d110), ("1.1.0", &d110, "1.0.0", &d100)] {
+                    back("witaj", v)?;
+                    check!(dir_of("witaj") == *dir, "witaj {} must be the directory it had: {} (want {})", v, dir_of("witaj"), dir);
+                    spare_is("witaj", was, was_dir)?;
+                }
+                check!(gen_now() == g + 2, "two changes: generation {} (was {})", gen_now(), g);
+                still_offline()?;
+            }
+            // r2. Two packages, one after the other: each keeps its own; a dependency from the disk;
+            //     a change that would break another package.
+            "r2" => {
+                offline()?;
+                back("witaj", "1.0.0")?;
+                back("fonts", "1.0.0")?;
+                spare_is("witaj", "1.1.0", "")?;
+                spare_is("fonts", "1.1.0", "")?;
+                let g = gen_now();
+                let (code, out) = desopkg(&["-y", "install", "witaj=1.1.0"], "");
+                check!(code == 0 && out.contains("upgrade    fonts 1.0.0 -> 1.1.0") && !out.contains("downloading") && gen_now() == g + 1 && version_of("witaj") == "1.1.0" && version_of("fonts") == "1.1.0", "witaj and the fonts it needs, both from the disk: {} {}", code, short(&out));
+                let (code, out) = desopkg(&["-y", "install", "fonts=1.0.0"], "");
+                check!(code == 2 && out.contains("would break witaj") && gen_now() == g + 1 && version_of("fonts") == "1.1.0", "fonts back under witaj 1.1.0: {} {}", code, short(&out));
+                spare_is("fonts", "1.0.0", "")?;
+                still_offline()?;
+            }
+            // r3. Two versions on: only the one before stays.
+            "r3" => {
+                online()?;
+                let d110 = dir_of("witaj");
+                for v in ["1.0.1", "1.1.1"] {
+                    let (code, out) = desopkg(&["-y", "install", &inst(v)], "");
+                    check!(code == 0 && out.contains(&format!("downloading witaj {}", v)), "install witaj={}: {} {}", v, code, short(&out));
+                }
+                spare_is("witaj", "1.0.1", "")?;
+                check!(deso::stat(&d110).is_err(), "{} (two versions back) must be gone", d110);
+                offline()?;
+                let g = gen_now();
+                let (code, out) = desopkg(&["-y", "install", "witaj=1.1.0"], "");
+                check!(code == 3 && gen_now() == g && version_of("witaj") == "1.1.1", "two versions back without the server: {} {}", code, short(&out));
+                online()?;
+                let (code, out) = desopkg(&["-y", "install", "witaj=1.1.0"], "");
+                check!(code == 0 && out.contains("downloading witaj 1.1.0"), "two versions back with the server: {} {}", code, short(&out));
+                spare_is("witaj", "1.1.1", "")?;
+            }
+            // r4. A copy that is not whole is never used: refused without the server, downloaded
+            //     with it.
+            "r4" => {
+                for (what, v) in [("a changed byte", "1.1.1"), ("a missing file", "1.1.0"), ("an extra file", "1.1.1"), ("a changed package file", "1.1.0")] {
+                    let sp = spare_of("witaj");
+                    check!(sp.0 == v, "{}: the previous version is {} (want {})", what, sp.0, v);
+                    let hello = format!("{}/share/witaj/hello.txt", sp.1);
+                    let good = match what {
+                        "a changed byte" => {
+                            let mut b = read_file(&hello).unwrap_or_default();
+                            check!(!b.is_empty(), "{} is empty", hello);
+                            b[0] ^= 1;
+                            put(&hello, &b)
+                        }
+                        "a missing file" => deso::unlink(&hello) >= 0,
+                        "an extra file" => put(&format!("{}/share/witaj/extra.txt", sp.1), b"x\n"),
+                        _ => {
+                            let p = format!("{}/package", sp.1);
+                            let mut b = read_file(&p).unwrap_or_default();
+                            b.push(b'\n');
+                            put(&p, &b)
+                        }
+                    };
+                    check!(good, "{}: damage {}", what, sp.1);
+                    let (code, out) = desopkg(&["info", "witaj"], "");
+                    check!(code == 0 && out.contains(&format!("previous   {} (its copy on the disk is damaged", v)), "{}: info: {} {}", what, code, short(&out));
+                    offline()?;
+                    let g = gen_now();
+                    let (code, out) = desopkg(&["-y", "install", &inst(v)], "");
+                    check!(code == 3 && out.contains("on the disk is not used (damaged") && gen_now() == g, "{}, no server: {} {}", what, code, short(&out));
+                    let (code, out) = desopkg(&["verify"], "");
+                    check!(code == 0, "{}: the installed version is whole: {} {}", what, code, short(&out));
+                    online()?;
+                    let (code, out) = desopkg(&["-y", "install", &inst(v)], "");
+                    check!(code == 0 && out.contains(&format!("downloading witaj {}", v)) && version_of("witaj") == v && dir_of("witaj") != sp.1, "{}, with the server: {} {}", what, code, short(&out));
+                }
+            }
+            // r5. Some from the disk, some downloaded: one generation or none; reinstall keeps
+            //     the previous version, remove drops it.
+            "r5" => {
+                online()?;
+                let g = gen_now();
+                let sp = spare_of("witaj");
+                check!(sp.0 == "1.1.1", "the previous version is {} (want 1.1.1)", sp.0);
+                let (code, out) = desopkg(&["-y", "install", "witaj=1.1.1", "ls"], "");
+                check!(code == 2 && out.contains("reserved_name") && gen_now() == g && version_of("witaj") == "1.1.0", "one of two refused after its download: {} {}", code, short(&out));
+                spare_is("witaj", "1.1.1", &sp.1)?;
+                let (code, out) = desopkg(&["-y", "install", "witaj=1.1.1", "edytor"], "");
+                check!(code == 0 && out.contains("downloading edytor") && !out.contains("downloading witaj") && gen_now() == g + 1 && dir_of("witaj") == sp.1 && version_of("edytor") == "1.0.0", "one from the disk, one downloaded: {} {}", code, short(&out));
+                let sp = spare_of("witaj");
+                let (code, out) = desopkg(&["-y", "reinstall", "witaj"], "");
+                check!(code == 0 && version_of("witaj") == "1.1.1", "reinstall: {} {}", code, short(&out));
+                spare_is("witaj", "1.1.0", &sp.1)?;
+                let (code, out) = desopkg(&["-y", "remove", "edytor", "witaj"], "");
+                check!(code == 0 && deso::stat(&sp.1).is_err(), "remove must drop the previous version {}: {} {}", sp.1, code, short(&out));
+                for v in ["1.1.1", "1.1.0"] {
+                    check!(spare_of("witaj").0.is_empty(), "witaj installed anew has a previous version {}", spare_of("witaj").0);
+                    let (code, out) = desopkg(&["-y", "install", &inst(v)], "");
+                    check!(code == 0 && out.contains("downloading witaj"), "install witaj={}: {} {}", v, code, short(&out));
+                }
+                spare_is("witaj", "1.1.1", "")?;
+            }
+            // r6. Killed while going back: the old or the new generation whole, and the copy still
+            //     there for the next attempt.
+            "r6" => {
+                offline()?;
+                for (point, v, was) in [("K7", "1.1.1", "1.1.0"), ("K7h", "1.1.1", "1.1.0"), ("K8", "1.1.1", "1.1.0"), ("K9", "1.1.0", "1.1.1")] {
+                    let g = gen_now();
+                    check!(version_of("witaj") == was, "{}: witaj {} before (want {})", point, version_of("witaj"), was);
+                    killed_at(point, &["-y", "install", &inst(v)])?;
+                    let done = matches!(point, "K8" | "K9");
+                    check!((gen_now() > g) == done && version_of("witaj") == if done { v } else { was }, "{}: generation {} (was {}), witaj {}", point, gen_now(), g, version_of("witaj"));
+                    sweep_by_refusal(point)?;
+                    let (code, out) = desopkg(&["verify"], "");
+                    check!(code == 0, "{}: verify: {} {}", point, code, short(&out));
+                    spare_is("witaj", if done { was } else { v }, "")?;
+                }
+                back("witaj", "1.1.1")?;
+                still_offline()?;
+            }
             _ => {
                 println!("pkgtest: FAIL unknown segment b2:{}", seg);
                 return Err(());
@@ -1006,6 +1212,11 @@ mod b1 {
                 "2" => ("K6", vec!["-y", "install", "witaj=1.1.0"]),
                 "3" => ("K7h", vec!["-y", "install", "witaj=1.1.0"]),
                 "4" => ("K9", vec!["-y", "install", "witaj=1.1.0"]),
+                // Back to the previous version, from the disk.
+                "5" => ("K7", vec!["-y", "install", "witaj=1.1.1"]),
+                "6" => ("K7h", vec!["-y", "install", "witaj=1.1.1"]),
+                "7" => ("K8", vec!["-y", "install", "witaj=1.1.1"]),
+                "8" => ("K9", vec!["-y", "install", "witaj=1.1.0"]),
                 _ => {
                     println!("pkgtest: FAIL unknown power step {}", n);
                     return Err(());
@@ -1058,8 +1269,25 @@ mod b1 {
                     sweep_by_refresh("after the power loss at K9")?;
                     let (code, out) = desopkg(&["verify"], "");
                     check!(code == 0 && files_in(WITAJ) == 2, "verify after the power losses: {} {} (witaj dirs {})", code, short(&out), files_in(WITAJ));
-                    let _ = deso::unlink(POWER);
+                    spare_is("witaj", "1.1.1", "")?;
                     Ok(String::from("witaj 1.1.0 "))
+                }
+                // Going back from the disk: these starts have no time from the time service.
+                ("6", "K7") | ("7", "K7h") | ("8", "K8") | ("9", "K9") => {
+                    let (code, out) = desopkg(&["refresh"], "");
+                    check!(code == 3 && out.contains("not set by the time service"), "this start must have no trusted time: {} {}", code, short(&out));
+                    let done = matches!(n, "8" | "9");
+                    let v = if n == "8" { "1.1.1" } else { "1.1.0" };
+                    let file = if point == "K7" { top } else { top + 1 };
+                    check!((gen_now() > g) == done && top_generation() == file && version_of("witaj") == v, "power loss at {} going back: generation {} (was {}), top {} (was {}), witaj {}", point, gen_now(), g, top_generation(), top, version_of("witaj"));
+                    sweep_by_refusal("after the power loss")?;
+                    let (code, out) = desopkg(&["verify"], "");
+                    check!(code == 0 && files_in(WITAJ) == 2, "verify after the power loss at {}: {} {} (witaj dirs {})", point, code, short(&out), files_in(WITAJ));
+                    spare_is("witaj", if n == "8" { "1.1.0" } else { "1.1.1" }, "")?;
+                    if n == "9" {
+                        let _ = deso::unlink(POWER);
+                    }
+                    Ok(format!("witaj {} ", v))
                 }
                 _ => {
                     println!("pkgtest: FAIL power check {}: the disk says the last step was {:?}", n, point);
@@ -1080,7 +1308,7 @@ mod b1 {
 
     /// What tests/pkg-test.sh --mutants runs on a fresh volume: each check one mutant switches
     /// off (signature, serial, expires, paths, "directories before the generation", the
-    /// generation's hash) is met once – a normal desopkg passes, every mutant fails.
+    /// generation's hash, the previous version kept by gc and checked before use) is met once – a normal desopkg passes, every mutant fails.
     pub fn mutants() -> i32 {
         let t0 = uptime_ms();
         let r = (|| -> Result<(), ()> {
@@ -1117,6 +1345,20 @@ mod b1 {
             put_generation(m + 1, &pkgfmt::make_generation(m + 1, "install", &cur.generation.packages))?;
             let (code, out) = desopkg(&["list"], "");
             check!(code == 0 && out.contains(&format!("generation {}", m + 1)), "a valid generation written by hand must count: {} {}", code, short(&out));
+            let d100 = dir_of("witaj");
+            for args in [vec!["-y", "install", "witaj=1.1.1"], vec!["-y", "reinstall", "fonts"]] {
+                let (code, out) = desopkg(&args, "");
+                check!(code == 0, "{:?}: {} {}", args, code, short(&out));
+            }
+            check!(spare_of("witaj") == (String::from("1.0.0"), d100.clone()) && deso::stat(&format!("{}/package", d100)).is_ok(), "[mutant prevgc] the previous version {} is gone after a change of another package", d100);
+            let hello = format!("{}/share/witaj/hello.txt", d100);
+            let mut b = read_file(&hello).unwrap_or_default();
+            check!(!b.is_empty(), "{} is empty", hello);
+            b[0] ^= 1;
+            check!(put(&hello, &b), "change {}", hello);
+            offline()?;
+            let (code, out) = desopkg(&["-y", "install", "witaj=1.0.0"], "");
+            check!(code == 3 && version_of("witaj") == "1.1.1", "[mutant prevhash] a changed copy on the disk was used: {} {}", code, short(&out));
             Ok(())
         })();
         match r {

@@ -251,7 +251,7 @@ pub struct Swept {
 }
 
 /// Keeps the current generation and the previous valid one with the directories they
-/// point to, and the two newest valid indexes; removes everything else under /disk/pkg.  Every
+/// point to, the current one's spares (each package's previous version), and the two newest valid indexes; removes everything else under /disk/pkg.  Every
 /// step stands alone – an interrupted `gc` is finished by the next one.  `between` runs after
 /// the generation files are removed and before the directories (desopkg's crash point K9 in
 /// the self-test image: an interrupted gc).
@@ -270,6 +270,10 @@ pub fn gc(current: Option<&Current>, previous: Option<u64>, keep_index: &[u64], 
     let mut keep_dirs: Vec<(String, String)> = Vec::new();
     if let Some(c) = current {
         keep_dirs.extend(c.generation.packages.iter().map(|p| (p.name.clone(), p.dir.clone())));
+        // The self-test mutant "prevgc": the spares not kept.
+        if !cfg!(pkg_mutant = "prevgc") {
+            keep_dirs.extend(c.generation.packages.iter().filter_map(|p| p.previous.as_ref().map(|v| (p.name.clone(), v.dir.clone()))));
+        }
     }
     if let Some(p) = previous {
         if let Ok(g) = load_generation(p, system_name) {

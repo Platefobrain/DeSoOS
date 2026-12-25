@@ -224,6 +224,10 @@ pub fn sysctl(op: u64, arg: u64, caller: u64, from_init: bool) -> Result<String,
             if arg != 0 {
                 return Err((ERROR_INVALID_ARGUMENT, String::from("boot ok takes no argument\n")));
             }
+            #[cfg(selftest)]
+            if let Some(e) = test_refusal() {
+                return Err((e, String::from("boot ok refused by the self-test\n")));
+            }
             if booted == 0 {
                 return Ok(String::from("boot ok: not an A/B start - nothing to confirm\n"));
             }
@@ -328,6 +332,49 @@ pub fn test_generation(set: Option<u64>) -> u64 {
         GENERATION.store(g, Ordering::SeqCst);
     }
     old
+}
+
+/// Self-tests (UPDATE TEST): init's BOOT_OK requests since `test_refuse`, how many of them are
+/// still to be refused, and with which error.
+#[cfg(selftest)]
+static OK_ASKED: AtomicU64 = AtomicU64::new(0);
+#[cfg(selftest)]
+static OK_REFUSE: AtomicU64 = AtomicU64::new(0);
+#[cfg(selftest)]
+static OK_ERROR: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(0);
+
+/// Self-tests: the next `n` BOOT_OK requests of init are refused with `error` before anything is
+/// read or written; the count of requests starts again at 0.
+#[cfg(selftest)]
+pub fn test_refuse(n: u64, error: i64) {
+    OK_REFUSE.store(0, Ordering::SeqCst);
+    OK_ERROR.store(error, Ordering::SeqCst);
+    OK_ASKED.store(0, Ordering::SeqCst);
+    OK_REFUSE.store(n, Ordering::SeqCst);
+}
+
+/// Self-tests: nothing refused any more (the count stays).
+#[cfg(selftest)]
+pub fn test_refuse_end() {
+    OK_REFUSE.store(0, Ordering::SeqCst);
+}
+
+/// Self-tests: init's BOOT_OK requests since `test_refuse`.
+#[cfg(selftest)]
+pub fn test_asked() -> u64 {
+    OK_ASKED.load(Ordering::SeqCst)
+}
+
+/// One request counted; Some = refuse it (called under ACTIONS).
+#[cfg(selftest)]
+fn test_refusal() -> Option<i64> {
+    OK_ASKED.fetch_add(1, Ordering::SeqCst);
+    let left = OK_REFUSE.load(Ordering::SeqCst);
+    if left == 0 {
+        return None;
+    }
+    OK_REFUSE.store(left - 1, Ordering::SeqCst);
+    Some(OK_ERROR.load(Ordering::SeqCst))
 }
 
 /// Self-tests (UPDATE TEST): the process whose update is running (0 = none).

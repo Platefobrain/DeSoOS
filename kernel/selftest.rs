@@ -23,11 +23,12 @@
 // * PKG phase (tests/pkg-test.sh): `opt/deso/phase` = "pkg b1" – only PKG TEST: desopkg
 //   against tests/repo-stub.py on a fresh DeSoFS volume, through init and the shell; "pkg b2" –
 //   part 2 on the same volume (crash points, the lock, the shell against gc, damaged files);
-//   "pkg p1" … "pkg p5" – power losses (p1–p4 end with "POWER OFF" and QEMU is killed, the next
+//   "pkg b3" – part 3 on another fresh volume (a package's previous version from the disk);
+//   "pkg p1" … "pkg p9" – power losses (p1–p8 end with "POWER OFF" and QEMU is killed, the next
 //   start checks the disk); "pkg m" – the short sequence the mutant builds must fail.
 // * UPDATE phase (tests/update-test.sh): `opt/deso/phase` = "update <step>" – only UPDATE TEST: QEMU
 //   started from an A/B disk (tools/mkab.py), the step says what this start does (report, update,
-//   confirm, badsig, badback, power S1..S5); the script checks the slot and state each start reports.
+//   confirm, badsig, badback, okretry, power S1..S5 and more); the script checks the slot and state each start reports.
 // * IOMMU phase (tests/iommu-modes.sh, tests/iommu-mutants.sh): `opt/deso/phase` = "iommu CASE" –
 //   only IOMMU TEST ("only") or one case of IOMMU MODES TEST ("off", "require-absent",
 //   "require-failed" – the last makes the IOMMU's enabling fail at startup).
@@ -389,14 +390,14 @@ fn detect_phase() {
     }
     if first == Some("update") {
         let rest = text["update".len()..].trim();
-        let ok = matches!(rest, "report" | "update" | "confirm" | "badsig" | "badback" | "race" | "okrace" | "hung" | "dup")
+        let ok = matches!(rest, "report" | "update" | "confirm" | "badsig" | "badback" | "race" | "okrace" | "okretry" | "oklimit" | "hung" | "dup")
             || rest.strip_prefix("power ").is_some_and(|p| matches!(p, "S1" | "S2" | "S3" | "S4" | "S5"));
         let mut b = [0u8; 24];
         if ok {
             b[..rest.len()].copy_from_slice(rest.as_bytes());
             serial_println!("[TEST] UPDATE phase {}: only UPDATE TEST (the A/B start)", rest);
         } else {
-            serial_println!("[TEST] bad UPDATE phase {:?} - expected \"update\" and report / update / confirm / badsig / badback / race / okrace / hung / dup / power S1..S5", text);
+            serial_println!("[TEST] bad UPDATE phase {:?} - expected \"update\" and report / update / confirm / badsig / badback / race / okrace / okretry / oklimit / hung / dup / power S1..S5", text);
             STARTED.fetch_add(1, Ordering::SeqCst);
         }
         unsafe { UPDATE_STEP = (b, if ok { rest.len() as u8 } else { u8::MAX }) };
@@ -549,7 +550,7 @@ pub fn fw_cfg_file(name: &[u8], max: usize) -> Option<alloc::vec::Vec<u8>> {
 }
 
 /// The parts of PKG TEST a start can run (tests/pkg-test.sh).
-pub const PKG_PARTS: &[&str] = &["b1", "b2", "p1", "p2", "p3", "p4", "p5", "m"];
+pub const PKG_PARTS: &[&str] = &["b1", "b2", "b3", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "m"];
 
 /// The PKG start (tests/pkg-test.sh): Some(part); Some("") – a bad phase (fails at once).
 pub fn pkg() -> Option<&'static str> {

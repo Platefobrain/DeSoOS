@@ -938,6 +938,16 @@ def parse_generation(b, number, system_name):
         manifest = hex_bytes(c.kv("manifest"), 32)
         if manifest is None:
             fail("bad_manifest")
+        previous = None
+        if c.next_is("previous"):
+            pd = c.kv("previous")
+            pv = parse_version(pd.rpartition("-")[0])
+            if pv is None or pv == version or not dir_ok(pd, pv):
+                fail("bad_previous")
+            ph = hex_bytes(c.kv("previous_hash"), 32)
+            if ph is None:
+                fail("bad_previous")
+            previous = (pd, ph)
         depends_raw, _, conflicts = read_relations(c, name)
         programs = []
 
@@ -956,7 +966,7 @@ def parse_generation(b, number, system_name):
         c.many("program", MAX_GEN_PROGRAMS, prog)
         c.lit("endpackage")
         packages.append(
-            {"name": name, "version": version, "dir": d, "reason": reason, "manifest": manifest, "depends_raw": depends_raw, "conflicts": conflicts, "programs": programs}
+            {"name": name, "version": version, "dir": d, "reason": reason, "manifest": manifest, "previous": previous, "depends_raw": depends_raw, "conflicts": conflicts, "programs": programs}
         )
     c.lit("end")
     hashed = c.offset()
@@ -988,6 +998,8 @@ def make_generation(number, op, packages):
     s = "format=1\ngeneration=%d\nop=%s\n" % (number, op)
     for p in packages:
         s += "package=%s\nversion=%s\ndir=%s\nreason=%s\nmanifest=%s\n" % (p["name"], ver_str(p["version"]), p["dir"], p["reason"], p["manifest"].hex())
+        if p.get("previous"):
+            s += "previous=%s\nprevious_hash=%s\n" % (p["previous"][0], p["previous"][1].hex())
         for d in p["depends_raw"]:
             s += "depends=%s\n" % d
         for d in p["conflicts"]:
@@ -1887,6 +1899,17 @@ def build_vectors(bin_dir=None, fuzz=400):
     K("bad_key", "alg p384", keys.replace(b"|p256|", b"|p384|"))
     K("too_many", "17 keys", keys_file([("k%d" % i, point) for i in range(17)]))
     K("ok", "16 keys", keys_file([("k%d" % i, point) for i in range(16)]))
+    K("bad_key", "a fourth field in a key line", keys.replace(b"\nend", b"|x\nend"))
+    K("bad_key", "a key id of 65 characters", keys_file([("k" * 65, point)]))
+    K("bad_key", "a key id beginning with a dot", keys_file([(".key", point)]))
+    K("bad_key", "the second key bad, the first good", keys_file([(TEST_KEYID, point), ("k2", bytes(bad_pt))]))
+    K("trailing_bytes", "a line after end", keys + b"key=\n")
+    K("no_final_newline", "no newline after end", keys[:-1])
+    K("control", "a tab in a key line", keys.replace(b"|p256|", b"\t|p256|"))
+    K("cr", "CRLF in the key store", keys.replace(b"\n", b"\r\n"))
+    K("truncated", "no end line", keys[: keys.rindex(b"end\n")])
+    K("truncated", "an empty file", b"")
+    K("line_too_long", "a key line of more than 1024 bytes", keys.replace(b"\nend", b"0" * 1000 + b"\nend"))
     K("unexpected_key", "no header line", keys.replace(b"DESOPKG-KEYS 1\n", b""))
 
     # --- accepted index on the disk ------------------------------------------------------------
@@ -1947,6 +1970,21 @@ def build_vectors(bin_dir=None, fuzz=400):
     G("ok", "good generation")
     G("ok", "generation without packages", make_generation(5, "remove", []), "5", [])
     G("ok", "generation 2^64-1", make_generation(U64_MAX, "update", [gw, gf]), str(U64_MAX))
+    prev = ("1.1.0-00112233445566aa", sha256(b"the package file of 1.1.0"))
+    gprev = gmod(previous=prev)
+    G("ok", "a package with its previous version", gprev)
+    G("ok", "previous versions of two packages, one of them newer", make_generation(3, "install", [dict(gw, previous=("1.10.0-00112233445566aa", prev[1])), dict(gf, previous=("0.9.0-00112233445566aa", prev[1]))]))
+    G("bad_previous", "previous of the same version", gmod(previous=("1.2.0-00112233445566aa", prev[1])))
+    G("bad_previous", "previous without a directory id", gmod(previous=("1.1.0", prev[1])))
+    G("bad_previous", "previous with an id of 15 hex digits", gmod(previous=("1.1.0-00112233445566a", prev[1])))
+    G("bad_previous", "previous with a leading zero in its version", gmod(previous=("1.01.0-00112233445566aa", prev[1])))
+    G("bad_previous", "previous leaving its directory", gmod(previous=("../fonts/1.0.0-0123456789abcdef", prev[1])))
+    G("bad_previous", "previous_hash too short", gmod(previous=(prev[0], prev[1][:31])))
+    G("unexpected_key", "previous without previous_hash", gprev.replace(b"previous_hash=" + prev[1].hex().encode() + b"\n", b""))
+    G("unexpected_key", "previous_hash without previous", gprev.replace(b"previous=" + prev[0].encode() + b"\n", b""))
+    G("unexpected_key", "previous before manifest", gen.replace(b"manifest=", b"previous=%s\nprevious_hash=%s\nmanifest=" % (prev[0].encode(), prev[1].hex().encode()), 1))
+    G("unexpected_key", "previous twice", gprev.replace(b"previous=", b"previous=%s\nprevious_hash=%s\nprevious=" % (prev[0].encode(), prev[1].hex().encode()), 1))
+    G("bad_hash", "a digit of previous_hash changed, hash kept", gprev.replace(prev[1].hex().encode(), (bytes([prev[1][0] ^ 1]) + prev[1][1:]).hex().encode()))
     G("generation_mismatch", "number in the file differs from its name", gen, "4")
     G("bad_generation", "generation 0", make_generation(0, "install", []), "0", [])
     G("bad_generation", "generation with a leading zero", gen.replace(b"generation=3", b"generation=03"))
@@ -2050,14 +2088,14 @@ def cmd_test(args):
     if "mod cmdnames" not in sh_src or re.search(r"^const (BUILTINS|INFO_COMMANDS|KERNEL_ONLY|SYSCTL_BUILTINS)\b", sh_src, re.M):
         print("[PKG HOST TEST] FAIL sh.rs must take its name lists from user/lib/cmdnames.rs")
         sys.exit(1)
-    print("[PKG HOST TEST] 1/6 user/lib/cmdnames.rs: %d names in 4 lists, sh.rs uses them PASS" % n_listed)
+    print("[PKG HOST TEST] 1/7 user/lib/cmdnames.rs: %d names in 4 lists, sh.rs uses them PASS" % n_listed)
     # 2. every rule on its own
     V = build_vectors(bin_dir, fuzz=0)
     kinds = {}
     for r in V.recs:
         kinds[r[0]] = kinds.get(r[0], 0) + 1
     refused = sum(1 for r in V.recs if r[1] not in ("ok", "lt", "eq", "gt"))
-    print("[PKG HOST TEST] 2/6 %d vectors (%s), %d mutations refused with the intended reason PASS" % (len(V.recs), ", ".join("%s %d" % kv for kv in sorted(kinds.items())), refused))
+    print("[PKG HOST TEST] 2/7 %d vectors (%s), %d mutations refused with the intended reason PASS" % (len(V.recs), ", ".join("%s %d" % kv for kv in sorted(kinds.items())), refused))
     # 3. reserved names: every name of the lists and of /bin
     listed, bins = system_names(bin_dir)
     sn = system_name_fn(bin_dir)
@@ -2065,7 +2103,7 @@ def cmd_test(args):
     if r != "ok":
         print("[PKG HOST TEST] FAIL reserved names: %s" % r)
         sys.exit(1)
-    print("[PKG HOST TEST] 3/6 %d system names (%d listed + %d programs of /bin from %s) refused as package and program names PASS" % (len(listed | bins), len(listed), len(bins), where))
+    print("[PKG HOST TEST] 3/7 %d system names (%d listed + %d programs of /bin from %s) refused as package and program names PASS" % (len(listed | bins), len(listed), len(bins), where))
     # 4. the tools end to end: pack, index, check
     with tempfile.TemporaryDirectory() as d:
         src = os.path.join(d, "src")
@@ -2090,7 +2128,7 @@ def cmd_test(args):
         parsed = parse_index(idx)
         pkgb = open(os.path.join(repo, "packages", "witaj-1.0.0.pkg"), "rb").read()
         check_pkg_against_index(pkgb, parsed["packages"][0], sn)
-    print("[PKG HOST TEST] 4/6 pack -> index (signed, low-S) -> keys -> check: the package against the signed index PASS")
+    print("[PKG HOST TEST] 4/7 pack -> index (signed, low-S) -> keys -> check: the package against the signed index PASS")
 
 
 def main():

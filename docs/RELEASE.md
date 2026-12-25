@@ -342,6 +342,41 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.95.2 — 2026-12-25
+
+**Status: init asks for BOOT_OK again after an error that may pass (at most five times), the A/B start reads key files by
+the same rules as desopkg, desopkg keeps each package's previous version on the disk and goes back to it without the
+network. ABI 1.3 and the A/B state unchanged. TCG and KVM 52/52, 455 tests; UPDATE TEST 34/34 and 4/4 mutants, PKG TEST
+7/7 and 8/8 mutants (KVM), SDK 18/18. Not run on real hardware.**
+
+### Tests
+
+| | Machine | Suites | Time |
+|---|---|---|---|
+| TCG | QEMU q35, 4 CPUs, 512 MiB, `-accel tcg,thread=multi -cpu max` | 52/52, **455 tests PASS**, audio without MSI, restart, USB restart, one stick, short soak PASS | 898 s |
+| KVM | QEMU q35, 4 CPUs, 512 MiB, `-accel kvm -cpu host` | 52/52, **455 tests PASS**, audio without MSI, restart, USB restart, one stick, short soak PASS | 704 s |
+
+- `ACCEL=kvm tests/update-test.sh`: **34/34** on the first run; `--mutants`: **4/4** (`noabfallback`, `nobootsig`, `hungok`,
+  `okonce`). Not run on TCG.
+- `ACCEL=kvm tests/pkg-test.sh`: **7/7** on the first run (part 1: 196 checks, part 2: 279, part 3: 240, eight power losses);
+  `--mutants`: **8/8** caught, the sequence without a mutant passes. Not run on TCG.
+- `tests/sdk-test.sh`: **18/18**.
+- `tests/mem-mutants.sh`: not repeated since v0.95.1 (no gated call changed).
+- On the host: PKG HOST TEST **7/7** (3318 vectors, 205 key files and 278 signatures through both readers).
+- Before the runs in QEMU, desopkg and `/bin/pkgtest` compiled for the build computer against `tests/repo-stub.py` (curl in place of the
+  system's network client, two transfer cases left out): every segment of PKG TEST's parts 1–3, the eight power-loss
+  steps as killed processes, the mutants `hash`, `order`, `prevhash`, `prevgc` caught. It checks desopkg's own logic, not
+  DeSoFS, the kernel or the shell – PKG TEST in QEMU does.
+
+### Known
+
+- One previous version per package; going back further downloads it (if the repository still has it).
+- The spare takes disk space until the package changes again or is removed; there is no command to delete it alone.
+- `desopkg verify` checks the installed versions only; a damaged spare is said by `desopkg info` and when it is needed.
+- What was known in v0.95.1 stays (below).
+
+---
+
 ## v0.95.1 — 2026-12-24
 
 **Status: the fixes of the v0.95.0 review – the selector checks a slot's signature before every start, one update at a

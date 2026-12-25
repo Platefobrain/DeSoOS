@@ -972,6 +972,15 @@ pub enum InstallReason {
     Dependency,
 }
 
+/// The version a package had before the one it has: its directory stays on the disk as a spare.
+#[derive(Clone, Debug)]
+pub struct Previous {
+    pub version: Version,
+    pub dir: String,
+    /// SHA-256 of the `package` file in that directory.
+    pub manifest: [u8; 32],
+}
+
 #[derive(Clone, Debug)]
 pub struct GenEntry {
     pub name: String,
@@ -979,6 +988,9 @@ pub struct GenEntry {
     pub dir: String,
     pub reason: InstallReason,
     pub manifest: [u8; 32],
+    /// None – the package has had one version only.  A spare that is missing or damaged does not
+    /// make the generation invalid; whoever uses it checks it first.
+    pub previous: Option<Previous>,
     pub depends_raw: Vec<String>,
     pub conflicts: Vec<String>,
     pub programs: Vec<String>,
@@ -999,6 +1011,17 @@ fn dir_ok(dir: &str, version: Version) -> bool {
         Some((v, id)) => Version::parse(v) == Some(version) && v == alloc::format!("{}", version) && hex_bytes(id, 8).is_some(),
         None => false,
     }
+}
+
+/// `previous=` and `previous_hash=` – both or neither; never the entry's own version.
+fn read_previous(c: &mut Cursor, version: Version) -> Result<Option<Previous>, Reason> {
+    if !c.next_is("previous") {
+        return Ok(None);
+    }
+    let dir = c.kv("previous")?;
+    let v = dir.rsplit_once('-').and_then(|(v, _)| Version::parse(v)).filter(|v| *v != version && dir_ok(dir, *v)).ok_or("bad_previous")?;
+    let manifest = sha256_hex(c.kv("previous_hash")?).ok_or("bad_previous")?;
+    Ok(Some(Previous { version: v, dir: String::from(dir), manifest }))
 }
 
 /// A generation file's grammar and hash (`number` – from its file name).  The metadata
@@ -1046,6 +1069,7 @@ pub fn parse_generation(b: &[u8], number: u64, system_name: &dyn Fn(&str) -> boo
             _ => return Err("bad_reason"),
         };
         let manifest = sha256_hex(c.kv("manifest")?).ok_or("bad_manifest")?;
+        let previous = read_previous(&mut c, version)?;
         let (depends_raw, _, conflicts) = read_relations(&mut c, name)?;
         let mut programs: Vec<String> = Vec::new();
         c.many("program", MAX_GEN_PROGRAMS, |p| {
@@ -1072,6 +1096,7 @@ pub fn parse_generation(b: &[u8], number: u64, system_name: &dyn Fn(&str) -> boo
             dir: String::from(dir),
             reason,
             manifest,
+            previous,
             depends_raw: strings(&depends_raw),
             conflicts: strings(&conflicts),
             programs,
@@ -1119,6 +1144,9 @@ pub fn make_generation(number: u64, op: &str, packages: &[GenEntry]) -> Vec<u8> 
         let h = desocrypto::hex(&p.manifest, &mut hex).unwrap_or("");
         let reason = if p.reason == InstallReason::Explicit { "explicit" } else { "dependency" };
         let _ = write!(s, "package={}\nversion={}\ndir={}\nreason={}\nmanifest={}\n", p.name, p.version, p.dir, reason, h);
+        if let Some(v) = &p.previous {
+            let _ = write!(s, "previous={}\nprevious_hash={}\n", v.dir, desocrypto::hex(&v.manifest, &mut hex).unwrap_or(""));
+        }
         for d in &p.depends_raw {
             let _ = writeln!(s, "depends={}", d);
         }

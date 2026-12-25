@@ -139,8 +139,8 @@ The A/B start (a new kernel tried once, the old one back by itself if the new on
 "A/B start"), in QEMU from a disk image made by `tools/mkab.py`:
 
 ```bash
-ACCEL=kvm tests/update-test.sh            # UPDATE TEST: 32 starts of QEMU, logs/test-update.log
-ACCEL=kvm tests/update-test.sh --mutants  # three broken rules must be caught
+ACCEL=kvm tests/update-test.sh            # UPDATE TEST: 36 starts of QEMU, logs/test-update.log
+ACCEL=kvm tests/update-test.sh --mutants  # four broken rules must be caught
 ```
 
 On such a system a new kernel goes in with `desoupdate <kernel.EFI> <kernel.SIG>` from the shell (the file signed with
@@ -217,7 +217,8 @@ reads the result back. `--dry-run` only checks. Update DeSo OS on such a stick a
 **Programs from the disk**: copy a program to `/disk/bin` (e.g. `cp /usb1/prog /disk/bin/prog` from another FAT32
 stick) and type its name in the shell. It is looked up after everything of the system – it can never replace a
 built-in, a `/bin` program or an information command – and it gets what any program typed by hand gets: no system
-actions (`sysctl`), no clock setting, no network administration. Signed programs come as packages: `desopkg`.
+actions (`sysctl`), no clock setting, no network administration. Signed programs come as packages: `desopkg`
+(a new version that does not work: `desopkg install <name>=<the version before>` goes back from the disk, without the network).
 
 To run a stress test without a keyboard: `DESO_AUTOSTRESS=60 ./make-usb.sh /media/$USER/<LABEL>`
 (see [Stress test on real hardware](#stress-test-on-real-hardware)). A plain `./make-usb.sh`

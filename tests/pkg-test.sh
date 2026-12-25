@@ -14,14 +14,19 @@
 # 3. QEMU (./build.sh --selftest) with a DeSoFS volume on the virtio disk and a network card;
 #    on the host tests/repo-stub.py (tls.deso:58480, control 58481) and tests/dns-stub.py
 #    (53530).  PKG TEST runs /bin/pkgtest through init and the shell (logs/test-pkg-b.log),
-#    seven starts of QEMU on one volume:
+#    eleven starts of QEMU on one volume and one on another:
 #      pkg b1      part 1 on a fresh volume
 #      pkg b2      part 2: desopkg killed at every crash point, the lock, the shell against gc,
 #                  damaged indexes and generations
 #      pkg p1..p4  desopkg stopped at K2h, K6, K7h, K9; the kernel says "POWER OFF" and this
 #                  script kills QEMU (kill -9) – a power loss at that moment
-#      pkg p5      the last check after a power loss
-#    --mutants instead: for each mutant (DESO_PKG_MUTANT=sig|serial|expires|paths|order|hash –
+#      pkg p5..p8  the same at K7, K7h, K8, K9 of going back to the previous version from the
+#                  disk (from p6 on without a trusted time)
+#      pkg p9      the last check after a power loss
+#      pkg b3      part 3 on a fresh volume: the previous version from the disk with the server
+#                  stopped and no index, damaged copies, killed on the way
+#    --mutants instead: for each mutant (DESO_PKG_MUTANT=sig|serial|expires|paths|order|hash|
+#    prevhash|prevgc –
 #    one check switched off) a self-test build and a fresh volume with the phase "pkg m"; a
 #    normal desopkg passes it, every mutant must fail it.
 # Ends with the self-test build in build/ (as tests/test.sh leaves it).
@@ -180,7 +185,7 @@ elif [ "$MUTANTS" = 1 ]; then
   # 16. Each mutant (one check of desopkg switched off) must fail the sequence "pkg m" that a
   #     normal desopkg passes; a fresh volume each time.  The self-test build without a mutant
   #     is rebuilt at the end.
-  for m in none sig serial expires paths order hash; do
+  for m in none sig serial expires paths order hash prevhash prevgc; do
     if [ "$m" = none ]; then
       env -u DESO_PKG_MUTANT ./build.sh --selftest > "$W/selftest-$m.log" 2>&1
     else
@@ -221,12 +226,12 @@ else
     if boot b2 end; then
       ok "on DeSo OS ($ACCEL): part 2 - crash points, the lock, the shell against gc, damaged files"
       steps=0
-      for n in 1 2 3 4; do
+      for n in 1 2 3 4 5 6 7 8; do
         boot "p$n" power || break
         steps=$n
       done
-      if [ "$steps" = 4 ] && boot p5 end; then
-        ok "on DeSo OS ($ACCEL): 4 power losses (K2h, K6, K7h, K9) - QEMU killed, the next start finds the old or the new generation whole"
+      if [ "$steps" = 8 ] && boot p9 end; then
+        ok "on DeSo OS ($ACCEL): 8 power losses (a download at K2h, K6, K7h, K9; going back to the previous version at K7, K7h, K8, K9) - QEMU killed, the next start finds the old or the new generation whole"
       else
         bad "power losses: stopped after step $steps"
       fi
@@ -235,6 +240,14 @@ else
     fi
   else
     bad "part 1 on DeSo OS"
+  fi
+  # Part 3 on its own fresh volume, whatever the parts before it gave.
+  if ! fresh_disk; then
+    bad "tools/mkdesofs.py: $(cat "$W/fmt.log")"
+  elif boot b3 end; then
+    ok "on DeSo OS ($ACCEL): part 3 - the previous version of a package from the disk, without the server and the index"
+  else
+    bad "part 3 on DeSo OS"
   fi
 fi
 

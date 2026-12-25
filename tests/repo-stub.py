@@ -10,7 +10,8 @@ only (ssl = OpenSSL).  The guest reaches it as tls.deso = 10.0.2.2 (tests/dns-st
          close_notify at the end)
   58481  plain HTTP, control (the guest asks with netget):
            /scenario?name=X   serve scenario X from now on ("ok X")
-           /hits              "index=N sig=N pkg=N" – requests since the last /reset
+           /hits              "index=N sig=N pkg=N refused=N" – requests since the last /reset
+                              (refused: connections closed in the mode "down")
            /reset             the counters to 0
 
 Scenarios: every directory of REPO_DIR, plus transfer modes on top of `tx` that change how
@@ -18,6 +19,7 @@ packages/witaj-1.1.1.pkg is sent:
   long      Content-Length = the file's size, then 64 more bytes
   short     Content-Length = the file's size, half of it, then the connection is closed
   badlen    Content-Length one byte more than the file (and the file)
+  down      every connection closed before TLS – the server as good as stopped
   redirect  302 Found, Location: https://tls.deso:58480/deso/stable/x86_64/packages/witaj-1.1.0.pkg
 """
 import os
@@ -34,8 +36,8 @@ import stubnet
 T = os.path.dirname(os.path.abspath(__file__))
 CERTS = os.path.join(T, "tls")
 REPO = sys.argv[1] if len(sys.argv) > 1 else "."
-MODES = ("long", "short", "badlen", "redirect")
-STATE = {"scenario": "v100", "hits": {"index": 0, "sig": 0, "pkg": 0}}
+MODES = ("long", "short", "badlen", "redirect", "down")
+STATE = {"scenario": "v100", "hits": {"index": 0, "sig": 0, "pkg": 0, "refused": 0}}
 LOCK = threading.Lock()
 
 
@@ -93,6 +95,10 @@ def read_request(s):
 class Repo(socketserver.BaseRequestHandler):
     def handle(self):
         self.request.settimeout(60)
+        with LOCK:
+            if STATE["scenario"] == "down":
+                STATE["hits"]["refused"] += 1
+                return
         try:
             s = CTX.wrap_socket(self.request, server_side=True)
         except (ssl.SSLError, OSError):
@@ -136,10 +142,10 @@ class Control(socketserver.BaseRequestHandler):
             elif path == "/hits":
                 with LOCK:
                     h = STATE["hits"]
-                    body = ("index=%d sig=%d pkg=%d\n" % (h["index"], h["sig"], h["pkg"])).encode()
+                    body = ("index=%d sig=%d pkg=%d refused=%d\n" % (h["index"], h["sig"], h["pkg"], h["refused"])).encode()
             elif path == "/reset":
                 with LOCK:
-                    STATE["hits"] = {"index": 0, "sig": 0, "pkg": 0}
+                    STATE["hits"] = {"index": 0, "sig": 0, "pkg": 0, "refused": 0}
                 body = b"ok reset\n"
             else:
                 body = b"unknown\n"

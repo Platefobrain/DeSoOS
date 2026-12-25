@@ -1,4 +1,4 @@
-# DeSo OS <img src="https://img.shields.io/badge/version-0.95.1-1f6feb?style=for-the-badge" alt="Version 0.95.1">
+# DeSo OS <img src="https://img.shields.io/badge/version-0.95.2-1f6feb?style=for-the-badge" alt="Version 0.95.2">
 <p>
   Written from scratch in Rust: its own boot loader, kernel, file system, TCP/IP, TLS 1.3, authenticated time and a
   graphical desktop
@@ -59,7 +59,7 @@ It has been tested in QEMU and on a real 16-thread AMD laptop with xHCI USB, an 
 | Packages | `desopkg` – signed programs from DecodeSoft's repository | [pkg/](docs/pkg/README.md) |
 | A/B start | two kernel slots on a "DeSo boot" partition: a new kernel (`desoupdate`, signed) is tried once and kept only when the system confirms it started well – otherwise the next start goes back by itself (tested in QEMU; installing on a disk comes next) | [ARCHITECTURE](docs/ARCHITECTURE.md#ab-start) |
 | Kernel heap | every system call has a heap class; gated calls reserve their quota first, waiting calls hold none, every run is checked against the quotas – no program can use up the kernel heap | [SECURITY](docs/SECURITY.md) |
-| Tests | 52 self-test suites, 454 tests, stress and soak tests, in QEMU or on real hardware | [tests/](tests/README.md) |
+| Tests | 52 self-test suites, 455 tests, stress and soak tests, in QEMU or on real hardware | [tests/](tests/README.md) |
 
 ## Quick start
 

@@ -2866,6 +2866,11 @@ not ours, and with two partitions of the same GUID (a cloned disk) neither is us
 | `SYSCTL_BOOT_UPDATE_BEGIN` | `desoupdate` | the other slot marked "being written" (the trial dropped); the text says which. The update belongs to this process; another one is refused (`ERROR_ACCESS_DENIED`) until END or this process's end |
 | `SYSCTL_BOOT_UPDATE_END` | the process that began it, `arg` = that slot | good, tried at the next start |
 
+init asks for `SYSCTL_BOOT_OK` once, unless the answer is an error that may pass (no pipe, `ERROR_OUT_OF_MEMORY`,
+`ERROR_IO`): then again no sooner than 10 s later, five times in all, with the whole condition checked before each
+attempt – a service that hangs in between stops it. After the fifth it says that the start *may* not be confirmed: a
+write can reach the disk and still report an error, and the next start reads what is there. Any other refusal is final.
+
 Every action holds one sleeping lock from its first look to its last write, so two at once never start from the same
 state. The owner of an update is kept in memory only and let go in `exit_current` after the process's files are closed –
 after its last write; after a power loss there is none, and an unfinished slot is simply written again.
@@ -2875,13 +2880,13 @@ the signature first (the slot file's own domain line – an index signature neve
 file written, flushed, read back in pieces and compared (length and SHA-256; a read error is a failure), the signature file, flushed, then END. A power loss anywhere
 before END leaves the slot "being written" – never started; the running slot stays active.
 
-**Tests**: UPDATE TEST (`tests/update-test.sh`, 30 checks on a disk image from `tools/mkab.py`, QEMU started again and
+**Tests**: UPDATE TEST (`tests/update-test.sh`, 34 checks on a disk image from `tools/mkab.py`, QEMU started again and
 again): update, trial, confirmation by init, a trial that never confirms rejected, a damaged signature, a read-back that
 differs, a power loss at each step of `desoupdate`, a torn copy of the state, slots that cannot be loaded, recovery
-when no slot is good or the state is gone, several updates at once, BOOT_OK and an update at once, a hung service, a slot
-with a changed byte or no signature, a clone of the disk connected; `--mutants`: a selector that never rejects a trial
-(`noabfallback`) or does not check signatures (`nobootsig`) and an init that confirms with a hung service (`hungok`) are
-caught. The state's format is the same in Rust and Python (the kernel reads what the tool writes).
+when no slot is good or the state is gone, several updates at once, BOOT_OK and an update at once, a hung service, BOOT_OK
+refused again and again, a slot with a changed byte or no signature, a clone of the disk connected; `--mutants`: a selector that never rejects a trial
+(`noabfallback`) or does not check signatures (`nobootsig`) and an init that confirms with a hung service (`hungok`) or
+asks only once (`okonce`) are caught. The state's format is the same in Rust and Python (the kernel reads what the tool writes).
 
 ## Packages – desopkg (`user/bin/desopkg.rs`, v0.82)
 
@@ -2892,7 +2897,13 @@ Programs from the internet on the writable `/disk`; the system itself (kernel, `
   `/disk/pkg/<package>/<version>-<16 hex>/` next to the old ones (`package` last), then writes one new file
   `/disk/pkg/gen/<m>` naming the whole set. The current generation is the highest **valid** one (grammar, hash, every
   directory's `package` file); until `gen/<m>` is whole the old one is in force. `gc` removes what nothing points to
-  (the previous generation stays as a spare). Programs need no new system call: ABI 1.0 is enough.
+  (the previous generation stays as a spare).
+- **The previous version of each package** stays on the disk: its entry in the generation has `previous=<directory>` and
+  `previous_hash=<SHA-256 of its package file>`, and `gc` keeps that directory. `install name=version` of that version
+  makes a generation that points to it and names the version left as the new previous one – nothing copied or
+  downloaded, so no index, time or network; the copy is checked whole first (every file by its hash, nothing missing or
+  extra), and one that is not whole is never used. A missing or damaged spare does not make the generation invalid.
+  The solver sees such copies as index entries made from their manifests, so every rule holds. Programs need no new system call: ABI 1.0 is enough.
 - **Shared rule**: `user/lib/pkgstate.rs` picks the generation for both desopkg and the shell; the shell caches it
   by the newest file's number and size and looks again when exec says "not found" (a program removed by an update's
   `gc` in the meantime).

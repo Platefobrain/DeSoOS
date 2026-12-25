@@ -15,8 +15,11 @@
 //        2/3  the shell paused between its lookup and exec while an update and its gc remove the
 //             program: it looks again and starts the new one
 //        3/3  a bad ELF in a valid generation: reported at once, no second try
-//   p1…p5 power losses: p1–p4 stop desopkg at K2h, K6, K7h, K9 and say POWER OFF
-//        (tests/pkg-test.sh kills QEMU); p2–p5 first check what the disk holds after that
+//   b3   part 3 on a fresh volume: a package's previous version kept on the disk – back and
+//        forward without the server and without an index, damaged copies, killed on the way
+//   p1…p9 power losses: p1–p4 stop desopkg at K2h, K6, K7h, K9 of a download, p5–p8 at K7, K7h,
+//        K8, K9 of going back to the previous version, and say POWER OFF (tests/pkg-test.sh kills
+//        QEMU); p2–p9 first check what the disk holds after that; p6–p9 without the time
 //   m    the short sequence tests/pkg-test.sh --mutants runs
 
 use alloc::string::String;
@@ -109,12 +112,22 @@ const SEGMENTS: &[(&str, Option<ShellCheck>)] = &[
 /// Part 2, before the shell's pause: after each segment the version `witaj` must start.
 const SEGMENTS_B2: &[(&str, Option<ShellCheck>)] = &[
     ("k1", Some(ShellCheck { what: "witaj 1.1.1 - the killed install changed nothing", script: "witaj\n", want: &["witaj 1.1.1 "], not: &[] })),
-    ("k2", Some(ShellCheck { what: "witaj 1.1.0 after K4-K7h and the install that followed", script: "witaj\n", want: &["witaj 1.1.0 "], not: &[] })),
-    ("k3", Some(ShellCheck { what: "witaj 1.0.1 - the generation written before K8 is in force", script: "witaj\n", want: &["witaj 1.0.1 "], not: &[] })),
+    ("k2", Some(ShellCheck { what: "witaj 1.0.1 after K4-K7h and the install that followed", script: "witaj\n", want: &["witaj 1.0.1 "], not: &[] })),
+    ("k3", Some(ShellCheck { what: "witaj 1.1.0 - the generation written before K8 is in force", script: "witaj\n", want: &["witaj 1.1.0 "], not: &[] })),
     ("k4", Some(ShellCheck { what: "witaj 1.1.1 - gc interrupted at K9", script: "witaj\n", want: &["witaj 1.1.1 "], not: &[] })),
     ("k5", Some(ShellCheck { what: "witaj 1.1.0 - the lock left at K10", script: "witaj\n", want: &["witaj 1.1.0 "], not: &[] })),
     ("k6", Some(ShellCheck { what: "witaj 1.1.0 - the lock tests changed nothing", script: "witaj\n", want: &["witaj 1.1.0 "], not: &[] })),
     ("k7", Some(ShellCheck { what: "witaj 1.1.0 from the generation written by hand", script: "witaj\n", want: &["witaj 1.1.0 "], not: &[] })),
+];
+
+/// Part 3: after each segment the version `witaj` must start.
+const SEGMENTS_B3: &[(&str, Option<ShellCheck>)] = &[
+    ("r1", Some(ShellCheck { what: "witaj 1.1.0 - back to 1.0.0 and forward again", script: "witaj\n", want: &["witaj 1.1.0 "], not: &[] })),
+    ("r2", Some(ShellCheck { what: "witaj 1.1.0 and its fonts from the disk", script: "witaj\n", want: &["witaj 1.1.0 "], not: &[] })),
+    ("r3", None),
+    ("r4", Some(ShellCheck { what: "witaj 1.1.0 downloaded in place of a damaged copy", script: "witaj\n", want: &["witaj 1.1.0 "], not: &[] })),
+    ("r5", None),
+    ("r6", Some(ShellCheck { what: "witaj 1.1.1 after the killed returns", script: "witaj\n", want: &["witaj 1.1.1 "], not: &[] })),
 ];
 
 fn fail_detail(out: &str) -> String {
@@ -198,6 +211,20 @@ fn part1() -> Result<(String, u32, String, String), String> {
     Ok((l1, checks, field("generation="), field("big_ms=")))
 }
 
+/// Part 3: checks.
+fn part3() -> Result<u32, String> {
+    ready(true)?;
+    let mut checks = 0u32;
+    for (seg, sh) in SEGMENTS_B3 {
+        checks += checks_of(&segment(&alloc::format!("b3:{}", seg), &alloc::format!("pkgtest b2 {}:", seg), 900_000)?);
+        if let Some(c) = sh {
+            c.run(seg)?;
+            checks += 1;
+        }
+    }
+    Ok(checks)
+}
+
 /// Part 2: (checks, the lock rounds' summary).
 fn part2() -> Result<(u32, String, u32, u32), String> {
     ready(true)?;
@@ -250,7 +277,7 @@ fn part2() -> Result<(u32, String, u32, u32), String> {
     Ok((checks, locks, pause, bad))
 }
 
-/// p1–p4: stops desopkg at a crash point; never returns (QEMU is killed from outside).
+/// p1–p8: stops desopkg at a crash point; never returns (QEMU is killed from outside).
 fn power_off(step: &str) -> ! {
     match segment(&alloc::format!("ph:{}", step), &alloc::format!("pkgtest ph {}:", step), 600_000) {
         Ok(rest) => {
@@ -292,10 +319,23 @@ pub fn run(part: &str) {
             }
             Err(e) => serial_println!("[PKG TEST] FAIL: {}", e),
         },
-        "p1" | "p2" | "p3" | "p4" | "p5" => {
+        "b3" => match part3() {
+            Ok(checks) => {
+                serial_println!("[PKG TEST] 1/1 {} checks: the previous version from the disk with the server stopped and no index (one package, two packages, a dependency), only one kept, a damaged copy never used, one from the disk and one downloaded in one generation, a return that would break another package refused, remove and reinstall, killed at K7, K7h, K8, K9 PASS", checks);
+                serial_println!("[RESULT-PKGB3] checks={} ms={}", checks, ticks() - t0);
+                crate::selftest::pass();
+            }
+            Err(e) => serial_println!("[PKG TEST] FAIL: {}", e),
+        },
+        "p1" | "p2" | "p3" | "p4" | "p5" | "p6" | "p7" | "p8" | "p9" => {
             let n = &part[1..];
             let r = (|| -> Result<(), String> {
-                ready(true)?;
+                // From p6 on only the way back from the disk: it needs no trusted time – the one
+                // the earlier starts left on the volume is forgotten.
+                if n > "5" {
+                    crate::time::lkg::reset_for_test();
+                }
+                ready(n <= "5")?;
                 if n != "1" {
                     let rest = segment(&alloc::format!("pc:{}", n), &alloc::format!("pkgtest pc {}:", n), 600_000)?;
                     let want = rest.split_once("shell: ").map(|(_, w)| w.trim_end_matches(')')).unwrap_or("");
@@ -311,8 +351,8 @@ pub fn run(part: &str) {
                 serial_println!("[PKG TEST] FAIL: {}", e);
                 return;
             }
-            if n == "5" {
-                serial_println!("[RESULT-PKGP] steps=4 ms={}", ticks() - t0);
+            if n == "9" {
+                serial_println!("[RESULT-PKGP] steps=8 ms={}", ticks() - t0);
                 crate::selftest::pass();
                 return;
             }

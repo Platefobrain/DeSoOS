@@ -196,7 +196,7 @@ if ! { python3 tools/desopkg.py --test && bash tests/pkg/pkgfmt-host.sh; } > "$L
   echo "FAIL - desopkg format host test (logs/test-pkg.log)"
   exit 1
 fi
-PKG_HOST=$(grep -ac "^\[PKG HOST TEST\] [0-9]/6 .* PASS" "$LOG_PKG" || true)
+PKG_HOST=$(grep -ac "^\[PKG HOST TEST\] [0-9]/7 .* PASS" "$LOG_PKG" || true)
 
 # The programs' names on the host (tools/check-names.sh – the rule build.sh builds by: every
 # user/{bin,drivers,services,tests}/<name>.rs becomes /bin/<name>, so a name may be in one folder only):
@@ -741,7 +741,7 @@ case "$CODE" in
   33)
     progress_save
     if [ -n "$SUMMARY2" ]; then
-      echo "PASS - ${SUMMARY}; ABI host: ${ABI_HOST}/5; IVRS host: ${IOMMU_HOST}/9; pkg host: ${PKG_HOST}/6; names host: ${NAMES_HOST}/5; MEM host: ${MEM_HOST}/6; ramfs host: ${RAMFS_HOST}/4; SVC host: ${SVC_HOST}/11; clock host: ${CLOCK_HOST}/7; audio WAV: $(grep -ac "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV")/1; audio without MSI: $(grep -ac "^\[AUDIO TEST\] 2/2 .* PASS" "$LOG6")/1; restart: ${SUMMARY2}; USB restart: ${SUMMARY4}; one stick: ${ONE_PASS}/2 starts PASSED${SOAK_OK}"
+      echo "PASS - ${SUMMARY}; ABI host: ${ABI_HOST}/5; IVRS host: ${IOMMU_HOST}/9; pkg host: ${PKG_HOST}/7; names host: ${NAMES_HOST}/5; MEM host: ${MEM_HOST}/6; ramfs host: ${RAMFS_HOST}/4; SVC host: ${SVC_HOST}/11; clock host: ${CLOCK_HOST}/7; audio WAV: $(grep -ac "^\[AUDIO WAV TEST\] .* PASS" "$LOG_WAV")/1; audio without MSI: $(grep -ac "^\[AUDIO TEST\] 2/2 .* PASS" "$LOG6")/1; restart: ${SUMMARY2}; USB restart: ${SUMMARY4}; one stick: ${ONE_PASS}/2 starts PASSED${SOAK_OK}"
     else
       echo "PASS - ${SUMMARY}"
     fi
