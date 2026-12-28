@@ -959,7 +959,8 @@ commit; a failed commit itself answers `ERROR_READ_ONLY`). Such files go at the 
 
 **Data protection on real hardware** – independent barriers:
 
-1. the NVMe driver writes only to a controller emulated by QEMU; a real SSD is read-only,
+1. the NVMe driver writes only to a controller emulated by QEMU; a real SSD is read-only (the way to write two
+   partitions of it exists and is switched off by one constant, see "Writing to an NVMe disk"),
 2. the block layer rejects every write to a read-only disk (partitions, formatting, files → `ERROR_READ_ONLY`),
 3. FAT32 on a read-only disk rejects changes up front,
 4. USB storage is read-only end to end (see "USB").
@@ -1468,6 +1469,7 @@ then the old or the new version (USB WRITE TEST 3/3).
 
 **Who gets /disk** (a *candidate* = a USB disk instance + a "DeSo system" partition with a DeSoFS marker in either
 superblock):
+0. in an installed system (an A/B start) no stick ever gets /disk ("Installing" below);
 1. the **internal disk** – the first disk registered before the file systems start (PCI: virtio-blk, then NVMe),
    remembered by its identity, never by number (a USB disk that later gets number 0 is never it) – keeps /disk when it
    holds a recognised DeSoFS (a marker in either superblock, even with a bad checksum, or a "DeSo system"
@@ -2830,7 +2832,7 @@ Not checked: revocation (CRL, OCSP) and Certificate Transparency. Not audited, n
 Two kernel slots on a **"DeSo boot"** partition (type EFI System, 512 MiB, FAT32 with 4 KiB clusters – 512 MiB because
 FAT32 needs at least 65 525 clusters): a new kernel is tried once and kept only when the system confirms it started
 well; otherwise the next start goes back to the old one by itself. Plan: `claude/V095-PLAN-ver3.md` (v0.95.0, fixes `claude/V0951-PLAN.md` – QEMU
-only; the installer, recovery and the first installation on real hardware follow).
+only; recovery and the first installation on real hardware follow).
 
 ```
 /EFI/BOOT/BOOTX64.EFI   the selector (boot/dssel.rs) – no kernel
@@ -2842,7 +2844,7 @@ only; the installer, recovery and the first installation on real hardware follow
 **The state** (one copy): magic, generation, the active slot, the trial slot (or none), "trial started", the state of
 each slot (good / bad / being written), CRC-32. The current state is the valid copy with the greater generation; a
 write goes to the other copy with generation + 1 and is flushed before anything relies on it. Each copy fills one 4 KiB
-block of the disk: the FAT32 is made with its data area on a 4 KiB boundary (tools/mkab.py now, the installer later),
+block of the disk: the FAT32 is made with its data area on a 4 KiB boundary (tools/mkab.py, the installer),
 and the kernel checks where both copies lie (through `Fat32::data_place`) before every write – each inside one cluster,
 on a 4 KiB boundary, the two in different clusters – or writes nothing (`[BOOT] STATE not aligned`). The kernel writes
 the copies sector by sector, never through the file system (no directory entry, no time stamp, no allocation).
@@ -2855,7 +2857,7 @@ a rejected trial or a slot being written; none → recovery: a message, then bac
 e.g. the rescue stick). Before a slot starts, the selector checks its signature (`common/slotsig.rs`, the same code as
 `desoupdate`; the public keys are built in from the package key store): missing or wrong counts as "cannot be loaded".
 That finds a damaged file, not someone who can write the partition (docs/SECURITY.md 3). It hands DSB the load options `DESOAB1 slot=<A|B> gen=<n> part=<GUID>`; DSB passes them in
-BootInfo (`DSBOOT14`), `kernel/bootab.rs` keeps them, and `/esp` is that partition or nothing: another disk's ESP is
+BootInfo (`DSBOOT14`; a DSB started directly, from a stick, passes its own partition's GUID with slot 0), `kernel/bootab.rs` keeps them, and `/esp` is that partition or nothing: another disk's ESP is
 not ours, and with two partitions of the same GUID (a cloned disk) neither is used – no `/esp`, no action.
 
 **Three sysctl actions** (ABI 1.3, `kernel/bootab.rs`, the SYSCTL handle):
@@ -2887,6 +2889,77 @@ when no slot is good or the state is gone, several updates at once, BOOT_OK and 
 refused again and again, a slot with a changed byte or no signature, a clone of the disk connected; `--mutants`: a selector that never rejects a trial
 (`noabfallback`) or does not check signatures (`nobootsig`) and an init that confirms with a hung service (`hungok`) or
 asks only once (`okonce`) are caught. The state's format is the same in Rust and Python (the kernel reads what the tool writes).
+
+## Installing
+
+`desoinstall` (`user/bin/desoinstall.rs`, `kernel/install.rs`) puts DeSo OS from the USB stick onto an internal NVMe disk,
+into two partitions the user prepared: **"DeSo boot"** (type EFI System, 512 MiB – 8 GiB) and **"DeSo system"** (its own
+type, at least 64 MiB). It never makes, moves or resizes partitions. Plan: `claude/V0953-PLAN-ver2.md`. The kernel checks,
+holds, formats and writes the boot state; the program checks signatures, asks and copies.
+
+**The stick** from `make-usb.sh` has, next to the `BOOTX64.EFI` it starts from, `/EFI/DESO/DSSEL.EFI`, `DSSEL.SIG` and
+`KERNEL.SIG`. The kernel installed is that `BOOTX64.EFI`. DSB passes the GUID of its own partition, so the kernel knows
+which disk is the stick.
+
+**Three sysctl actions** (ABI 1.4): `INSTALL_CHECK`, `INSTALL_BEGIN`, `INSTALL_END`. They are heard only from a process the
+kernel itself started from `/bin/desoinstall` (`Process::installer`, set at the spawn, not inherited), and that file is
+sealed like `/etc`: nobody can change, remove or replace it. The SYSCTL handle alone is not enough. Sealed the same way: every
+program the shell or init gives rights to by its path (`desoupdate`, `init`, `sh`, `services`, `netconfig`).
+
+**CHECK** – every refusal leaves the disk as it was:
+- started from the stick, and the target is an NVMe disk that is not the stick;
+- the **strict table check** (`gpt::strict`): 512 B blocks; both copies of the table sound and the same; the usable range clear of
+  the MBR and both tables; every entry inside it; no GUID twice; no two partitions – any two, not only ours – with a
+  common sector;
+- exactly one "DeSo boot" and one "DeSo system" (name **and** type), of the right size, on no other internal disk;
+- nobody uses them (a mounted volume without users is unmounted by BEGIN);
+- "DeSo boot" holds no file that is not DeSo OS's;
+- **no read error** anywhere on the way: each disk counts its failed reads, so an error counts even where the file
+  system code took it for "nothing there".
+
+It also says what is there now: a DeSoFS with its files, a damaged one, an old installation, unrecognised data, nothing found.
+
+**The questions** – both, always, on the keyboard (no option, no pipe): the disk's name, then `USUN`.
+
+**BEGIN** claims both partitions (`block::claim`), does every check again and compares the result with CHECK's. From here to the end no
+other write, flush, format, repair or mount reaches them, nor a write to the whole disk inside them (`part_claimed`). Then, in this order:
+
+1. the old boot state is cleared: the older copy of STATE, flushed, then the current one, flushed, read back (no STATE there – the
+   FAT32 boot sectors instead). An error here ends the installation with nothing else written;
+2. "DeSo boot" is formatted (FAT32, 4 KiB clusters on 4 KiB boundaries of the disk), "DeSo system" too (DeSoFS);
+3. "DeSo boot" is mounted at `/target` for the installer's process alone (`fs::mount_private`).
+
+The program writes STATE (empty), both slots with their signatures and the selector, flushes and reads everything back (length,
+SHA-256). **END** unmounts, checks where both copies of STATE lie and writes the valid one – the last write.
+
+| Power loss | The next start |
+|---|---|
+| before both copies of the old STATE are cleared | the old system, whole |
+| later, before END's write | nothing (the selector, if it is there, says recovery); install again from the stick |
+| after END | the new system |
+
+The hold belongs to the process: when it ends in any way (`exit_current` → `install::process_ended`), the mount, the claims and the
+permission to write are gone.
+
+**The installed system** (an A/B start, `fs::init_installed`): `/disk` is the one "DeSo system" partition of **the disk it
+started from**. None or two of them there – no `/disk`, with the reason in the log; never another disk's.
+
+### Writing to an NVMe disk
+
+A real SSD is locked: read-only as a whole, always (`drivers/nvme.rs`). At most two of its partitions can be given writes
+(`block/grants.rs`): in an installed system its own "DeSo boot" and "DeSo system", during an installation the two confirmed ones.
+Each time the strict table check comes first; one fault anywhere in the table and nothing is written to that disk (an installed system then
+runs with `/disk` read-only). Every write passes two range checks – the partition's and the driver's own list. No TRIM, Format or
+Sanitize is ever sent.
+
+**On real hardware this is switched off**: `REAL_NVME_GRANTS = false`. QEMU's disk is writable as before; the self-test image
+can lock it like a real one (`opt/deso/nvmelock`), which is how the whole way is tested.
+
+**Tests**: INSTALL TEST (`tests/install-test.sh`; disks made by `tests/installdisk.py`): the installation and
+starts without the stick, an update of the installed system, every refusal, read errors, a power loss at each step on a new disk
+and over an installed one, a killed installer, every other way of writing during an installation, an unsound table in an
+installed system; SHA-256 of everything outside the two partitions before and after. `--mutants`: `foreignpartition`, `earlystate`,
+`otherdisk`, `overlap`, `keepstate`, `noclaim`.
 
 ## Packages – desopkg (`user/bin/desopkg.rs`, v0.82)
 

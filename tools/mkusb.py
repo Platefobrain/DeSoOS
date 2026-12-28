@@ -5,7 +5,9 @@
 #
 #   GPT (protective MBR, primary and backup header with their CRC32 sums, random GUIDs)
 #   partition 1  "EFI System" (C12A7328-F81F-11D2-BA4B-00A0C93EC93B), 128 MiB from 1 MiB,
-#                FAT32 "DESO" with EFI/BOOT/BOOTX64.EFI – never written by DeSo OS
+#                FAT32 "DESO" with EFI/BOOT/BOOTX64.EFI – never written by DeSo OS; with
+#                --install also what desoinstall needs (make-usb.sh made and signed it):
+#                EFI/DESO/DSSEL.EFI, DSSEL.SIG (the selector) and KERNEL.SIG (of BOOTX64.EFI)
 #   partition 2  "DeSo system" (1A0E2E7D-DE32-4C13-9442-9FCB2649CA02) – the rest, at most
 #                64 GiB (the format-1 limit of this DeSoFS), at least 64 MiB; an empty DeSoFS
 #                from tools/mkdesofs.py (random uuid, the current time)
@@ -17,6 +19,7 @@
 #   python3 tools/mkusb.py --update-esp FILE --efi BOOTX64.EFI    (tests: a new BOOTX64.EFI,
 #                                                                  partition 2 untouched)
 #   python3 tools/mkusb.py --verify FILE --efi BOOTX64.EFI
+#   (each with --install DIR: the directory with DSSEL.EFI, DSSEL.SIG and KERNEL.SIG)
 #
 # Order of the writes (an interrupted run leaves no partition table pointing at half-written
 # data): the old table areas zeroed (sectors 0-2047, the last 33) → the ESP → the DeSoFS
@@ -165,18 +168,39 @@ def dir_entry(name11, attr, cluster, size, t):
     return struct.pack("<11sBBBHHHHHHHI", name11, attr, 0, 0, tm, d, d, cluster >> 16, tm, d, cluster & 0xFFFF, size)
 
 
-def fat32_esp(efi, sectors, hidden, now):
-    """A FAT32 file system of `sectors` 512-byte sectors holding EFI/BOOT/BOOTX64.EFI: the
-    bytes from its start to the end of the last used cluster (the rest of the partition is
-    free space and may hold anything)."""
+def fat32_esp(efi, sectors, hidden, now, install=None):
+    """A FAT32 file system of `sectors` 512-byte sectors holding EFI/BOOT/BOOTX64.EFI and, with
+    `install` ({name: bytes}), those files in EFI/DESO: the bytes from its start to the end of the
+    last used cluster (the rest of the partition is free space and may hold anything)."""
     spc, reserved, nfats = 1, 32, 2
     fatsz = -(-(sectors - reserved) // ((256 * spc + nfats) // 2))
     clusters = (sectors - reserved - nfats * fatsz) // spc
     if clusters < 65525 or (clusters + 2) * 4 > fatsz * SECTOR:
         raise Fail("ESP geometry")
-    n = max(1, -(-len(efi) // (spc * SECTOR)))
-    root, efi_dir, boot_dir, file0 = 2, 3, 4, 5
-    used = 3 + n
+    cl = spc * SECTOR
+    root, efi_dir, boot_dir, deso_dir = 2, 3, 4, 5
+    install = install or {}
+    nxt = 6 if install else 5  # the first cluster of the files
+    chains = [(c, 1) for c in range(root, nxt)]
+
+    def place(data):
+        nonlocal nxt
+        n = max(1, -(-len(data) // cl))
+        first, nxt = nxt, nxt + n
+        chains.append((first, n))
+        return first
+
+    def name11(name):
+        base, _, ext = name.partition(".")
+        return base.ljust(8).encode() + ext.ljust(3).encode()
+
+    def directory(own, parent, entries):
+        dots = [dir_entry(b".          ", 0x10, own, 0, now), dir_entry(b"..         ", 0x10, parent, 0, now)]
+        return b"".join(dots + entries).ljust(cl, b"\0")
+
+    boot = [dir_entry(b"BOOTX64 EFI", 0x20, place(efi), len(efi), now)]
+    deso = [dir_entry(name11(n), 0x20, place(d), len(d), now) for n, d in sorted(install.items())]
+    used = nxt - 2
     if used > clusters:
         raise Fail("BOOTX64.EFI does not fit into the ESP")
     volid = struct.unpack("<I", os.urandom(4))[0]
@@ -189,23 +213,23 @@ def fat32_esp(efi, sectors, hidden, now):
     bs[510:512] = b"\x55\xaa"
     fsinfo = bytearray(SECTOR)
     struct.pack_into("<I", fsinfo, 0, 0x41615252)
-    struct.pack_into("<III", fsinfo, 484, 0x61417272, clusters - used, file0 + n)
+    struct.pack_into("<III", fsinfo, 484, 0x61417272, clusters - used, nxt)
     struct.pack_into("<I", fsinfo, 508, 0xAA550000)
     fat = bytearray((2 + used) * 4)
     struct.pack_into("<II", fat, 0, 0x0FFFFFF8, 0x0FFFFFFF)
-    for c in (root, efi_dir, boot_dir):
-        struct.pack_into("<I", fat, c * 4, 0x0FFFFFFF)
-    for i in range(n):
-        struct.pack_into("<I", fat, (file0 + i) * 4, 0x0FFFFFFF if i == n - 1 else file0 + i + 1)
-    cl = spc * SECTOR
-
-    def dir_cluster(entries):
-        return b"".join(entries).ljust(cl, b"\0")
-
-    data = dir_cluster([dir_entry(b"DESO       ", 0x08, 0, 0, now), dir_entry(b"EFI        ", 0x10, efi_dir, 0, now)])
-    data += dir_cluster([dir_entry(b".          ", 0x10, efi_dir, 0, now), dir_entry(b"..         ", 0x10, 0, 0, now), dir_entry(b"BOOT       ", 0x10, boot_dir, 0, now)])
-    data += dir_cluster([dir_entry(b".          ", 0x10, boot_dir, 0, now), dir_entry(b"..         ", 0x10, efi_dir, 0, now), dir_entry(b"BOOTX64 EFI", 0x20, file0, len(efi), now)])
-    data += efi.ljust(n * cl, b"\0")
+    for first, n in chains:
+        for i in range(n):
+            struct.pack_into("<I", fat, (first + i) * 4, 0x0FFFFFFF if i == n - 1 else first + i + 1)
+    data = b"".join([dir_entry(b"DESO       ", 0x08, 0, 0, now), dir_entry(b"EFI        ", 0x10, efi_dir, 0, now)]).ljust(cl, b"\0")
+    sub = [dir_entry(b"BOOT       ", 0x10, boot_dir, 0, now)]
+    if install:
+        sub.append(dir_entry(b"DESO       ", 0x10, deso_dir, 0, now))
+    data += directory(efi_dir, 0, sub)
+    data += directory(boot_dir, efi_dir, boot)
+    if install:
+        data += directory(deso_dir, efi_dir, deso)
+    for d in [efi] + [d for _, d in sorted(install.items())]:
+        data += d.ljust(max(1, -(-len(d) // cl)) * cl, b"\0")
     fat_area = bytes(fat).ljust(fatsz * SECTOR, b"\0")
     res = bytearray(reserved * SECTOR)
     res[0:SECTOR] = bs
@@ -213,6 +237,20 @@ def fat32_esp(efi, sectors, hidden, now):
     res[6 * SECTOR:7 * SECTOR] = bs
     res[7 * SECTOR:8 * SECTOR] = fsinfo
     return bytes(res) + fat_area * nfats + data
+
+
+INSTALL_FILES = ("DSSEL.EFI", "DSSEL.SIG", "KERNEL.SIG")
+
+
+def install_files(d):
+    """{name: bytes} of the installer's files in directory `d` (None – none)."""
+    out = {}
+    for n in INSTALL_FILES if d else ():
+        with open(os.path.join(d, n), "rb") as f:
+            out[n] = f.read()
+        if not out[n]:
+            raise Fail("%s is empty" % n)
+    return out
 
 
 def fat32_read_file(rd, base, path):
@@ -376,11 +414,11 @@ def open_image(path, mib, create):
 
 # ---------------------------------------------------------------- the work
 
-def build(t, efi, label):
+def build(t, efi, label, install):
     total = t.size // SECTOR
     p1a, p1b, p2a, p2b, rest = layout(total)
     now = int(time.time())
-    esp = fat32_esp(efi, p1b - p1a + 1, p1a, now)
+    esp = fat32_esp(efi, p1b - p1a + 1, p1a, now, install)
     # 1. Old partition tables and signatures in the gap gone first.
     t.write(0, bytes(P1_START * SECTOR))
     t.write((total - 1 - TABLE_SECTORS) * SECTOR, bytes((TABLE_SECTORS + 1) * SECTOR))
@@ -397,7 +435,7 @@ def build(t, efi, label):
     return (p1a, p1b, p2a, p2b, rest, blocks)
 
 
-def verify(t, efi):
+def verify(t, efi, install):
     t.drop_cache()
     total = t.size // SECTOR
     parts = read_gpt(t.read, total)
@@ -408,6 +446,9 @@ def verify(t, efi):
     got = fat32_read_file(t.read, p1a * SECTOR, "EFI/BOOT/BOOTX64.EFI")
     if got != efi:
         raise Fail("BOOTX64.EFI on the ESP differs from the built file (faulty stick?)")
+    for n, d in install.items():
+        if fat32_read_file(t.read, p1a * SECTOR, "EFI/DESO/" + n) != d:
+            raise Fail("%s on the ESP differs from the built file (faulty stick?)" % n)
     blocks = (p2b - p2a + 1) * SECTOR // mkdesofs.BLOCK
     import hashlib
     for slot in (1, 2):
@@ -417,7 +458,7 @@ def verify(t, efi):
     return blocks
 
 
-def update_esp(t, efi):
+def update_esp(t, efi, install):
     """Tests (tests/make-usb-test.sh): the ESP rebuilt with a new BOOTX64.EFI – what
     `make-usb.sh /media/.../DESO` does on a mounted stick; partition 2 is not touched."""
     total = t.size // SECTOR
@@ -425,7 +466,7 @@ def update_esp(t, efi):
     if len(parts) != 2 or parts[0][0] != ESP_TYPE:
         raise Fail("not a DeSo OS stick image")
     _, a, b = parts[0]
-    t.write(a * SECTOR, fat32_esp(efi, b - a + 1, a, int(time.time())))
+    t.write(a * SECTOR, fat32_esp(efi, b - a + 1, a, int(time.time()), install))
     t.flush()
 
 
@@ -441,6 +482,7 @@ def main():
     ap.add_argument("--expect-bytes", type=int)
     ap.add_argument("--expect-serial")
     ap.add_argument("--efi", required=True)
+    ap.add_argument("--install")
     ap.add_argument("--label", default="DESO")
     a = ap.parse_args()
     try:
@@ -448,6 +490,7 @@ def main():
             efi = f.read()
         if not efi:
             raise Fail("%s is empty" % a.efi)
+        install = install_files(a.install)
         if a.image:
             if not a.size_mib:
                 raise Fail("--image needs --size-mib")
@@ -458,25 +501,25 @@ def main():
             t = open_device(a.device, a.expect_rdev, a.expect_bytes, a.expect_serial)
         elif a.update_esp:
             t = open_image(a.update_esp, 0, False)
-            update_esp(t, efi)
-            verify(t, efi)
+            update_esp(t, efi, install)
+            verify(t, efi, install)
             print("mkusb: %s: ESP updated, read back OK" % a.update_esp)
             return
         else:
             t = open_image(a.verify, 0, False)
-            blocks = verify(t, efi)
+            blocks = verify(t, efi, install)
             print("mkusb: %s: GPT, ESP (BOOTX64.EFI), DeSoFS (%d blocks) OK" % (a.verify, blocks))
             return
-        p1a, p1b, p2a, p2b, rest, blocks = build(t, efi, a.label)
-        verify(t, efi)
+        p1a, p1b, p2a, p2b, rest, blocks = build(t, efi, a.label, install)
+        verify(t, efi, install)
         if t.device:
             try:
                 fcntl.ioctl(t.fd, BLKRRPART)
             except OSError:
                 pass
         os.close(t.fd)
-        print("mkusb: partition 1 ESP %d MiB (BOOTX64.EFI %d B), partition 2 DeSo system %d MiB (DeSoFS %d blocks)"
-              % ((p1b - p1a + 1) * SECTOR >> 20, len(efi), (p2b - p2a + 1) * SECTOR >> 20, blocks))
+        print("mkusb: partition 1 ESP %d MiB (BOOTX64.EFI %d B%s), partition 2 DeSo system %d MiB (DeSoFS %d blocks)"
+              % ((p1b - p1a + 1) * SECTOR >> 20, len(efi), ", the installer's files" if install else "", (p2b - p2a + 1) * SECTOR >> 20, blocks))
         if rest >= ALIGN:
             print("mkusb: %d MiB left unallocated (a DeSoFS volume of this version holds at most 64 GiB)" % (rest * SECTOR >> 20))
         print("mkusb: read back OK (GPT, BOOTX64.EFI, DeSoFS superblocks)")

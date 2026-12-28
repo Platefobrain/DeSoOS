@@ -359,6 +359,9 @@ pub struct Process {
     pub w1_alloc_at_wake: Option<u64>,
     /// Child of init (shell, services) – may dip into the process reserve.
     pub(super) trusted: bool,
+    /// Started from the sealed /bin/desoinstall itself – the only program whose INSTALL_* actions
+    /// are heard (kernel/install.rs).  Set at the spawn, never inherited.
+    pub installer: bool,
     /// ROLE_PROGRAM / ROLE_SERVICE / ROLE_DISKS.
     pub(super) role: u8,
     /// File sandbox: no file system access by path (open, stat, readdir,
@@ -479,6 +482,7 @@ impl Process {
             child_gen: AtomicU64::new(0),
             key_decoder: SerialDecoder::new(),
             trusted: false,
+            installer: false,
             role: ROLE_PROGRAM,
             no_files: false,
         }

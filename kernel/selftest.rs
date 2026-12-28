@@ -29,6 +29,8 @@
 // * UPDATE phase (tests/update-test.sh): `opt/deso/phase` = "update <step>" – only UPDATE TEST: QEMU
 //   started from an A/B disk (tools/mkab.py), the step says what this start does (report, update,
 //   confirm, badsig, badback, okretry, power S1..S5 and more); the script checks the slot and state each start reports.
+// * INSTALL phase (tests/install-test.sh): `opt/deso/phase` = "install <step>" – only INSTALL TEST
+//   (kernel/tests/install.rs); the fw_cfg file `opt/deso/nvmelock` treats QEMU's NVMe disk like a real one.
 // * IOMMU phase (tests/iommu-modes.sh, tests/iommu-mutants.sh): `opt/deso/phase` = "iommu CASE" –
 //   only IOMMU TEST ("only") or one case of IOMMU MODES TEST ("off", "require-absent",
 //   "require-failed" – the last makes the IOMMU's enabling fail at startup).
@@ -73,6 +75,8 @@ static mut SDK_NAME: ([u8; 32], u8) = ([0; 32], 0);
 static PKG_PHASE: AtomicU32 = AtomicU32::new(0);
 /// UPDATE TEST's step (tests/update-test.sh): its text, its length (0 – none; u8::MAX – bad).
 static mut UPDATE_STEP: ([u8; 24], u8) = ([0; 24], 0);
+/// INSTALL TEST's step (tests/install-test.sh), the same way.
+static mut INSTALL_STEP: ([u8; 24], u8) = ([0; 24], 0);
 /// Soak phase: its length in seconds (0 = not a soak start) and the seed.
 static SOAK_SECS: AtomicU64 = AtomicU64::new(0);
 static SOAK_SEED: AtomicU64 = AtomicU64::new(0);
@@ -190,6 +194,12 @@ fn fw_cfg_bytes(buf: &mut [u8]) {
     for b in buf.iter_mut() {
         *b = unsafe { inb(FW_CFG_DATA) };
     }
+}
+
+/// INSTALL TEST: the fw_cfg file `opt/deso/nvmelock` – QEMU's NVMe disk is treated as a real one
+/// (locked; asked before the phase is known).
+pub fn nvme_lock() -> bool {
+    fw_cfg_has_file(b"opt/deso/nvmelock")
 }
 
 /// Whether QEMU has a fw_cfg file with this name.  On real hardware ports
@@ -403,6 +413,21 @@ fn detect_phase() {
         unsafe { UPDATE_STEP = (b, if ok { rest.len() as u8 } else { u8::MAX }) };
         return;
     }
+    if first == Some("install") {
+        let rest = text["install".len()..].trim();
+        let ok = matches!(rest, "try" | "nousun" | "live" | "install" | "busy" | "first" | "again" | "again stick" | "gone" | "other" | "unsafe")
+            || rest.strip_prefix("stop ").is_some_and(|p| matches!(p, "K1" | "K2" | "K3" | "K4" | "K5" | "K6" | "K7" | "P1" | "P2"));
+        let mut b = [0u8; 24];
+        if ok {
+            b[..rest.len()].copy_from_slice(rest.as_bytes());
+            serial_println!("[TEST] INSTALL phase {}: only INSTALL TEST", rest);
+        } else {
+            serial_println!("[TEST] bad INSTALL phase {:?} - the steps: kernel/tests/install.rs", text);
+            STARTED.fetch_add(1, Ordering::SeqCst);
+        }
+        unsafe { INSTALL_STEP = (b, if ok { rest.len() as u8 } else { u8::MAX }) };
+        return;
+    }
     if first == Some("pkg") {
         let part = w.next().and_then(|p| PKG_PARTS.iter().position(|x| *x == p));
         if let (Some(i), None) = (part, w.next()) {
@@ -571,6 +596,17 @@ pub fn update() -> Option<&'static str> {
     }
 }
 
+/// The INSTALL start (tests/install-test.sh): Some(step); Some("") – a bad phase (fails at once).
+pub fn install() -> Option<&'static str> {
+    // As UPDATE_STEP: written once before any other core runs.
+    let (b, n) = unsafe { &*core::ptr::addr_of!(INSTALL_STEP) };
+    match *n {
+        0 => None,
+        u8::MAX => Some(""),
+        n => core::str::from_utf8(&b[..n as usize]).ok(),
+    }
+}
+
 /// The IOMMU start (tests/iommu-modes.sh, tests/iommu-mutants.sh): Some(case); Some("") – a bad
 /// phase (fails at once).
 pub fn iommu() -> Option<&'static str> {
@@ -587,7 +623,7 @@ pub fn audio() -> bool {
 
 /// Restart, SDK, PKG, IOMMU, audio, soak or heap calibration start: the boot self-tests are skipped.
 pub fn skip_boot() -> bool {
-    restart() || usb_restart() || one_stick().is_some() || soak().is_some() || memcal().is_some() || sdk().is_some() || pkg().is_some() || update().is_some() || iommu().is_some() || audio() || mem() || fs_phase() || clock_phase()
+    restart() || usb_restart() || one_stick().is_some() || soak().is_some() || memcal().is_some() || sdk().is_some() || pkg().is_some() || update().is_some() || install().is_some() || iommu().is_some() || audio() || mem() || fs_phase() || clock_phase()
 }
 
 /// tests/fs-mutants.sh: only ABI TEST, DESOFS TEST and FILE TEST.

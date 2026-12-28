@@ -20,9 +20,14 @@
 //     "Writing to a USB disk"): tag 0 = ordinary read-write, any other tag = the identifier of
 //     the format session.  Such a partition writes through `write_range` / `flush_range` of
 //     the disk, which checks its own registration again (the second of three locks).
+//   * A locked NVMe disk (real hardware) is the same: read-only as a whole, always; only the two
+//     DeSo partitions may get a grant (grants.rs), and the driver checks the range again in its
+//     own list.
 
 // The partition table (GPT) on block devices.
 pub mod gpt;
+// Writes to the two DeSo partitions of a locked NVMe disk.
+pub mod grants;
 // The disk claim's protocol (shared with tests/clockhost, checked there under loom).
 #[allow(dead_code)]
 mod claimseq {
@@ -159,6 +164,10 @@ pub enum Control {
     EndFormat { session: u64 },
     /// The registration withdrawn (unmount).
     Withdraw,
+    /// A locked NVMe disk: writes allowed to [start, start + len) (512 B sectors), next to what
+    /// is allowed already; and that range taken back.
+    Allow { start: u64, len: u64 },
+    Disallow { start: u64, len: u64 },
     /// Self-tests: a test flag sent to the device (usbd / the fake), the reply's status.
     #[cfg(selftest)]
     Test { flags: u32 },
@@ -212,6 +221,9 @@ struct Disk {
     /// The claim (claimseq.rs): 0 free, otherwise the owner's number.  Changed and checked for
     /// a write only under `lock`.
     claim: core::sync::atomic::AtomicU64,
+    /// Reads through `read` / `read_as` that failed (the installer refuses a disk whose checks
+    /// met one – whatever the file system code made of it).
+    read_errors: core::sync::atomic::AtomicU64,
 }
 
 // The device changes only under `lock` (KMutex – one task at a time).
@@ -259,6 +271,7 @@ pub fn register(device: Box<dyn BlockDevice>) -> Option<usize> {
         lock: crate::sched::sync::KMutex::new(),
         dev: core::cell::UnsafeCell::new(device),
         claim: core::sync::atomic::AtomicU64::new(0),
+        read_errors: core::sync::atomic::AtomicU64::new(0),
     });
     let mut list = DISKS.lock();
     if list.capacity() == 0 {
@@ -317,11 +330,40 @@ fn with_disk_uid<R>(index: usize, uid: u64, f: impl FnOnce(&mut dyn BlockDevice)
 /// `read` / `write` / `flush` for a user that holds a disk by number AND identity (a DeSoFS
 /// volume): after the disk was removed and its number reused – NoDevice, never the new disk.
 pub fn read_as(index: usize, uid: u64, lba: u64, buf: &mut [u8]) -> Result<(), BlockError> {
-    with_disk_uid(index, uid, |d| d.read(lba, buf))?
+    let d = disk(index).ok_or(BlockError::NoDevice)?;
+    if d.uid != uid {
+        return Err(BlockError::NoDevice);
+    }
+    read_on(&d, lba, buf)
 }
 
 pub fn write_as(index: usize, uid: u64, lba: u64, buf: &[u8]) -> Result<(), BlockError> {
-    with_disk_uid_w(index, uid, 0, |d| if d.read_only() { Err(BlockError::ReadOnly) } else { d.write(lba, buf) })
+    with_disk_uid_w(index, uid, 0, |d| {
+        if d.read_only() {
+            Err(BlockError::ReadOnly)
+        } else if part_claimed(index) {
+            Err(BlockError::Busy)
+        } else {
+            d.write(lba, buf)
+        }
+    })
+}
+
+/// A read; one that failed on the way to the medium is counted (a bad request is not).
+fn read_on(d: &Disk, lba: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+    let r = {
+        let _g = d.lock.lock();
+        unsafe { &mut **d.dev.get() }.read(lba, buf)
+    };
+    if matches!(r, Err(BlockError::Io | BlockError::Timeout | BlockError::NoDevice)) {
+        d.read_errors.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+    }
+    r
+}
+
+/// Failed reads of disk `index` so far.
+pub fn read_errors(index: usize) -> u64 {
+    disk(index).map(|d| d.read_errors.load(core::sync::atomic::Ordering::SeqCst)).unwrap_or(0)
 }
 
 pub fn flush_as(index: usize, uid: u64) -> Result<(), BlockError> {
@@ -368,11 +410,6 @@ fn on_disk_w<R>(d: &Disk, owner: u64, f: impl FnOnce(&mut dyn BlockDevice) -> Re
     f(unsafe { &mut **d.dev.get() })
 }
 
-fn with_device_w<R>(index: usize, f: impl FnOnce(&mut dyn BlockDevice) -> Result<R, BlockError>) -> Result<R, BlockError> {
-    let d = disk(index).ok_or(BlockError::NoDevice)?;
-    on_disk_w(&d, 0, f)
-}
-
 fn with_disk_uid_w<R>(index: usize, uid: u64, owner: u64, f: impl FnOnce(&mut dyn BlockDevice) -> Result<R, BlockError>) -> Result<R, BlockError> {
     let d = disk(index).ok_or(BlockError::NoDevice)?;
     if d.uid != uid {
@@ -393,14 +430,21 @@ impl Claim {
     pub fn index(&self) -> usize {
         self.index
     }
-    /// Self-tests: the claim's number (to try it again after the claim is gone).
-    #[cfg(selftest)]
+    /// The claim's number – the owner of `write_for` / `flush_for` (never another claim's later).
     pub fn id(&self) -> u64 {
         self.id
     }
     /// A write of the claim's owner (the disk still the same object, the claim still its).
     pub fn write(&self, lba: u64, buf: &[u8]) -> Result<(), BlockError> {
-        on_disk_w(&self.disk, self.id, |d| if d.read_only() { Err(BlockError::ReadOnly) } else { d.write(lba, buf) })
+        on_disk_w(&self.disk, self.id, |d| {
+            if d.read_only() {
+                Err(BlockError::ReadOnly)
+            } else if part_claimed(self.index) {
+                Err(BlockError::Busy)
+            } else {
+                d.write(lba, buf)
+            }
+        })
     }
     pub fn flush(&self) -> Result<(), BlockError> {
         on_disk_w(&self.disk, self.id, |d| if d.read_only() { Ok(()) } else { d.flush() })
@@ -411,7 +455,21 @@ impl Drop for Claim {
     fn drop(&mut self) {
         let _g = self.disk.lock.lock();
         claimseq::claim_release(&self.disk.claim, self.id);
+        if self.disk.parent.is_some() {
+            PART_CLAIMS.fetch_sub(1, core::sync::atomic::Ordering::SeqCst);
+        }
     }
+}
+
+/// Claims on partitions now (0 – the usual case, `part_claimed` looks no further).
+static PART_CLAIMS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// A write to whole disk `index` must not go behind the back of a claim on one of its partitions.
+/// Asked under the disk's lock; `claim` takes that lock once after its claim, so a write that was
+/// let through before is over by then.
+fn part_claimed(index: usize) -> bool {
+    use core::sync::atomic::Ordering::SeqCst;
+    PART_CLAIMS.load(SeqCst) != 0 && DISKS.lock().iter().flatten().any(|d| d.parent == Some(index) && d.claim.load(SeqCst) != 0)
 }
 
 fn new_claim_id() -> Option<u64> {
@@ -433,12 +491,44 @@ pub fn claim(index: usize, mounted: Option<&core::sync::atomic::AtomicU64>) -> R
     let id = new_claim_id().ok_or(BlockError::Busy)?;
     let ok = {
         let _g = d.lock.lock();
-        match mounted {
+        let ok = match mounted {
             Some(m) => claimseq::exclusive_enter(&d.claim, m, id),
             None => claimseq::claim_try(&d.claim, id),
+        };
+        if ok && d.parent.is_some() {
+            PART_CLAIMS.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
         }
+        ok
     };
-    if ok { Ok(Claim { disk: d, index, id }) } else { Err(BlockError::Busy) }
+    if !ok {
+        return Err(BlockError::Busy);
+    }
+    if let Some(parent) = d.parent.and_then(disk) {
+        // A write to the whole disk that started before the claim is over (`part_claimed`).
+        drop(parent.lock.lock());
+    }
+    Ok(Claim { disk: d, index, id })
+}
+
+/// `write` / `flush` in the name of claim number `owner` (0 – nobody's): FAT32 and the A/B state
+/// on a partition the caller holds.  The same rules as `write` and `flush`.
+pub fn write_for(index: usize, owner: u64, lba: u64, buf: &[u8]) -> Result<(), BlockError> {
+    let d = disk(index).ok_or(BlockError::NoDevice)?;
+    on_disk_w(&d, owner, |d| {
+        // Second line of defense – a read-only disk never receives a write.
+        if d.read_only() {
+            return Err(BlockError::ReadOnly);
+        }
+        if part_claimed(index) {
+            return Err(BlockError::Busy);
+        }
+        d.write(lba, buf)
+    })
+}
+
+pub fn flush_for(index: usize, owner: u64) -> Result<(), BlockError> {
+    let d = disk(index).ok_or(BlockError::NoDevice)?;
+    on_disk_w(&d, owner, |d| if d.read_only() { Ok(()) } else { d.flush() })
 }
 
 /// Self-tests: a write in the name of claim number `owner` – a claim that is gone must not
@@ -491,21 +581,15 @@ impl Held {
 }
 
 pub fn read(index: usize, lba: u64, buf: &mut [u8]) -> Result<(), BlockError> {
-    with_device(index, |d| d.read(lba, buf))?
+    read_on(&*disk(index).ok_or(BlockError::NoDevice)?, lba, buf)
 }
 
 pub fn write(index: usize, lba: u64, buf: &[u8]) -> Result<(), BlockError> {
-    with_device_w(index, |d| {
-        // Second line of defense – a read-only disk never receives a write.
-        if d.read_only() {
-            return Err(BlockError::ReadOnly);
-        }
-        d.write(lba, buf)
-    })
+    write_for(index, 0, lba, buf)
 }
 
 pub fn flush(index: usize) -> Result<(), BlockError> {
-    with_device_w(index, |d| if d.read_only() { Ok(()) } else { d.flush() })
+    flush_for(index, 0)
 }
 
 /// A write of a partition with a grant into its parent disk – only if the parent is still the
@@ -533,18 +617,18 @@ pub fn partition_blocks(index: usize) -> Option<(usize, u64, u64)> {
     Some((parent, start / f, sectors / f))
 }
 
-/// The internal disk: the first disk registered before the file systems start
-/// (PCI: virtio-blk, then NVMe) – remembered by identity, never by number, so a USB disk
+/// The internal disk: the disk of an A/B start, otherwise the first disk registered before the
+/// file systems start (PCI: virtio-blk, then NVMe) – remembered by identity, never by number, so a USB disk
 /// that later gets number 0 is never it.  0 = none.
 static INTERNAL_UID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static INTERNAL_INDEX: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(usize::MAX);
 
-/// Called once by `fs::init`: the internal disk is disk 0 if one is registered by then.
-pub fn set_internal() {
+/// Called once by `fs::init`: the internal disk is disk `index` if one is registered by then.
+pub fn set_internal(index: usize) {
     use core::sync::atomic::Ordering;
-    if let Some(u) = uid(0) {
+    if let Some(u) = uid(index) {
         INTERNAL_UID.store(u, Ordering::SeqCst);
-        INTERNAL_INDEX.store(0, Ordering::SeqCst);
+        INTERNAL_INDEX.store(index, Ordering::SeqCst);
     }
 }
 
@@ -579,7 +663,6 @@ pub fn test_restore_internal(old: (usize, u64)) {
 }
 
 /// Sets (Some(tag)) or clears (None) the write grant of partition `index`.
-#[cfg_attr(not(selftest), allow(dead_code))]
 pub fn set_grant(index: usize, grant: Option<u64>) -> Result<(), BlockError> {
     if with_device(index, |d| d.set_grant(grant))? {
         Ok(())
@@ -618,7 +701,7 @@ pub struct Partition {
     start: u64,
     sectors: u64,
     read_only: bool,
-    /// Write grant on a read-only disk (USB): Some(0) rw, Some(session) format.
+    /// Write grant on a read-only disk (USB, a locked NVMe disk): Some(0) rw, Some(session) format.
     grant: Option<u64>,
     block_size: usize,
     kind: &'static str,
@@ -675,6 +758,8 @@ impl BlockDevice for Partition {
         let skip = TEST_SKIP_PARTITION_CHECK.load(core::sync::atomic::Ordering::SeqCst) && self.grant.is_some();
         #[cfg(not(selftest))]
         let skip = false;
+        #[cfg(install_mutant = "foreignpartition")]
+        let skip = skip || self.grant.is_some();
         if !skip {
             check_range(self.sectors, lba, buf.len())?;
         } else if buf.is_empty() || buf.len() % SECTOR_SIZE != 0 {
@@ -705,7 +790,7 @@ impl BlockDevice for Partition {
         Some((self.start, self.sectors))
     }
     fn set_grant(&mut self, grant: Option<u64>) -> bool {
-        // A grant only where the disk itself is read-only (USB); elsewhere nothing changes.
+        // A grant only where the disk itself is read-only (USB, a locked NVMe disk); elsewhere nothing changes.
         if self.read_only {
             self.grant = grant;
         }

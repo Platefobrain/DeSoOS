@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # The A/B start disk (docs/ARCHITECTURE.md, "A/B start") – the layout the installer writes
-# (v0.95.2) and what tests/update-test.sh starts QEMU from:
+# (kernel/install.rs) and what tests/update-test.sh starts QEMU from:
 #
 #   GPT (tools/mkusb.py's code: protective MBR, both headers and tables with their CRC32)
 #   partition 1  "DeSo boot" – type EFI System, 512 MiB from 1 MiB: FAT32 with 4 KiB clusters, its

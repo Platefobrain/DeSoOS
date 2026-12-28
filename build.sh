@@ -124,6 +124,22 @@ if [ -n "${DESO_CLOCK_MUTANT:-}" ]; then
   CLOCK_MUTANT_CFG=(--cfg "clock_mutant=\"$DESO_CLOCK_MUTANT\"")
 fi
 CLOCK_MUTANT_CHECK='cfg(clock_mutant, values("clockfloor"))'
+# DESO_INSTALL_MUTANT (tests/install-test.sh --mutants): one rule of the installer switched off –
+# only with --selftest, only a known name; the kernel and desoinstall get it.
+# foreignpartition – a write to a DeSo partition may go past its end; earlystate – a valid STATE
+# is written first; otherdisk – /disk is the first "DeSo system" of any disk; overlap – overlapping
+# partitions are not noticed; keepstate – the old STATE stays; noclaim – the partitions are not held.
+INSTALL_MUTANT_CFG=()
+INSTALL_MUTANTS="foreignpartition earlystate otherdisk overlap keepstate noclaim"
+if [ -n "${DESO_INSTALL_MUTANT:-}" ]; then
+  case " $INSTALL_MUTANTS " in
+    *" $DESO_INSTALL_MUTANT "*) ;;
+    *) echo "DESO_INSTALL_MUTANT: one of $INSTALL_MUTANTS (got: $DESO_INSTALL_MUTANT)"; exit 1 ;;
+  esac
+  [ "$MODE" = "selftest" ] || { echo "DESO_INSTALL_MUTANT only with --selftest"; exit 1; }
+  INSTALL_MUTANT_CFG=(--cfg "install_mutant=\"$DESO_INSTALL_MUTANT\"")
+fi
+INSTALL_MUTANT_CHECK='cfg(install_mutant, values("foreignpartition", "earlystate", "otherdisk", "overlap", "keepstate", "noclaim"))'
 # DESO_BOOT_MUTANT (tests/update-test.sh --mutants): one rule of the A/B start switched off.
 # noabfallback – the selector (boot/dssel.rs) never rejects a trial that did not confirm;
 # nobootsig – the selector does not check a slot's signature; hungok – init confirms a start
@@ -329,6 +345,8 @@ for entry in "${PROGRAM_LIST[@]}"; do
   # desoupdate's stop points (UPDATE TEST: /tmp/desoupdate-stop – a power loss at a step) – only
   # in the self-test image.
   [ "$name" = desoupdate ] && [ "$MODE" = "selftest" ] && EXTRA_CFG=(--cfg selftest)
+  # desoinstall's (INSTALL TEST: /tmp/desoinstall-stop) – the same; DESO_INSTALL_MUTANT earlystate.
+  [ "$name" = desoinstall ] && [ "$MODE" = "selftest" ] && EXTRA_CFG=(--cfg selftest "${INSTALL_MUTANT_CFG[@]}")
   # DESO_GUI_MUTANT (tests/gui-mutants.sh only): one of windowd's rules switched off.
   [ "$name" = windowd ] && EXTRA_CFG=("${GUI_MUTANT_CFG[@]}")
   # DESO_AUDIO_MUTANT (tests/audio-mutants.sh only): one of audiod's rules switched off.
@@ -349,6 +367,7 @@ for entry in "${PROGRAM_LIST[@]}"; do
     --check-cfg "$GUI_MUTANT_CHECK" \
     --check-cfg "$AUDIO_MUTANT_CHECK" \
     --check-cfg "$RELIAB_CHECK" \
+    --check-cfg "$INSTALL_MUTANT_CHECK" \
     "${EXTRA_CFG[@]}" \
     -o "build/user/$name.full" \
     "$src"
@@ -459,6 +478,7 @@ rustc \
   --check-cfg "$MEM_MUTANT_CHECK" \
   --check-cfg "$FS_MUTANT_CHECK" \
   --check-cfg "$CLOCK_MUTANT_CHECK" \
+  --check-cfg "$INSTALL_MUTANT_CHECK" \
   --check-cfg "$LOCK_MUTANT_CHECK" \
   --cfg desocrypto_no_simd \
   "${SELFTEST_CFG[@]}" \
@@ -468,6 +488,7 @@ rustc \
   "${MEM_MUTANT_CFG[@]}" \
   "${FS_MUTANT_CFG[@]}" \
   "${CLOCK_MUTANT_CFG[@]}" \
+  "${INSTALL_MUTANT_CFG[@]}" \
   "${LOCK_MUTANT_CFG[@]}" \
   -o build/kernel.elf \
   kernel/kernel.rs

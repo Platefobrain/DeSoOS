@@ -42,24 +42,27 @@ const STATE_PATH: &str = "/EFI/DESO/STATE";
 /// From BootInfo, once at startup.
 pub fn init(boot: &crate::bootinfo::BootInfo) {
     let slot = boot.boot_slot;
-    if slot != state::SLOT_A as u64 && slot != state::SLOT_B as u64 {
-        serial_println!("[BOOT] not an A/B start (DSB started directly)");
-        return;
-    }
     let mut lo = [0u8; 8];
     let mut hi = [0u8; 8];
     lo.copy_from_slice(&boot.boot_partition[..8]);
     hi.copy_from_slice(&boot.boot_partition[8..]);
-    SLOT.store(slot, Ordering::SeqCst);
-    GENERATION.store(boot.boot_generation, Ordering::SeqCst);
     PART_LO.store(u64::from_le_bytes(lo), Ordering::SeqCst);
     PART_HI.store(u64::from_le_bytes(hi), Ordering::SeqCst);
     // Called before the heap exists: no String here, the GUID is printed field by field.
+    if slot == state::SLOT_A as u64 || slot == state::SLOT_B as u64 {
+        SLOT.store(slot, Ordering::SeqCst);
+        GENERATION.store(boot.boot_generation, Ordering::SeqCst);
+        serial_println!("[BOOT] A/B start: slot {}, STATE generation {}", state::slot_name(slot as u8), boot.boot_generation);
+    } else {
+        serial_println!("[BOOT] not an A/B start (DSB started directly)");
+    }
     let g = &boot.boot_partition;
+    if *g == [0u8; 16] {
+        serial_println!("[BOOT] started from an unknown partition (no GPT)");
+        return;
+    }
     serial_println!(
-        "[BOOT] A/B start: slot {}, STATE generation {}, partition {:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        state::slot_name(slot as u8),
-        boot.boot_generation,
+        "[BOOT] started from partition {:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
         g[3], g[2], g[1], g[0], g[5], g[4], g[7], g[6], g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]
     );
 }
@@ -69,7 +72,8 @@ pub fn slot() -> u8 {
     SLOT.load(Ordering::SeqCst) as u8
 }
 
-fn partition() -> [u8; 16] {
+/// The unique GUID of the partition the firmware started DSB from (zeros – unknown).
+pub fn partition() -> [u8; 16] {
     let mut g = [0u8; 16];
     g[..8].copy_from_slice(&PART_LO.load(Ordering::SeqCst).to_le_bytes());
     g[8..].copy_from_slice(&PART_HI.load(Ordering::SeqCst).to_le_bytes());
@@ -86,13 +90,15 @@ pub fn guid_text(g: &[u8; 16]) -> String {
 
 /// The open state file: the partition (block device number) and the disk sectors of its two
 /// copies, checked.
-struct Places {
+pub(crate) struct Places {
     disk: usize,
-    lba: [u64; 2],
+    pub lba: [u64; 2],
+    /// The claim the state is written in the name of (0 – nobody's; the installer holds one).
+    owner: u64,
 }
 
 /// Why the state could not be read or written – the text goes to the caller and the log.
-type Res<T> = Result<T, (i64, String)>;
+pub(crate) type Res<T> = Result<T, (i64, String)>;
 
 fn refuse<T>(code: i64, why: String) -> Res<T> {
     serial_println!("[BOOT] {}", why);
@@ -101,12 +107,12 @@ fn refuse<T>(code: i64, why: String) -> Res<T> {
 
 /// The partition with the start's unique GUID, of type "EFI System" – exactly one: with a clone
 /// of the disk connected nobody can tell which of the two is meant, so neither is used.
-fn boot_partition() -> Res<usize> {
+pub(crate) fn boot_partition() -> Res<usize> {
     let want = partition();
     let mut found = None;
     let mut n = 0;
     for i in 0..crate::block::count() {
-        if crate::block::partition_kind(i) == Some("EFI System") && crate::block::partition_id(i).is_some_and(|p| p.1 == want) {
+        if crate::block::partition_kind(i) == Some(crate::block::gpt::ESP_NAME) && crate::block::partition_id(i).is_some_and(|p| p.1 == want) {
             found = Some(i);
             n += 1;
         }
@@ -135,7 +141,7 @@ pub fn process_ended(id: u64) {
 
 /// Finds both copies on partition `disk` and checks where they lie: each inside one cluster,
 /// on a 4 KiB boundary of the disk, the two in different clusters.
-fn places(disk: usize) -> Res<Places> {
+pub(crate) fn places(disk: usize, owner: u64) -> Res<Places> {
     use crate::userspace::syscalls::ERROR_IO;
     let mut fs = match crate::fs::fat32::Fat32::open(disk) {
         Ok(f) => f,
@@ -159,10 +165,10 @@ fn places(disk: usize) -> Res<Places> {
     if clusters[0] == clusters[1] {
         return refuse(ERROR_IO, String::from("STATE not aligned (both copies in one cluster) - nothing written"));
     }
-    Ok(Places { disk, lba })
+    Ok(Places { disk, lba, owner })
 }
 
-fn read_file(p: &Places) -> Res<[u8; state::FILE]> {
+pub(crate) fn read_file(p: &Places) -> Res<[u8; state::FILE]> {
     let mut f = [0u8; state::FILE];
     for k in 0..2 {
         if let Err(e) = crate::block::read(p.disk, p.lba[k], &mut f[k * state::COPY..(k + 1) * state::COPY]) {
@@ -173,10 +179,15 @@ fn read_file(p: &Places) -> Res<[u8; state::FILE]> {
 }
 
 /// Writes copy `k` and flushes the disk; the other copy is untouched.
-fn write_copy(p: &Places, k: usize, s: &State) -> Res<()> {
+pub(crate) fn write_copy(p: &Places, k: usize, s: &State) -> Res<()> {
     let mut b = [0u8; state::COPY];
     s.encode(&mut b);
-    if let Err(e) = crate::block::write(p.disk, p.lba[k], &b).and_then(|_| crate::block::flush(p.disk)) {
+    write_raw(p, k, &b)
+}
+
+/// Copy `k` as these bytes, flushed.
+pub(crate) fn write_raw(p: &Places, k: usize, b: &[u8; state::COPY]) -> Res<()> {
+    if let Err(e) = crate::block::write_for(p.disk, p.owner, p.lba[k], b).and_then(|_| crate::block::flush_for(p.disk, p.owner)) {
         return refuse(crate::userspace::syscalls::ERROR_IO, format!("STATE write: {}", e));
     }
     Ok(())
@@ -185,7 +196,7 @@ fn write_copy(p: &Places, k: usize, s: &State) -> Res<()> {
 /// The current state, read where it lies on the start's partition.
 fn load() -> Res<(Places, usize, State)> {
     let disk = boot_partition()?;
-    let p = places(disk)?;
+    let p = places(disk, 0)?;
     let f = read_file(&p)?;
     match state::current(&f) {
         Some((k, s)) => Ok((p, k, s)),

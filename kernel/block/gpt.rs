@@ -6,7 +6,8 @@
 // – 512 or 4096 B), name in UTF-16.  Both CRC32 sums are checked;
 // a corrupted header = no partitions (we do not guess).
 //
-// Used by block::scan_partitions – partitions become separate disks.
+// Used by block::scan_partitions – partitions become separate disks.  Before anything is written
+// to a partition of a locked disk the whole table is checked again, strictly (`strict`).
 
 use alloc::string::String;
 use alloc::vec;
@@ -59,10 +60,13 @@ pub const ESP: [u8; 16] = guid(b"C12A7328-F81F-11D2-BA4B-00A0C93EC93B");
 pub const DESO_SYSTEM: [u8; 16] = guid(b"1A0E2E7D-DE32-4C13-9442-9FCB2649CA02");
 /// Its name in `kind` (compared by the write rules).
 pub const DESO_SYSTEM_NAME: &str = "DeSo system";
+/// The type name of an ESP in `kind`, and the partition name of the A/B start's own ESP.
+pub const ESP_NAME: &str = "EFI System";
+pub const DESO_BOOT_NAME: &str = "DeSo boot";
 
 /// Known partition types: (GUID, name).
 pub const KINDS: &[([u8; 16], &str)] = &[
-    (ESP, "EFI System"),
+    (ESP, ESP_NAME),
     (DESO_SYSTEM, DESO_SYSTEM_NAME),
     (guid(b"0FC63DAF-8483-4772-8E79-3D69D8477DE4"), "Linux filesystem"),
     (guid(b"0657FD6D-A4AB-43C4-84E5-0933C84B4F4F"), "Linux swap"),
@@ -158,34 +162,152 @@ pub fn read(disk: usize) -> Result<Option<Vec<GptPartition>>, BlockError> {
 
     let mut out = Vec::new();
     for i in 0..count {
-        let e = &table[i * esize..(i + 1) * esize];
-        let mut type_guid = [0u8; 16];
-        type_guid.copy_from_slice(&e[0..16]);
-        if type_guid == [0u8; 16] {
-            continue; // empty entry
+        let Some(part) = entry(i, &table[i * esize..(i + 1) * esize], spb) else { continue };
+        if part.sectors == 0 || part.first_sector + part.sectors > total {
+            continue; // an impossible range or beyond the disk – skip
         }
-        let (lo, hi) = (u64_at(e, 32), u64_at(e, 40));
-        if hi < lo {
-            continue;
-        }
-        let (Some(start), Some(len)) = (lo.checked_mul(spb), (hi - lo + 1).checked_mul(spb)) else { continue };
-        if start.checked_add(len).map_or(true, |end| end > total) {
-            continue; // beyond the disk – skip
-        }
-        let mut unique = [0u8; 16];
-        unique.copy_from_slice(&e[16..32]);
-        let units: Vec<u16> = e[56..128].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
-        out.push(GptPartition {
-            index: i + 1,
-            first_sector: start,
-            sectors: len,
-            type_guid,
-            unique,
-            name: String::from_utf16_lossy(&units),
-            kind: kind_name(&type_guid),
-        });
+        out.push(part);
     }
     Ok(Some(out))
+}
+
+/// Why a table did not pass `strict`.
+pub enum Refusal {
+    /// A sector could not be read – nothing is known about the disk.
+    Read(BlockError),
+    /// What is wrong with the table.
+    Table(String),
+}
+
+fn table<T>(why: impl Into<String>) -> Result<T, Refusal> {
+    Err(Refusal::Table(why.into()))
+}
+
+/// One GPT header, its own checksum and place checked, and its entry table.
+struct Half {
+    first_usable: u64,
+    last_usable: u64,
+    disk_guid: [u8; 16],
+    lba: u64,
+    count: usize,
+    esize: usize,
+    table: Vec<u8>,
+}
+
+fn half(disk: usize, total: u64, at: u64, other: u64, which: &str) -> Result<Half, Refusal> {
+    let mut h = [0u8; SECTOR_SIZE];
+    block::read(disk, at, &mut h).map_err(Refusal::Read)?;
+    if &h[0..8] != b"EFI PART" {
+        return table(alloc::format!("no {} GPT header", which));
+    }
+    let hsize = u32_at(&h, 12) as usize;
+    if !(92..=SECTOR_SIZE).contains(&hsize) {
+        return table(alloc::format!("{} GPT header: bad size", which));
+    }
+    let mut check = h;
+    check[16..20].fill(0);
+    if crc32(&check[..hsize]) != u32_at(&h, 16) {
+        return table(alloc::format!("{} GPT header: bad checksum", which));
+    }
+    if u64_at(&h, 24) != at || u64_at(&h, 32) != other {
+        return table(alloc::format!("{} GPT header: it is not where it says, or the other copy is not in the disk's last sector", which));
+    }
+    let (count, esize) = (u32_at(&h, 80) as usize, u32_at(&h, 84) as usize);
+    if esize < 128 || esize % 8 != 0 || esize > 4096 || count == 0 || count > 1024 {
+        return table(alloc::format!("{} GPT header: bad entry count or size", which));
+    }
+    let bytes = count * esize;
+    let lba = u64_at(&h, 72);
+    let sectors = bytes.div_ceil(SECTOR_SIZE);
+    if lba.checked_add(sectors as u64).is_none_or(|end| end > total) {
+        return table(alloc::format!("{} GPT table outside the disk", which));
+    }
+    let mut t = vec![0u8; sectors * SECTOR_SIZE];
+    block::read(disk, lba, &mut t).map_err(Refusal::Read)?;
+    t.truncate(bytes);
+    if crc32(&t) != u32_at(&h, 88) {
+        return table(alloc::format!("{} GPT table: bad checksum", which));
+    }
+    let mut disk_guid = [0u8; 16];
+    disk_guid.copy_from_slice(&h[56..72]);
+    Ok(Half { first_usable: u64_at(&h, 40), last_usable: u64_at(&h, 48), disk_guid, lba, count, esize, table: t })
+}
+
+/// The partition table as it must be before anything is written to a partition of the disk (the
+/// installer, every start of an installed system) – 512 B blocks, both copies sound and the same,
+/// the usable range clear of the MBR and of both tables, every entry inside it, no two partitions
+/// with a common sector, no GUID twice.  One fault anywhere – no partition of this disk is known
+/// to be where it seems.  Ordinary reading goes on with `read`.
+pub fn strict(disk: usize) -> Result<Vec<GptPartition>, Refusal> {
+    let (bs, total) = block::with_device(disk, |d| (d.logical_block_size(), d.sector_count())).map_err(Refusal::Read)?;
+    if bs != SECTOR_SIZE {
+        return table(alloc::format!("{} B blocks (only 512 B are supported)", bs));
+    }
+    if total < 68 {
+        return table("disk too small for a GPT");
+    }
+    let mut mbr = [0u8; SECTOR_SIZE];
+    block::read(disk, 0, &mut mbr).map_err(Refusal::Read)?;
+    if mbr[510] != 0x55 || mbr[511] != 0xAA || !(0..4).any(|i| mbr[446 + i * 16 + 4] == 0xEE) {
+        return table("no protective MBR");
+    }
+    let p = half(disk, total, 1, total - 1, "primary")?;
+    let b = half(disk, total, total - 1, 1, "backup")?;
+    if (p.first_usable, p.last_usable, p.disk_guid, p.count, p.esize) != (b.first_usable, b.last_usable, b.disk_guid, b.count, b.esize) || p.table != b.table {
+        return table("the primary and the backup GPT differ");
+    }
+    // MBR, header, primary table < usable range < backup table, backup header.
+    let len = (p.table.len().div_ceil(SECTOR_SIZE)) as u64;
+    if p.lba < 2 || p.lba + len > p.first_usable || p.first_usable > p.last_usable || p.last_usable >= b.lba || b.lba + len > total - 1 {
+        return table("the usable range covers the MBR or a GPT table");
+    }
+    let mut out: Vec<GptPartition> = Vec::new();
+    for i in 0..p.count {
+        let e = &p.table[i * p.esize..(i + 1) * p.esize];
+        let Some(part) = entry(i, e, 1) else { continue };
+        let (lo, hi) = (u64_at(e, 32), u64_at(e, 40));
+        if hi < lo || lo < p.first_usable || hi > p.last_usable {
+            return table(alloc::format!("partition {}: sectors {}-{} are not in the usable range {}-{}", i + 1, lo, hi, p.first_usable, p.last_usable));
+        }
+        if part.unique == [0u8; 16] || out.iter().any(|o| o.unique == part.unique) {
+            return table(alloc::format!("partition {}: its GUID is empty or used twice", i + 1));
+        }
+        out.push(part);
+    }
+    #[cfg(not(install_mutant = "overlap"))]
+    for (k, a) in out.iter().enumerate() {
+        for b in &out[k + 1..] {
+            if a.first_sector < b.first_sector + b.sectors && b.first_sector < a.first_sector + a.sectors {
+                return table(alloc::format!("partitions {} and {} overlap", a.index, b.index));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Entry `i` (0-based) of a table; None – an empty one.  `spb`: 512 B sectors per device block.
+/// The range is not checked (an impossible one has `sectors` 0).
+fn entry(i: usize, e: &[u8], spb: u64) -> Option<GptPartition> {
+    let mut type_guid = [0u8; 16];
+    type_guid.copy_from_slice(&e[0..16]);
+    if type_guid == [0u8; 16] {
+        return None;
+    }
+    let (lo, hi) = (u64_at(e, 32), u64_at(e, 40));
+    let blocks = hi.checked_sub(lo).and_then(|n| n.checked_add(1)).unwrap_or(0);
+    let range = lo.checked_mul(spb).zip(blocks.checked_mul(spb)).filter(|(s, n)| s.checked_add(*n).is_some());
+    let mut unique = [0u8; 16];
+    unique.copy_from_slice(&e[16..32]);
+    let units: Vec<u16> = e[56..128].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+    Some(GptPartition {
+        index: i + 1,
+        first_sector: range.map_or(0, |r| r.0),
+        sectors: range.map_or(0, |r| r.1),
+        type_guid,
+        unique,
+        name: String::from_utf16_lossy(&units),
+        kind: kind_name(&type_guid),
+    })
 }
 
 /// Tests: writes a GPT with one `type_guid` partition from block 2048 to the end

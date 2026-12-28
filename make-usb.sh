@@ -18,7 +18,13 @@
 #                                        RAM disk before init and shows the result
 #
 # What installing does: builds the regular kernel (./build.sh, without self-tests)
-# and copies ONE file: build/EFI/BOOT/BOOTX64.EFI -> <flash drive>/EFI/BOOT/.
+# and copies build/EFI/BOOT/BOOTX64.EFI -> <flash drive>/EFI/BOOT/ and, for desoinstall (DeSo OS
+# from the flash drive onto the computer's own disk), into <flash drive>/EFI/DESO/: the start
+# selector DSSEL.EFI and the signatures DSSEL.SIG and KERNEL.SIG (the kernel it installs is the
+# BOOTX64.EFI the flash drive starts from).  They are signed here, with your key
+# ~/.deso-keys/decodesoft-2026-01.pem (tools/deso-repo.sh key; another one: DESO_SIGN_KEY and
+# DESO_SIGN_KEYID) – the key itself goes nowhere.  No key: the flash drive works as before,
+# only without the installer.
 # It formats nothing and does not touch other files on the flash drive.
 #
 # Safeguards (the script refuses when something does not match):
@@ -36,7 +42,8 @@
 #     else nothing is written), and tools/mkusb.py opens it exclusively (O_EXCL) and checks the
 #     major:minor and size once more.  Any unclear answer = stop.
 # Updating a flash drive made with --with-disk: ./make-usb.sh /media/$USER/DESO – only
-# BOOTX64.EFI on the ESP is replaced; the DeSoFS partition (your files) is not touched.
+# BOOTX64.EFI (and the installer's files) on the ESP are replaced; the DeSoFS partition (your
+# files) is not touched.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -50,6 +57,23 @@ SYS="${DESO_SYS:-/sys}"
 PROC="${DESO_PROC:-/proc}"
 UDEV="${DESO_UDEV:-/run/udev/data}"
 DESO_SYSTEM_GUID="1a0e2e7d-de32-4c13-9442-9fcb2649ca02"
+
+# The installer's files for $1 (BOOTX64.EFI, just built) in a temporary directory INSTALL_DIR –
+# empty when there is no signing key.
+INSTALL_DIR=""
+trap '[ -z "$INSTALL_DIR" ] || rm -rf "$INSTALL_DIR"' EXIT
+make_installer() {
+  local efi="$1" key="${DESO_SIGN_KEY:-$HOME/.deso-keys/decodesoft-2026-01.pem}" id="${DESO_SIGN_KEYID:-decodesoft-2026-01}"
+  if [ ! -f "$key" ] || [ ! -f build/dssel.efi ]; then
+    echo "NOTE: without the installer (no signing key $key) - this flash drive starts DeSo OS but cannot install it on a disk."
+    return
+  fi
+  INSTALL_DIR="$(mktemp -d)"
+  cp build/dssel.efi "$INSTALL_DIR/DSSEL.EFI"
+  { python3 tools/desopkg.py sign-efi "$INSTALL_DIR/DSSEL.EFI" --key "$key" --keyid "$id" -o "$INSTALL_DIR/DSSEL.SIG" \
+    && python3 tools/desopkg.py sign-efi "$efi" --key "$key" --keyid "$id" -o "$INSTALL_DIR/KERNEL.SIG"; } > "$INSTALL_DIR/log" 2>&1 \
+    || { cat "$INSTALL_DIR/log" >&2; die "signing the installer's files failed"; }
+}
 
 # What a person reads on the stick's label: lsblk's VENDOR and MODEL (the SCSI inquiry strings);
 # when both are empty (many cheap sticks), udev's ID_VENDOR / ID_MODEL (the USB descriptor) for
@@ -202,10 +226,11 @@ with_disk_device() {
   echo "Building the regular kernel (no self-tests)..."
   mkdir -p logs
   ./build.sh > logs/build-usb.log 2>&1 || { tail -n 20 logs/build-usb.log; die "build failed (log: logs/build-usb.log)"; }
+  make_installer build/EFI/BOOT/BOOTX64.EFI
   # Everything again, right before writing: the same disk, nothing mounted meanwhile.
   same_device "$d1" "$m1" "$s1" "$b1"
   echo "Writing $DEV (sudo)..."
-  sudo python3 tools/mkusb.py --device "$DEV" --expect-rdev "$MAJMIN" --expect-bytes "$BYTES" --expect-serial "$SERIAL" --efi build/EFI/BOOT/BOOTX64.EFI || die "writing the flash drive failed - see above (make it again before using it)"
+  sudo python3 tools/mkusb.py --device "$DEV" --expect-rdev "$MAJMIN" --expect-bytes "$BYTES" --expect-serial "$SERIAL" --efi build/EFI/BOOT/BOOTX64.EFI ${INSTALL_DIR:+--install "$INSTALL_DIR"} || die "writing the flash drive failed - see above (make it again before using it)"
   sudo partprobe "$DEV" 2>/dev/null || true
   echo
   echo "Done: $DEV = ESP 'DESO' (BOOTX64.EFI) + \"DeSo system\" (DeSoFS, /disk in DeSo OS)."
@@ -224,7 +249,8 @@ with_disk_image() {
     ./build.sh > logs/build-usb.log 2>&1 || { tail -n 20 logs/build-usb.log; die "build failed (log: logs/build-usb.log)"; }
     efi=build/EFI/BOOT/BOOTX64.EFI
   fi
-  python3 tools/mkusb.py --image "$file" --size-mib "$mib" --efi "$efi" || die "making the image failed"
+  make_installer "$efi"
+  python3 tools/mkusb.py --image "$file" --size-mib "$mib" --efi "$efi" ${INSTALL_DIR:+--install "$INSTALL_DIR"} || die "making the image failed"
   echo "Done: $file (start it in QEMU as a USB disk with bootindex=0, or write it to a flash drive)."
 }
 
@@ -261,6 +287,20 @@ install_to() {
 
   mkdir -p "$mnt/EFI/BOOT"
   cp build/EFI/BOOT/BOOTX64.EFI "$target"
+  # The installer's files belong to this very BOOTX64.EFI: old ones go in any case.
+  local f
+  for f in DSSEL.EFI DSSEL.SIG KERNEL.SIG; do rm -f "$mnt/EFI/DESO/$f"; done
+  make_installer build/EFI/BOOT/BOOTX64.EFI
+  if [ -n "$INSTALL_DIR" ]; then
+    mkdir -p "$mnt/EFI/DESO"
+    for f in DSSEL.EFI DSSEL.SIG KERNEL.SIG; do
+      cp "$INSTALL_DIR/$f" "$mnt/EFI/DESO/$f"
+    done
+    sync
+    for f in DSSEL.EFI DSSEL.SIG KERNEL.SIG; do
+      cmp -s "$INSTALL_DIR/$f" "$mnt/EFI/DESO/$f" || die "$f on the flash drive differs from the built one (faulty flash drive?)"
+    done
+  fi
   sync
   cmp -s build/EFI/BOOT/BOOTX64.EFI "$target" || die "the file on the flash drive differs from the built one (faulty flash drive?)"
   echo
@@ -286,7 +326,7 @@ case "${1:-}" in
       *)
         if [ "${2:-}" = "--dry-run" ]; then with_disk_device 1 "$1"; else with_disk_device 0 "$1"; fi ;;
     esac ;;
-  -h|--help|"") sed -n '2,40p' "$0" ;;
+  -h|--help|"") sed -n '2,46p' "$0" ;;
   *)
     overwrite=0
     [ "${2:-}" = "--overwrite" ] && overwrite=1

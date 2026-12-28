@@ -71,7 +71,7 @@ MAX_GEN_PROGRAMS = 256
 MAX_INDEX_DAYS = 30
 DAY = 86400
 U64_MAX = 2**64 - 1
-SYSTEM_ABI = (1, 3)
+SYSTEM_ABI = (1, 4)
 ARCH = "x86_64"
 SIG_DOMAIN = b"DESO-INDEX-SIGNATURE-V1\n"
 # A kernel slot file (desoupdate, the A/B start): the same signature file, another domain line.

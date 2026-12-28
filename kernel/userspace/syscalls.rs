@@ -1845,14 +1845,19 @@ fn sys_sysctl(p: &mut Process, h: u64, op: u64, arg: u64, fd: u64, name_ptr: u64
     // The output handle is checked BEFORE the action: a bad one must not let a format run
     // and only then report the error.
     output_handle_ok(p, fd)?;
-    // A/B start actions (kernel/bootab.rs): no name, their own errors.
-    if crate::bootab::is_boot_op(op) {
+    // A/B start and installation (kernel/bootab.rs, kernel/install.rs): no name, their own errors.
+    if crate::bootab::is_boot_op(op) || crate::install::is_install_op(op) {
         if name_ptr != 0 || name_len != 0 {
             return Err(ERROR_INVALID_ARGUMENT);
         }
         let caller = crate::sched::current_id();
         let from_init = caller == crate::userspace::procs::init_pid();
-        return match crate::bootab::sysctl(op, arg, caller, from_init) {
+        let r = if crate::install::is_install_op(op) {
+            crate::install::sysctl(op, arg, caller, p.installer)
+        } else {
+            crate::bootab::sysctl(op, arg, caller, from_init)
+        };
+        return match r {
             Ok(text) => {
                 write_fd(p, fd, text.as_bytes())?;
                 Ok(0)

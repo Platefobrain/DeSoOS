@@ -457,6 +457,15 @@ struct Mount {
     /// Pins: open files, directory handles and current directories of
     /// processes on this mount.  `unmount` refuses while it is not zero.
     users: Arc<AtomicUsize>,
+    /// 0 – everyone's; otherwise the only task for which this mount exists (`mount_private`).
+    only: u64,
+}
+
+impl Mount {
+    /// For the current task this mount is there.
+    fn visible(&self) -> bool {
+        self.only == 0 || self.only == crate::sched::current_id() as u64
+    }
 }
 
 /// A pin on the mount a path lies on (taken when a process opens a file or a
@@ -548,6 +557,9 @@ fn find_mount(path: &str) -> Result<(usize, String)> {
     let m = mounts();
     let mut best: Option<usize> = None;
     for (i, mount) in m.iter().enumerate() {
+        if !mount.visible() {
+            continue;
+        }
         let p = mount.path.as_str();
         let matches = p == "/" || path == p || path.starts_with(p) && path.as_bytes().get(p.len()) == Some(&b'/');
         if matches && best.map_or(true, |b| m[b].path.len() < p.len()) {
@@ -707,7 +719,24 @@ pub fn mount(path: &str, fs: Box<dyn FileSystem>) -> Result<()> {
             Err(e) => return Err(e),
         }
     }
-    mounts().push(Mount { path, fs, users: Arc::new(AtomicUsize::new(0)) });
+    // A disk someone holds (the installer, a check, a format) gets no mount: opened before the
+    // claim, it would show a file system that is not there any more.
+    if fs.disk().is_some_and(crate::block::is_claimed) {
+        return Err(FsError::Busy);
+    }
+    mounts().push(Mount { path, fs, users: Arc::new(AtomicUsize::new(0)), only: 0 });
+    Ok(())
+}
+
+/// Mounts a file system at `path` for task `only` alone: for every other one the path does not
+/// exist, and no directory is made for it.  The installer's way to "DeSo boot" (install.rs).
+pub fn mount_private(path: &str, fs: Box<dyn FileSystem>, only: u64) -> Result<()> {
+    let _g = FsWrite::lock();
+    let path = normalize("/", path);
+    if only == 0 || path == "/" || mounts().iter().any(|m| m.path == path) || protects_locked(&path) {
+        return Err(FsError::Busy);
+    }
+    mounts().push(Mount { path, fs, users: Arc::new(AtomicUsize::new(0)), only });
     Ok(())
 }
 
@@ -763,7 +792,7 @@ pub fn is_read_only(path: &str) -> bool {
 /// (mount point, type, source)
 pub fn mount_list() -> Vec<(String, &'static str, String)> {
     let _g = FS_LOCK.read();
-    mounts().iter().map(|m| (m.path.clone(), m.fs.kind(), m.fs.source())).collect()
+    mounts().iter().filter(|m| m.visible()).map(|m| (m.path.clone(), m.fs.kind(), m.fs.source())).collect()
 }
 
 /// Mount points of file systems on disk `disk` or on one of its partitions.
@@ -792,6 +821,9 @@ pub fn unmount_disk(disk: usize) -> core::result::Result<Vec<String>, String> {
         let users = m.users.load(Ordering::SeqCst);
         if users > 0 {
             return Err(nothing(p, FsError::InUse(users)));
+        }
+        if m.only != 0 {
+            return Err(alloc::format!("the disk is being installed (process {}) - nothing changed", m.only));
         }
     }
     for p in &paths {
@@ -845,7 +877,7 @@ pub fn mount_stats(path: &str) -> Option<FsStats> {
 
 fn is_mount_point(path: &str) -> bool {
     let _g = FS_LOCK.read();
-    path != "/" && mounts().iter().any(|m| m.path == path)
+    path != "/" && mounts().iter().any(|m| m.visible() && m.path == path)
 }
 
 /// Finds the file system for an absolute path; returns it and the relative path.
@@ -1212,7 +1244,9 @@ pub fn append_file(path: &str, data: &[u8]) -> Result<()> {
 // Startup
 // ------------------------------------------------------------
 
-/// Mounts ramfs at "/" and the first disk at "/disk" (DeSoFS or FAT32, see `mount_disk`).
+/// Mounts ramfs at "/" and the system volume at "/disk": in an installed system (an A/B start) the
+/// "DeSo system" partition of the disk it started from, otherwise the first disk (DeSoFS or
+/// FAT32, see `mount_disk`).
 pub fn init() {
     use crate::serial_println;
 
@@ -1227,9 +1261,14 @@ pub fn init() {
     let programs = crate::initrd::install();
     serial_println!("[FS] /bin: {} programs (ELF, built from user/{{bin,drivers,services,tests}}/*.rs)", programs);
 
+    if crate::bootab::slot() != 0 {
+        init_installed();
+        mount_esp();
+        return;
+    }
     // The internal disk (disk 0, registered by the PCI drivers before this point; never a USB
     // disk) – the one that keeps /disk when it holds DeSoFS.
-    crate::block::set_internal();
+    crate::block::set_internal(0);
     if crate::block::count() == 0 {
         serial_println!("[FS] / = ramfs (no disk)");
         return;
@@ -1241,6 +1280,62 @@ pub fn init() {
         DiskMount::Nothing(why) => serial_println!("[FS] / = ramfs; disk 0: {} - /disk not available", why),
     }
     mount_esp();
+}
+
+/// The disk or partition whose place is /disk: disk 0, in an installed system its "DeSo system"
+/// partition (usize::MAX – it has none).
+static SYSTEM_DISK: AtomicUsize = AtomicUsize::new(0);
+
+pub fn system_disk() -> usize {
+    SYSTEM_DISK.load(Ordering::SeqCst)
+}
+
+/// /disk of an installed system: the one partition of type and name "DeSo system" on the disk
+/// this start came from – never another disk's, never a guess.  It and the start's own partition
+/// are the two a locked disk lets us write to, after the strict check of the whole table.
+fn init_installed() {
+    use crate::block::{self, grants};
+    use crate::serial_println;
+    let none = |why: &str| serial_println!("[FS] / = ramfs; /disk not available: {}", why);
+    SYSTEM_DISK.store(usize::MAX, Ordering::SeqCst);
+    let boot = match crate::bootab::boot_partition() {
+        Ok(i) => i,
+        Err((_, why)) => return none(&why),
+    };
+    let Some(disk) = block::with_device(boot, |d| d.parent()).ok().flatten() else { return none("the start's disk is not known") };
+    block::set_internal(disk);
+    let named = |i: usize, kind: &str, name: &str| block::partition_kind(i) == Some(kind) && block::partition_id(i).is_some_and(|p| p.0 == name);
+    #[cfg(not(install_mutant = "otherdisk"))]
+    let systems: Vec<usize> = block::partitions_of(disk).into_iter().filter(|&i| named(i, block::gpt::DESO_SYSTEM_NAME, block::gpt::DESO_SYSTEM_NAME)).collect();
+    #[cfg(install_mutant = "otherdisk")]
+    let systems: Vec<usize> = (0..block::count()).filter(|&i| named(i, block::gpt::DESO_SYSTEM_NAME, block::gpt::DESO_SYSTEM_NAME)).take(1).collect();
+    let mut parts = systems.clone();
+    if systems.len() != 1 {
+        parts.clear();
+    }
+    if named(boot, block::gpt::ESP_NAME, block::gpt::DESO_BOOT_NAME) {
+        parts.push(boot);
+    }
+    match grants::give(disk, &parts) {
+        Ok(true) => serial_println!("[FS] disk {}: writes only to its DeSo partitions ({:?})", disk, parts),
+        Ok(false) => {}
+        Err(why) => {
+            serial_println!("[FS] disk {}: NOTHING IS WRITTEN to it - {}", disk, why);
+            if !block::is_read_only(disk) {
+                return none("the disk cannot be written safely");
+            }
+        }
+    }
+    let [system] = systems[..] else {
+        return none(&alloc::format!("{} \"DeSo system\" partitions on the disk this start came from (exactly one is needed)", systems.len()));
+    };
+    SYSTEM_DISK.store(system, Ordering::SeqCst);
+    match mount_disk(system, "/disk") {
+        DiskMount::DeSoFs(None) => serial_println!("[FS] / = ramfs, /disk = desofs (partition disk {}, read-write)", system),
+        DiskMount::DeSoFs(Some(why)) => serial_println!("[FS] / = ramfs, /disk = desofs (partition disk {}) READ-ONLY: {}", system, why),
+        DiskMount::Fat32(desc) => serial_println!("[FS] / = ramfs, /disk = fat32 ({})", desc),
+        DiskMount::Nothing(why) => none(&why),
+    }
 }
 
 /// What `mount_disk` did.
@@ -1327,7 +1422,7 @@ pub fn mount_esp() -> Option<usize> {
         if own.is_some_and(|o| o != Some(i)) {
             continue;
         }
-        if crate::block::partition_kind(i) != Some("EFI System") {
+        if crate::block::partition_kind(i) != Some(crate::block::gpt::ESP_NAME) {
             continue;
         }
         match fat32::Fat32::open(i) {

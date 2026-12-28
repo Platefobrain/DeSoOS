@@ -1798,9 +1798,9 @@ fn cmd_desofs(args: &str, out: &mut dyn Write, ctx: &mut Context) {
                 }
             }
             match r {
-                Ok(blocks) if disk == 0 => {
-                    let _ = writeln!(out, "disk 0 ({}): DeSoFS, {} blocks ({} KiB)", name, blocks, blocks * 4);
-                    let _ = match crate::fs::mount_disk(0, "/disk") {
+                Ok(blocks) if disk == crate::fs::system_disk() => {
+                    let _ = writeln!(out, "disk {} ({}): DeSoFS, {} blocks ({} KiB)", disk, name, blocks, blocks * 4);
+                    let _ = match crate::fs::mount_disk(disk, "/disk") {
                         crate::fs::DiskMount::DeSoFs(None) => writeln!(out, "mounted at /disk (from now on also at every start)"),
                         r => writeln!(out, "mount /disk: {:?}", r),
                     };
@@ -1814,8 +1814,8 @@ fn cmd_desofs(args: &str, out: &mut dyn Write, ctx: &mut Context) {
             }
         }
         ("mount", Some(disk)) => {
-            // Disk 0 is /disk (mounted at every start); other disks /desofs until reboot.
-            let at = if disk == 0 { "/disk" } else { "/desofs" };
+            // The system volume is /disk (mounted at every start); other disks /desofs until reboot.
+            let at = if disk == crate::fs::system_disk() { "/disk" } else { "/desofs" };
             // Already mounted (this disk anywhere, or another one at the same place): say so
             // plainly instead of "mount point busy".
             if let Some(p) = crate::fs::mounts_of_disk(disk).first() {
@@ -2251,9 +2251,16 @@ pub const SYSCTL_RAMDISK: u64 = 16;
 pub const SYSCTL_BOOT_OK: u64 = 17;
 pub const SYSCTL_BOOT_UPDATE_BEGIN: u64 = 18;
 pub const SYSCTL_BOOT_UPDATE_END: u64 = 19;
+/// Installation (20–22, kernel/install.rs – not through `sysctl` below, only for the sealed
+/// /bin/desoinstall): CHECK – `arg` 0 = the internal disks, otherwise a disk number + 1 = may DeSo
+/// OS go there (nothing changed); BEGIN – that disk's two partitions held, invalidated, formatted;
+/// END – the files are there, the boot state written.
+pub const SYSCTL_INSTALL_CHECK: u64 = 20;
+pub const SYSCTL_INSTALL_BEGIN: u64 = 21;
+pub const SYSCTL_INSTALL_END: u64 = 22;
 /// The highest action number.
 #[cfg_attr(not(selftest), allow(dead_code))]
-pub const SYSCTL_LAST: u64 = SYSCTL_BOOT_UPDATE_END;
+pub const SYSCTL_LAST: u64 = SYSCTL_INSTALL_END;
 pub const SYSCTL_YES: u64 = 1 << 32;
 
 /// Whether action `op` takes a snapshot name.

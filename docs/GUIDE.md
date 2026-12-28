@@ -146,7 +146,42 @@ ACCEL=kvm tests/update-test.sh --mutants  # four broken rules must be caught
 On such a system a new kernel goes in with `desoupdate <kernel.EFI> <kernel.SIG>` from the shell (the file signed with
 `tools/desopkg.py sign-efi` – the private key stays with its owner); the selector checks the same signature before every
 start. The next start tries the new kernel and init confirms it once its services run and answer (about 10–20 s; switched
-off before that, the start after it goes back to the old kernel). Installing DeSo OS on a disk ("DeSo boot" + "DeSo system") comes in a later version.
+off before that, the start after it goes back to the old kernel).
+
+Installing on a disk, in QEMU from a stick image next to a disk with other systems' partitions:
+
+```bash
+ACCEL=kvm tests/install-test.sh            # INSTALL TEST: about 80 starts of QEMU, logs/test-install.log
+ACCEL=kvm tests/install-test.sh --mutants  # six broken rules must be caught, logs/test-install-mutants.log
+```
+
+## Installing on a disk
+
+**Not on real hardware yet**: writing to real SSDs is switched off in this version – `desoinstall` there checks and refuses. This is
+how it works in QEMU, and how it will work later.
+
+1. **The signing key** – once: `tools/deso-repo.sh key` (docs/pkg/README.md). `make-usb.sh` signs the installer's files with it; the key
+   stays in `~/.deso-keys/`. Without it the stick works, only without the installer.
+2. **Two partitions** on the target disk (GPT, 512-byte sectors), made in Linux with any partition tool, in free space – `desoinstall`
+   makes none:
+
+   | Name (exactly) | Type | Size |
+   |---|---|---|
+   | `DeSo boot` | EFI System (`C12A7328-F81F-11D2-BA4B-00A0C93EC93B`) | 512 MiB – 8 GiB |
+   | `DeSo system` | `1A0E2E7D-DE32-4C13-9442-9FCB2649CA02` | at least 64 MiB, for your files (64 GiB are used at most) |
+
+   With `sgdisk` that is a new partition with `-n`, its type with `-t` (`EF00`, or the GUID above) and its name with `-c`. Back up what
+   matters first – a mistake in a partition tool is not something DeSo OS can stop. No other internal disk may have partitions
+   with these names.
+3. **Start from the stick** and look: `desoinstall` lists the internal disks and says whether each can be used and why not. It
+   changes nothing.
+4. `desoinstall nvme0n1` checks everything, shows the disk (model, serial number), both partitions and what is on them, and asks twice: the
+   disk's name, then `USUN`. Everything on these two partitions is erased; nothing else on the disk is written.
+5. Restart without the stick, or pick the disk in the firmware's boot menu. `/disk` is now on that disk; a new kernel goes in with
+   `desoupdate`.
+
+A power loss during step 4 leaves either the old installation (nothing was erased yet) or a disk that does not start DeSo OS: start from the
+stick and run `desoinstall` again.
 
 Stress test in QEMU (the same autostress as on real hardware, before writing a USB stick):
 
@@ -172,7 +207,8 @@ DeSo OS boots on a PC or laptop from a USB stick in UEFI mode.
 Yes. On real hardware DeSo OS **does not write to any disk**:
 
 1. **NVMe driver**: only QEMU's emulated controller (PCI `1b36:0010`) is writable. Every real
-   SSD is read-only: a write fails before anything reaches the device. Only read and queue
+   SSD is read-only: a write fails before anything reaches the device (the installer's way to two
+   partitions of it is switched off, "Installing on a disk"). Only read and queue
    setup commands are ever sent (no Write, TRIM, Format, Sanitize or firmware update).
 2. **Block layer** (`kernel/block/mod.rs`) independently rejects every write to a read-only disk,
    including `desofs format`, `disk write` and writing files on `/esp`.
@@ -191,7 +227,7 @@ The only change outside the USB stick is the Secure Boot setting in the firmware
 ### 1. Prepare the USB stick
 
 Any FAT32 USB stick works (for example a new, empty one). The whole system is a single file:
-`EFI/BOOT/BOOTX64.EFI`.
+`EFI/BOOT/BOOTX64.EFI`; with your signing key the installer's three small files come next to it (`EFI/DESO/`).
 
 ```bash
 ./make-usb.sh --list                 # list USB disks (system disks are marked and never touched)
@@ -212,7 +248,7 @@ script refuses anything but a whole, removable USB disk of at most 256 GiB with 
 swap and no LVM / RAID / dm-crypt on it, never a system disk; it shows model, size, serial and the
 partitions, asks you to retype the device name, checks everything again right before writing and
 reads the result back. `--dry-run` only checks. Update DeSo OS on such a stick as before:
-`./make-usb.sh /media/$USER/DESO` replaces `BOOTX64.EFI` only – `/disk` is not touched.
+`./make-usb.sh /media/$USER/DESO` replaces `BOOTX64.EFI` (and the installer's files) only – `/disk` is not touched.
 
 **Programs from the disk**: copy a program to `/disk/bin` (e.g. `cp /usb1/prog /disk/bin/prog` from another FAT32
 stick) and type its name in the shell. It is looked up after everything of the system – it can never replace a
@@ -438,7 +474,7 @@ programs; `run <program> <n>` starts n copies (1..16), e.g. `run xmm 16 &`.
   syscalls), ACPI, GPT, block layer, console, kernel shell, self-tests.
 - `user/` - user-space programs (`bin/` programs, `drivers/`, `services/`, `tests/` – all of them `/bin/<name>`)
   and the code they share (`lib/`).
-- `sdk/` - the SDK (copy it anywhere, `docs/abi/SDK.md`): the program library `desolib` (ABI 1.3: system calls,
+- `sdk/` - the SDK (copy it anywhere, `docs/abi/SDK.md`): the program library `desolib` (ABI 1.4: system calls,
   handles, files, channels, services, time, the screen, output) and the linker script with the ABI note – every program links to
   it –, the window library `desogui` (`sdk/desogui`: the "gui 1.0" client, drawing, the DeSo Console font – the kernel
   console takes the font from there too), two templates (a plain program, a program with a window) and `deso-build.sh`

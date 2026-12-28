@@ -13,6 +13,7 @@ mod console;
 #[path = "../common/elf.rs"]
 mod elf;
 mod initrd;
+mod install;
 mod iommu;
 #[macro_use]
 mod drivers;
@@ -341,6 +342,17 @@ pub extern "sysv64" fn kernel_main(
         block::ublk::start_monitor();
         if !step.is_empty() {
             tests::update_test(step);
+        }
+        let ok = selftest::finish();
+        selftest::exit_if_autotest(ok);
+    }
+    // tests/install-test.sh: one start of the installation sequence (init, usbd, the stick).
+    #[cfg(selftest)]
+    if let Some(step) = selftest::install() {
+        input::start_repeat_task();
+        block::ublk::start_monitor();
+        if !step.is_empty() {
+            tests::install_test(step);
         }
         let ok = selftest::finish();
         selftest::exit_if_autotest(ok);

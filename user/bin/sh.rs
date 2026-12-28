@@ -12,8 +12,8 @@
 //   help, history).
 // * Built-in commands: cd, pwd, echo, exit, help, history, clear, wait;
 //   sync, reboot, halt, stress, desofs – the sysctl syscall, only when the shell got the
-//   SYSCTL handle from init (slot 4; it is not passed on to programs – only to /bin/desoupdate,
-//   the A/B kernel update).
+//   SYSCTL handle from init (slot 4; it is not passed on to programs – only to /bin/desoupdate
+//   and /bin/desoinstall).
 // * Other names: the program /bin/<name> or a path (containing '/'), and if there is none –
 //   information from the kernel (sysinfo syscall, read-only: mem, lspci,
 //   cpus, disk...).  Writing to disk and run – only in the kernel's emergency shell.
@@ -727,9 +727,10 @@ fn spawn_child(path: &str, args: &[&str], flags: u64, fin: u64, fout: u64) -> i6
     if flags & deso::SPAWN_NO_FILES != 0 {
         return deso::spawn_ex(path, args, &[(fin, 0), (fout, 1), (2, 2)], flags);
     }
-    // The kernel update (A/B start) only for /bin/desoupdate itself: the SYSCTL handle in its
-    // slot 4 – no other program gets it (not a copy on /disk, not a path ending in the name).
-    if path == "/bin/desoupdate" && SYSCTL_SLOT.load(core::sync::atomic::Ordering::Relaxed) {
+    // The kernel update (A/B start) and the installation only for /bin/desoupdate and
+    // /bin/desoinstall themselves: the SYSCTL handle in their slot 4 – no other program gets it
+    // (not a copy on /disk, not a path ending in the name).
+    if (path == "/bin/desoupdate" || path == "/bin/desoinstall") && SYSCTL_SLOT.load(core::sync::atomic::Ordering::Relaxed) {
         return deso::spawn_ex(path, args, &[(fin, 0), (fout, 1), (2, 2), (deso::SYSCTL, deso::SYSCTL)], flags);
     }
     if SVC_SLOT.load(core::sync::atomic::Ordering::Relaxed) {

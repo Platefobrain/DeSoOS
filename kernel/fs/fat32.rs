@@ -456,6 +456,8 @@ pub struct Fat32 {
     ra_lba: u64,
     ra_len: usize,
     ra: Vec<u8>,
+    /// The claim in whose name everything is written (block::Claim::id; 0 – nobody's).
+    owner: u64,
     /// Read-only disk (USB flash drive, real SSD) – changes are
     /// rejected immediately, before anything reaches the in-memory buffers.
     read_only: bool,
@@ -483,7 +485,7 @@ impl Fat32 {
     }
 
     fn write_sectors(&self, lba: u64, buf: &[u8]) -> Result<()> {
-        Ok(block::write(self.disk, self.disk_lba(lba, buf.len())?, buf)?)
+        Ok(block::write_for(self.disk, self.owner, self.disk_lba(lba, buf.len())?, buf)?)
     }
 
     fn cluster_lba(&self, c: u32) -> u64 {
@@ -615,6 +617,11 @@ impl Fat32 {
 
     /// Opens FAT32 on disk `disk` (the whole disk or the first FAT32 partition from the MBR).
     pub fn open(disk: usize) -> Result<Self> {
+        Self::open_for(disk, 0)
+    }
+
+    /// `open` for the holder of claim number `owner` on the disk.
+    pub fn open_for(disk: usize, owner: u64) -> Result<Self> {
         let disk_name = block::with_device(disk, |d| String::from(d.name()))?;
         let mut s0 = [0u8; SECTOR_SIZE];
         block::read(disk, 0, &mut s0)?;
@@ -696,6 +703,7 @@ impl Fat32 {
             ra_lba: 0,
             ra_len: 0,
             ra: Vec::new(),
+            owner,
             read_only: block::is_read_only(disk),
         };
         if !fs.valid_cluster(root_cluster) {
@@ -1446,7 +1454,7 @@ impl FileSystem for Fat32 {
 
     fn sync(&mut self) -> Result<()> {
         self.flush()?;
-        block::flush(self.disk)?;
+        block::flush_for(self.disk, self.owner)?;
         Ok(())
     }
 }
@@ -1458,8 +1466,16 @@ impl FileSystem for Fat32 {
 /// Formats the whole disk as FAT32 (without a partition table).  All data
 /// on the disk is lost.  `allow_small` allows fewer than 65525 clusters
 /// (tests only – such a volume does not conform to the specification).
-#[cfg_attr(not(selftest), allow(dead_code))] // only tests make FAT32 volumes (RAM disks, the test NVMe's ESP)
+#[cfg_attr(not(selftest), allow(dead_code))] // only tests make volumes no claim holds (RAM disks, the test NVMe's ESP)
 pub fn mkfs(disk: usize, label: &str, allow_small: bool) -> Result<String> {
+    mkfs_for(disk, 0, label, allow_small)
+}
+
+/// `mkfs` for the holder of claim number `owner` on the disk.  On a partition the data area
+/// starts on a 4 KiB boundary of the whole disk, so that a cluster is never split between two of
+/// its physical blocks (the A/B state needs that, kernel/bootab.rs).
+pub fn mkfs_for(disk: usize, owner: u64, label: &str, allow_small: bool) -> Result<String> {
+    let write = |lba: u64, buf: &[u8]| block::write_for(disk, owner, lba, buf);
     // Never under a mounted file system (DeSoFS or FAT32 on the disk or a partition of it).
     if !crate::fs::mounts_of_disk(disk).is_empty() || crate::fs::desofs::is_mounted(disk) {
         return Err(FsError::Busy);
@@ -1482,13 +1498,16 @@ pub fn mkfs(disk: usize, label: &str, allow_small: bool) -> Result<String> {
     } else {
         64
     };
-    let reserved: u32 = 32;
+    let start = block::partition_id(disk).map(|p| p.2).unwrap_or(0);
     let num_fats: u32 = 2;
-    if total <= reserved + 64 {
+    if total <= 32 + 64 {
         return Err(FsError::NoSpace);
     }
+    // Sized for 32 reserved sectors; the few more that the alignment takes only leave the FAT
+    // a little larger than needed.
     let tmp2 = (256 * spc + num_fats) / 2;
-    let fat_size = (total - reserved + tmp2 - 1) / tmp2;
+    let fat_size = (total - 32 + tmp2 - 1) / tmp2;
+    let reserved: u32 = 32 + ((8 - (start + 32 + (num_fats * fat_size) as u64) % 8) % 8) as u32;
     let data_start = reserved + num_fats * fat_size;
     if data_start >= total {
         return Err(FsError::NoSpace);
@@ -1507,7 +1526,7 @@ pub fn mkfs(disk: usize, label: &str, allow_small: bool) -> Result<String> {
     let mut lba = 0u64;
     while lba < zero_end {
         let n = ((zero_end - lba) as usize * SECTOR_SIZE).min(zero.len());
-        block::write(disk, lba, &zero[..n])?;
+        write(lba, &zero[..n])?;
         lba += (n / SECTOR_SIZE) as u64;
     }
 
@@ -1541,8 +1560,8 @@ pub fn mkfs(disk: usize, label: &str, allow_small: bool) -> Result<String> {
     bs[82..90].copy_from_slice(b"FAT32   ");
     bs[510] = 0x55;
     bs[511] = 0xAA;
-    block::write(disk, 0, &bs)?;
-    block::write(disk, 6, &bs)?;
+    write(0, &bs)?;
+    write(6, &bs)?;
 
     // 3. FSInfo (+ backup).
     let mut fi = [0u8; SECTOR_SIZE];
@@ -1551,14 +1570,14 @@ pub fn mkfs(disk: usize, label: &str, allow_small: bool) -> Result<String> {
     put32(&mut fi, 488, clusters - 1);
     put32(&mut fi, 492, 3);
     put32(&mut fi, 508, FSINFO_TRAIL);
-    block::write(disk, 1, &fi)?;
-    block::write(disk, 7, &fi)?;
+    write(1, &fi)?;
+    write(7, &fi)?;
     // Sector 2 also ends with a signature (part of the FAT32 boot record).
     let mut s2 = [0u8; SECTOR_SIZE];
     s2[510] = 0x55;
     s2[511] = 0xAA;
-    block::write(disk, 2, &s2)?;
-    block::write(disk, 8, &s2)?;
+    write(2, &s2)?;
+    write(8, &s2)?;
 
     // 4. Start of the FAT: media byte, marker, root directory = end of chain.
     let mut fat0 = [0u8; SECTOR_SIZE];
@@ -1566,7 +1585,7 @@ pub fn mkfs(disk: usize, label: &str, allow_small: bool) -> Result<String> {
     put32(&mut fat0, 4, 0x0FFF_FFFF);
     put32(&mut fat0, 8, EOC);
     for copy in 0..num_fats {
-        block::write(disk, (reserved + copy * fat_size) as u64, &fat0)?;
+        write((reserved + copy * fat_size) as u64, &fat0)?;
     }
 
     // 5. Volume label as an entry in the root directory.
@@ -1575,9 +1594,9 @@ pub fn mkfs(disk: usize, label: &str, allow_small: bool) -> Result<String> {
     root[11] = ATTR_VOLUME_ID;
     put16(&mut root, 22, t);
     put16(&mut root, 24, d);
-    block::write(disk, data_start as u64, &root)?;
+    write(data_start as u64, &root)?;
 
-    block::flush(disk)?;
+    block::flush_for(disk, owner)?;
     Ok(format!(
         "FAT32: {} MiB, {} clusters of {} B, FAT {} sectors x {}",
         bytes / MIB,

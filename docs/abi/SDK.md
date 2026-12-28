@@ -143,14 +143,14 @@ in `/disk/bin`.
 
 The loader reads the program's ABI note before anything is mapped: a program built for ABI 1.0 runs on every DeSo
 OS with ABI 1.x; one built for a newer ABI is refused – a program built with today's SDK carries 1.2, and a 1.1
-system (v0.86 – v0.93) says "needs DeSo OS ABI 1.2, this system 1.1". To build for a 1.0 system use the frozen
+system (v0.86 – v0.93) says "needs DeSo OS ABI 1.4, this system 1.1". To build for a 1.0 system use the frozen
 SDK in `sdk/compat/abi-1.0`.
 
 ## Tests
 
 `tests/sdk-test.sh` (`ACCEL=kvm` for KVM) copies `sdk/` alone into an empty temporary directory and runs it with an
 empty environment (a new `HOME`, only `PATH`, working directory `/`): `new` and `build` of the template, a static
-ELF with the ABI 1.2 note, no path of the repository in the program or the log and no build path in the program,
+ELF with the ABI 1.4 note, no path of the repository in the program or the log and no build path in the program,
 nothing written to `HOME`, the refusals (an existing directory, a bad name, no such file, not a `.rs` file); then
 QEMU with a fresh DeSoFS volume and the program handed over in a fw_cfg file – SDK TEST copies it to `/disk/bin`
 through the shell, runs it by name with two arguments and finds it in `help`. The same run refuses a program with an

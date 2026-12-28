@@ -342,6 +342,41 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.95.3 — 2026-12-25
+
+**Status: the installer – `desoinstall` puts DeSo OS from the USB stick into two prepared partitions of an NVMe disk; the installed
+system starts without the stick and has its `/disk`. ABI 1.4. TCG and KVM 52/52, 455 tests; INSTALL TEST 63/63 and 6/6 mutants (KVM).
+QEMU only: writing to real SSDs is switched off, not run on real hardware.**
+
+### Tests
+
+Dawid's computer, 2026-12-28, every run passed the first time:
+
+| | Machine | Suites | Time |
+|---|---|---|---|
+| TCG | QEMU q35, 4 CPUs, 512 MiB, `-accel tcg,thread=multi -cpu max` | 52/52, **455 tests PASS**, audio without MSI, restart, USB restart, one stick, short soak PASS | 905 s |
+| KVM | QEMU q35, 4 CPUs, 512 MiB, `-accel kvm -cpu host` | 52/52, **455 tests PASS**, audio without MSI, restart, USB restart, one stick, short soak PASS | 701 s |
+
+- `ACCEL=kvm tests/install-test.sh`: **63/63** (81 starts, 567 s); `--mutants`: **6/6** (`foreignpartition`, `earlystate`,
+  `otherdisk`, `overlap`, `keepstate`, `noclaim`).
+- `ACCEL=kvm tests/update-test.sh`: **34/34**; `--mutants`: **4/4**.
+- `ACCEL=kvm tests/mem-mutants.sh`: **19/19**, the control run passes.
+- `tests/sdk-test.sh`: **18/18**; `ACCEL=kvm tests/pkg-test.sh`: **7/7** (`--mutants` not repeated: desopkg changed only in the ABI number).
+- Before that, in Claude's workspace (TCG, two cores): INSTALL TEST 63/63 and 6/6, UPDATE 34/34, PKG 7/7, SDK 18/18; `tests/test.sh`
+  50/52 twice. MEM TEST 6/6 failed there both times – with v0.95.2 as well –, LOCK TEST 9/9 and TIME TEST once each. None of
+  the three failed on Dawid's computer.
+
+### Known
+
+- Not for real hardware yet (`REAL_NVME_GRANTS = false`); recovery comes first (v0.95.4).
+- The two partitions are made by hand in another system; the installer adds no entry to the firmware's boot menu.
+- NVMe disks with 512-byte sectors only; no USB or SATA targets.
+- The programs of `/bin` that init starts with a device (`usbd`, `netd`, `audiod`) are not sealed (docs/SECURITY.md 4), and any
+  program with access to the files can write `/esp`, the start selector included (docs/SECURITY.md 3) – both planned for v0.95.4.
+- What was known in v0.95.2 stays (below).
+
+---
+
 ## v0.95.2 — 2026-12-25
 
 **Status: init asks for BOOT_OK again after an error that may pass (at most five times), the A/B start reads key files by

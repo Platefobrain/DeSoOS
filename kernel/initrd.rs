@@ -40,6 +40,10 @@ fn install_desopkg() {
     }
 }
 
+/// The programs that are given special rights by their path: sealed like /etc – nobody changes,
+/// removes or replaces them, so the path always means the program built into this image.
+const SEALED: [&str; 6] = ["desoinstall", "desoupdate", "init", "sh", "services", "netconfig"];
+
 /// Creates /bin and writes the programs, and /etc/services with the service manifests
 /// (init reads them once at its start).  Returns the number of programs.
 pub fn install() -> usize {
@@ -70,6 +74,9 @@ pub fn install() -> usize {
         let path = alloc::format!("/bin/{}", name);
         if fs::write_file(&path, data).is_ok() {
             n += 1;
+        }
+        if SEALED.contains(name) && fs::seal(&path).is_err() {
+            crate::serial_println!("[FS] cannot seal {}", path);
         }
     }
     n

@@ -870,6 +870,8 @@ impl BlockDevice for Ublk {
     }
     fn control(&mut self, c: Control) -> Result<u64, BlockError> {
         match c {
+            // Ranges of a locked NVMe disk (nvme.rs), not of a stick.
+            Control::Allow { .. } | Control::Disallow { .. } => Err(BlockError::Unsupported),
             Control::Generation => Ok(self.sh.generation),
             Control::WriteProtect => Ok(self.sh.wp as u64),
             Control::Probe { generation } => {

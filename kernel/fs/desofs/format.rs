@@ -110,10 +110,16 @@ fn format_inner(index: usize, p: &Params) -> Result<u64, String> {
     // The disk is ours until the end: no check, repair, mount or other format meanwhile, and
     // our writes are the only ones that reach it.
     let claim = super::claim_disk(index).map_err(|e| alloc::format!("{} - nothing changed", e))?;
+    format_held(index, claim.id(), p)
+}
+
+/// The format itself, for the holder of claim number `owner` on the disk (the installer holds
+/// its partition from before the format until the end of the installation).
+pub fn format_held(index: usize, owner: u64, p: &Params) -> Result<u64, String> {
     let w = |block: u64, data: &[u8]| -> Result<(), String> {
-        claim.write(block * (BLOCK / crate::block::SECTOR_SIZE) as u64, data).map_err(|e| alloc::format!("write error at block {}: {}", block, e))
+        crate::block::write_for(index, owner, block * (BLOCK / crate::block::SECTOR_SIZE) as u64, data).map_err(|e| alloc::format!("write error at block {}: {}", block, e))
     };
-    let flush = || claim.flush().map_err(|e| alloc::format!("flush error: {}", e));
+    let flush = || crate::block::flush_for(index, owner).map_err(|e| alloc::format!("flush error: {}", e));
     let partition = crate::block::with_device(index, |d| d.parent().is_some() || d.partition_kind().is_some()).map_err(|e| alloc::format!("disk {}: {}", index, e))?;
     if !partition && has_partition_table(index)? {
         return Err(String::from("the disk has a partition table - format a partition, not the whole disk"));

@@ -2,6 +2,32 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.95.3 — 2026-12-25 (the installer: DeSo OS from the stick onto an internal disk)
+
+Plan: `claude/V0953-PLAN-ver2.md` (I1–I3 yes). QEMU only – writing to real SSDs stays switched off (`REAL_NVME_GRANTS`). **ABI 1.4**
+(additions only).
+
+- **`desoinstall`** (`user/bin/desoinstall.rs`, `kernel/install.rs`): from the USB stick into two prepared partitions of an NVMe disk, "DeSo
+  boot" and "DeSo system"; nothing else on the disk is written. Without an argument it lists the disks and changes nothing. Two
+  questions, always: the disk's name, then `USUN`, after it said what is there now.
+- **Three sysctl actions**: `SYSCTL_INSTALL_CHECK` / `BEGIN` / `END` (20–22), only for the process the kernel started from the sealed
+  `/bin/desoinstall`. The old boot state is cleared before anything else is written, the valid one is written last: a power loss leaves the
+  old system, the new one, or a disk that starts nothing.
+- **An installed system has its `/disk`**: the "DeSo system" partition of the disk it started from, never another disk's, never a
+  stick's. Before, `/disk` was only ever a whole disk or a stick's partition.
+- **Writing to a locked NVMe disk** (`kernel/block/grants.rs`): at most its two DeSo partitions, after a strict check of the whole
+  partition table (overlaps, impossible entries, GUIDs, both copies), each write checked by the partition and again by the
+  driver.
+- **Programs with rights are sealed**: `/bin/desoinstall`, `desoupdate`, `init`, `sh`, `services`, `netconfig`. Before, a program could replace
+  `/bin/desoupdate` and the shell would have given the replacement the SYSCTL handle.
+- **A claim covers the whole disk's writes too**: while a partition is claimed, a write to the disk it lies on is refused.
+- **`make-usb.sh`** adds the selector and the signatures of selector and kernel (your key in `~/.deso-keys/`; without it the stick is made as
+  before, without the installer). DSB always passes the GUID of the partition it started from.
+- FAT32's formatter puts clusters on 4 KiB boundaries of the disk.
+- Tests: INSTALL TEST (`tests/install-test.sh`, `tests/installdisk.py`, `kernel/tests/install.rs`) and six mutants.
+- Results (2026-12-28): `tests/test.sh` 52/52 on TCG and KVM, INSTALL TEST 63/63 and 6/6 mutants, UPDATE TEST 34/34 and 4/4, memory mutants
+  19/19, SDK 18/18, PKG 7/7 (docs/RELEASE.md).
+
 ## v0.95.2 — 2026-12-25 (BOOT_OK tried again, one rule for key files, desopkg keeps each package's previous version)
 
 Plan: `claude/V0952-PLAN.md` (P1 dropped – nobody has an older version installed; P2, P3 yes). ABI 1.3, the A/B state's

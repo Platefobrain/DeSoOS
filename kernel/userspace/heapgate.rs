@@ -94,6 +94,9 @@ pub fn sysctl_need(op: u64, arg: u64) -> Need {
         SYSCTL_STRESS | SYSCTL_SYNC | SYSCTL_DESOFS_UNMOUNT => 16,
         // A/B start: 8 KiB of state read, two FAT32 lookups, the text to a pipe.
         SYSCTL_BOOT_OK | SYSCTL_BOOT_UPDATE_BEGIN | SYSCTL_BOOT_UPDATE_END => 32,
+        // The installer: a look at the disk like `desofs info`, both formats; END like the A/B ones.
+        SYSCTL_INSTALL_CHECK | SYSCTL_INSTALL_BEGIN => 256,
+        SYSCTL_INSTALL_END => 64,
         SYSCTL_RAMDISK if (1..=crate::block::RAM_DISK_MAX_MIB).contains(&arg) => ramdisk_kib(arg),
         // reboot, halt (they do not come back), and anything refused before it runs.
         _ => return Need::Free,

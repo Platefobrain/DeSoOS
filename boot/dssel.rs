@@ -19,12 +19,9 @@
 
 use core::ptr::NonNull;
 use core::time::Duration;
-use uefi::boot::{self, MemoryType, OpenProtocolAttributes, OpenProtocolParams};
+use uefi::boot::{self, MemoryType};
 use uefi::prelude::*;
 use uefi::println;
-use uefi::proto::device_path::DevicePath;
-use uefi::proto::device_path::DevicePathNodeEnum;
-use uefi::proto::device_path::media::PartitionSignature;
 use uefi::proto::loaded_image::LoadedImage;
 use uefi::proto::media::file::{File, FileAttribute, FileMode, RegularFile};
 use uefi::CStr16;
@@ -39,6 +36,9 @@ mod desocrypto;
 
 #[path = "../common/slotsig.rs"]
 mod slotsig;
+
+mod ownpart;
+use ownpart::own_partition;
 
 use bootstate::State;
 
@@ -93,26 +93,6 @@ fn read_up_to(f: &mut RegularFile, b: &mut [u8]) -> usize {
         }
     }
     n
-}
-
-/// The unique GUID of the partition this program was loaded from (GPT signature of the
-/// HardDrive node of its device path); zeros when there is none.
-fn own_partition() -> [u8; 16] {
-    let image = boot::image_handle();
-    let Ok(li) = boot::open_protocol_exclusive::<LoadedImage>(image) else { return [0; 16] };
-    let Some(dev) = li.device() else { return [0; 16] };
-    drop(li);
-    // Opened only to read it, while nothing else runs.
-    let params = OpenProtocolParams { handle: dev, agent: image, controller: None };
-    let Ok(dp) = (unsafe { boot::open_protocol::<DevicePath>(params, OpenProtocolAttributes::GetProtocol) }) else { return [0; 16] };
-    for node in dp.node_iter() {
-        if let Ok(DevicePathNodeEnum::MediaHardDrive(hd)) = node.as_enum() {
-            if let PartitionSignature::Guid(g) = hd.partition_signature() {
-                return g.to_bytes();
-            }
-        }
-    }
-    [0; 16]
 }
 
 fn open_root() -> Option<uefi::proto::media::file::Directory> {

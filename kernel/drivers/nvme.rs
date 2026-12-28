@@ -21,10 +21,13 @@
 // and completions are collected as the controller finishes them (in any order).
 //
 // DATA SAFETY (for testing on real hardware):
-//   * writes are allowed ONLY for the controller emulated by QEMU
-//     (PCI 1b36:0010); any other (a real SSD) is "read-only":
+//   * free writes are allowed ONLY for the controller emulated by QEMU
+//     (PCI 1b36:0010); any other (a real SSD) is LOCKED – "read-only" as a whole, always:
 //     write() returns ReadOnly before anything reaches the device, and the block
 //     layer does not pass writes to such a disk anyway,
+//   * a locked disk may get writes to at most two ranges, its "DeSo boot" and "DeSo system"
+//     partitions (block/grants.rs decides; write_range() checks the driver's own list of ranges
+//     once more).  On real hardware even that is switched off: REAL_NVME_GRANTS,
 //   * the driver sends no medium-modifying commands (Write,
 //     Write Zeroes, DSM/TRIM, Format, Sanitize, Firmware) to a real SSD
 //     – only Identify, Get/Set Features (number of queues – a volatile
@@ -40,13 +43,19 @@ use core::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
 
 use super::pci::{self, Bar, Device};
 use crate::arch::x86_64::{interrupts, msi};
-use crate::block::{self, BlockDevice, BlockError, SECTOR_SIZE};
+use crate::block::{self, BlockDevice, BlockError, Control, SECTOR_SIZE};
 use crate::memory::{alloc_frames, map_mmio, phys_to_virt};
 use crate::serial_println;
 
 /// NVMe controller emulated by QEMU – the only one we may write to.
 pub const QEMU_VENDOR: u16 = 0x1B36;
 pub const QEMU_DEVICE: u16 = 0x0010;
+
+/// Whether a real SSD may be given writes to its two DeSo partitions at all.  Off: DeSo OS never
+/// writes to a real NVMe disk.  (The way there is tested on QEMU's disk treated as a real one.)
+const REAL_NVME_GRANTS: bool = false;
+/// The ranges a locked disk may have: "DeSo boot" and "DeSo system".
+const MAX_ALLOWED: usize = 2;
 
 const REG_CAP: u64 = 0x00;
 const REG_VS: u64 = 0x08;
@@ -207,7 +216,12 @@ pub struct Nvme {
     prp: u64,  // PRP list page (physical)
     vector: Option<u8>,
     irq_kind: &'static str,
+    /// Free writes to the whole disk (QEMU's controller).
     write_allowed: bool,
+    /// Locked, but its two DeSo partitions may be allowed (`Control::Allow`).
+    grants: bool,
+    /// (first, number of) 512 B sectors allowed on a locked disk.
+    allowed: Vec<(u64, u64)>,
 }
 
 impl Nvme {
@@ -434,7 +448,13 @@ impl Nvme {
 
         let data = dma(DATA_FRAMES).ok_or("out of memory (128 KiB DMA buffer)")?;
         let prp = dma(1).ok_or("out of memory (PRP list)")?;
-        let write_allowed = dev.vendor == QEMU_VENDOR && dev.device == QEMU_DEVICE;
+        let qemu = dev.vendor == QEMU_VENDOR && dev.device == QEMU_DEVICE;
+        // Self-tests may lock QEMU's disk like a real one – then with grants, whatever the constant.
+        #[cfg(selftest)]
+        let test_lock = qemu && crate::selftest::nvme_lock();
+        #[cfg(not(selftest))]
+        let test_lock = false;
+        let write_allowed = qemu && !test_lock;
         let mut me = Nvme {
             name: format!("nvme{}n1", index),
             pci: dev.address,
@@ -457,6 +477,8 @@ impl Nvme {
             vector: None,
             irq_kind: "polling",
             write_allowed,
+            grants: test_lock || !qemu && REAL_NVME_GRANTS,
+            allowed: Vec::new(),
         };
 
         // 4. Interrupts: MSI-X, else MSI, else polling.
@@ -543,6 +565,46 @@ impl Nvme {
         !self.write_allowed || FORCE_READ_ONLY.load(Ordering::Relaxed)
     }
 
+    /// The second lock of a write to a locked disk: the whole of [lba, lba + count) in one allowed
+    /// range (the first is the partition's own range, block/mod.rs).
+    fn range_allowed(&self, lba: u64, count: u64) -> bool {
+        #[cfg(install_mutant = "foreignpartition")]
+        if !self.allowed.is_empty() {
+            return true;
+        }
+        lba.checked_add(count).is_some_and(|end| self.allowed.iter().any(|&(s, n)| lba >= s && end <= s + n))
+    }
+
+    /// Writes – every check is behind.
+    fn send_write(&mut self, lba: u64, count: u64, buf: &[u8]) -> Result<(), BlockError> {
+        let per = (DATA_BUFFER / self.lba_size) as u64;
+        let (mut first, mut blocks, mut skip) = self.span(lba, count);
+        let mut done = 0;
+        while blocks > 0 {
+            let n = blocks.min(per);
+            let bytes = n as usize * self.lba_size;
+            let take = (bytes - skip).min(buf.len() - done);
+            // Partially written 4 KiB block: read first (read-modify-write).
+            if skip != 0 || take != bytes {
+                self.transfer(IO_READ, first, bytes)?;
+            }
+            unsafe { core::ptr::copy_nonoverlapping(buf[done..].as_ptr(), self.data_ptr().add(skip), take) };
+            self.transfer(IO_WRITE, first, bytes)?;
+            done += take;
+            first += n;
+            blocks -= n;
+            skip = 0;
+        }
+        Ok(())
+    }
+
+    fn send_flush(&mut self) -> Result<(), BlockError> {
+        let mut c = [[0u32; 16]];
+        c[0][0] = IO_FLUSH as u32;
+        c[0][1] = self.nsid;
+        self.run(false, &mut c, IO_TIMEOUT_MS).map(|_| ())
+    }
+
     /// NVMe blocks covering 512 B sectors [lba, lba+count).
     fn span(&self, lba: u64, count: u64) -> (u64, u64, usize) {
         let spb = (self.lba_size / SECTOR_SIZE) as u64;
@@ -613,35 +675,59 @@ impl BlockDevice for Nvme {
         if self.read_only_now() {
             return Err(BlockError::ReadOnly);
         }
-        let per = (DATA_BUFFER / self.lba_size) as u64;
-        let (mut first, mut blocks, mut skip) = self.span(lba, count);
-        let mut done = 0;
-        while blocks > 0 {
-            let n = blocks.min(per);
-            let bytes = n as usize * self.lba_size;
-            let take = (bytes - skip).min(buf.len() - done);
-            // Partially written 4 KiB block: read first (read-modify-write).
-            if skip != 0 || take != bytes {
-                self.transfer(IO_READ, first, bytes)?;
-            }
-            unsafe { core::ptr::copy_nonoverlapping(buf[done..].as_ptr(), self.data_ptr().add(skip), take) };
-            self.transfer(IO_WRITE, first, bytes)?;
-            done += take;
-            first += n;
-            blocks -= n;
-            skip = 0;
-        }
-        Ok(())
+        self.send_write(lba, count, buf)
     }
 
     fn flush(&mut self) -> Result<(), BlockError> {
         if self.read_only_now() {
             return Ok(());
         }
-        let mut c = [[0u32; 16]];
-        c[0][0] = IO_FLUSH as u32;
-        c[0][1] = self.nsid;
-        self.run(false, &mut c, IO_TIMEOUT_MS).map(|_| ())
+        self.send_flush()
+    }
+
+    fn write_range(&mut self, lba: u64, buf: &[u8], tag: u64) -> Result<(), BlockError> {
+        let count = block::check_range(self.sector_count(), lba, buf.len())?;
+        // Free writes: the same as `write`.  A locked disk: only inside an allowed range.
+        if tag != 0 || FORCE_READ_ONLY.load(Ordering::Relaxed) || !self.write_allowed && !self.range_allowed(lba, count) {
+            return Err(BlockError::ReadOnly);
+        }
+        self.send_write(lba, count, buf)
+    }
+
+    fn flush_range(&mut self, tag: u64) -> Result<(), BlockError> {
+        if tag != 0 || FORCE_READ_ONLY.load(Ordering::Relaxed) || !self.write_allowed && self.allowed.is_empty() {
+            return Err(BlockError::ReadOnly);
+        }
+        self.send_flush()
+    }
+
+    fn control(&mut self, c: Control) -> Result<u64, BlockError> {
+        match c {
+            Control::Allow { start, len } => {
+                // 512 B blocks only: a larger block would be read, changed and written back whole,
+                // past the edge of the range.
+                if self.write_allowed || !self.grants || self.lba_size != SECTOR_SIZE {
+                    return Err(BlockError::Unsupported);
+                }
+                match start.checked_add(len) {
+                    Some(end) if start != 0 && len != 0 && end <= self.sector_count() => {}
+                    _ => return Err(BlockError::OutOfRange),
+                }
+                if !self.allowed.contains(&(start, len)) {
+                    if self.allowed.len() >= MAX_ALLOWED {
+                        return Err(BlockError::Unsupported);
+                    }
+                    self.allowed.push((start, len));
+                }
+                Ok(0)
+            }
+            Control::Disallow { .. } if self.write_allowed || !self.grants => Err(BlockError::Unsupported),
+            Control::Disallow { start, len } => {
+                self.allowed.retain(|&r| r != (start, len));
+                Ok(0)
+            }
+            _ => Err(BlockError::Unsupported),
+        }
     }
 }
 
@@ -675,7 +761,11 @@ pub fn init() -> usize {
                 pci::set_kernel_owner(dev.address); // a service cannot claim it
                 serial_println!("[NVMe] {}: {}", d.name, d.description());
                 if !d.write_allowed {
-                    serial_println!("[NVMe] {}: real SSD - write protection ON (nothing is ever written)", d.name);
+                    serial_println!(
+                        "[NVMe] {}: write protection ON ({})",
+                        d.name,
+                        if d.grants { "only its DeSo partitions can be given writes" } else { "nothing is ever written" }
+                    );
                 }
                 match block::register(alloc::boxed::Box::new(d)) {
                     Some(index) => {

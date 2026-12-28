@@ -6,7 +6,8 @@
 // with a DeSoFS marker in one of its superblocks.  Who gets /disk:
 //   1. the internal disk (block::internal – the first PCI disk, by identity) keeps /disk when it
 //      holds a recognised DeSoFS (a marker in either superblock, or a "DeSo system"
-//      partition) – rw or ro, damaged or not – and no USB candidate ever takes it;
+//      partition) – rw or ro, damaged or not – and no USB candidate ever takes it; in an
+//      installed system (an A/B start) /disk is that disk's or nobody's;
 //   2. otherwise, and only while /disk is really free (nothing mounted there – e.g. FAT32 from the
 //      internal disk stays), EXACTLY ONE candidate gets /disk; two or more – none does;
 //   3. every other candidate is mounted read-only under /usbN, never two mounts of one volume;
@@ -76,6 +77,9 @@ fn candidates() -> Vec<Cand> {
 
 /// Rule E1: the internal disk holds a recognised DeSoFS.
 pub fn internal_reserves() -> bool {
+    if crate::bootab::slot() != 0 {
+        return true;
+    }
     let Some(i) = block::internal() else { return false };
     crate::fs::desofs::has_marker(i) || block::partitions_of(i).iter().any(|&p| block::partition_kind(p) == Some(crate::block::gpt::DESO_SYSTEM_NAME))
 }

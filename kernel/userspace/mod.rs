@@ -301,6 +301,13 @@ pub fn exec(path: &str, args: &[&str], cwd: &str, opts: &SpawnOptions) -> Result
     spawn_elf(name, &bytes, args, cwd, opts).map_err(ExecError::Load)
 }
 
+/// `path` is the installer itself: the very file the kernel put into /bin and sealed at the start
+/// (nothing replaces it or covers it) – not a copy, not another file of that name.
+fn is_installer(path: &str) -> bool {
+    const INSTALLER: &str = "/bin/desoinstall";
+    crate::fs::normalize("/", path) == INSTALLER && crate::fs::is_sealed(INSTALLER)
+}
+
 /// A program file read into physical frames, a page each – never one big heap buffer (a
 /// large program would otherwise need up to 8 MiB in one piece of a fragmented kernel heap).
 pub struct ProgramFile {
@@ -422,6 +429,7 @@ pub fn spawn_child(
     child.stdout = parent.stdout.clone();
     child.ppid.store(parent_pid, Ordering::SeqCst);
     child.trusted = parent_pid == procs::init_pid();
+    child.installer = is_installer(path);
     // Before the child becomes visible (the parent's on_exit checks this).
     parent.has_children.store(true, Ordering::SeqCst);
     child.role = fds.iter().flatten().fold(process::ROLE_PROGRAM, |r, h| match h.obj {
@@ -810,6 +818,8 @@ pub(crate) fn exit_current() -> ! {
         p.fds.clear();
         // Its last call is over and its files are closed: a kernel update it was writing ends.
         crate::bootab::process_ended(id);
+        // An installation it was doing too: its hold on the disk goes.
+        crate::install::process_ended(id);
         // The current directory's pin too – a zombie must not keep a mount busy.
         p.cwd_pin = crate::fs::MountPin::none();
         // Shared mappings (shared memory, device registers) are also released

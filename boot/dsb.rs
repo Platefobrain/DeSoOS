@@ -120,6 +120,7 @@ static KERNEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kernel.elf"));
 // ELF parser shared with the kernel (loading user programs).
 #[path = "../common/elf.rs"]
 mod elf;
+mod ownpart;
 
 fn page_down(x: u64) -> u64 {
     x & !(PAGE - 1)
@@ -355,7 +356,11 @@ fn fail(what: &str, status: Status) -> Status {
 #[entry]
 fn dsb() -> Status {
     uefi::helpers::init().unwrap();
-    let (boot_slot, boot_generation, boot_partition) = ab_start();
+    let (boot_slot, boot_generation, mut boot_partition) = ab_start();
+    if boot_slot == 0 {
+        // Started directly: the installer needs to know which stick this is.
+        boot_partition = ownpart::own_partition();
+    }
 
     let bootinfo_phys = match alloc_zeroed(1, MemoryType::LOADER_DATA) {
         Ok(p) => p,

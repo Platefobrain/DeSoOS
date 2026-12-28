@@ -3,7 +3,7 @@
 // One file of 8 KiB: two copies of 4096 bytes (bytes 0–4095 and 4096–8191), each in its own
 // 4 KiB block of the disk (the partition's FAT32 has 4 KiB clusters and its data area on a
 // 4 KiB boundary – checked by the kernel before it writes).  The file is made once (the
-// installer, tools/mkusb.py) and afterwards only overwritten in place, one copy at a time.
+// installer, tools/mkab.py) and afterwards only overwritten in place, one copy at a time.
 //
 // A copy (little endian):
 //   0   magic "DESOSTAT"
@@ -21,7 +21,7 @@
 // generation + 1, and is flushed before anything relies on it.
 //
 // Shared by the selector (boot/dssel.rs), the kernel (kernel/bootab.rs) and its tests; the same
-// format in Python: tools/mkusb.py.  No allocation, no std.
+// format in Python: tools/mkab.py.  No allocation, no std.
 
 pub const COPY: usize = 4096;
 pub const FILE: usize = 2 * COPY;

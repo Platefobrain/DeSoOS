@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 pub const ABI_MAJOR: u16 = 1;
-pub const ABI_MINOR: u16 = 3;
+pub const ABI_MINOR: u16 = 4;
 pub const SYSCALL_COUNT: usize = 67;
 /// kernel/userspace/sysrights.rs text() as the description gives it.
 pub const RIGHTS_TEXT: &str = concat!(
@@ -261,6 +261,9 @@ pub fn check() -> Result<usize, &'static str> {
     c!(crate::shell::SYSCTL_BOOT_OK, 17, "SYSCTL_BOOT_OK");
     c!(crate::shell::SYSCTL_BOOT_UPDATE_BEGIN, 18, "SYSCTL_BOOT_UPDATE_BEGIN");
     c!(crate::shell::SYSCTL_BOOT_UPDATE_END, 19, "SYSCTL_BOOT_UPDATE_END");
+    c!(crate::shell::SYSCTL_INSTALL_CHECK, 20, "SYSCTL_INSTALL_CHECK");
+    c!(crate::shell::SYSCTL_INSTALL_BEGIN, 21, "SYSCTL_INSTALL_BEGIN");
+    c!(crate::shell::SYSCTL_INSTALL_END, 22, "SYSCTL_INSTALL_END");
     c!(crate::shell::SYSCTL_YES, 4294967296, "SYSCTL_YES");
     c!(crate::screen::FORMAT_BGRX, 0, "SCREEN_BGRX");
     c!(crate::guiinput::KEY, 1, "GUI_KEY");

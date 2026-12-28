@@ -138,3 +138,26 @@ read error, several updates at once, a clone of the disk); mutant `nobootsig`.
 - **Someone who can write the partition.** The selector lies next to the slots and Secure Boot is off: they can replace
   it, and with it the check. The same holds for the state file. The check is against damage and mistakes.
 - An older kernel with a good signature is accepted (no protection against going back).
+
+## 4. The installer erasing or damaging something else – v0.95.3
+
+**Threat.** `desoinstall` writes to a disk that also holds other systems: a wrong disk or partition, a partition table that lies, a
+program that uses the installer's rights, another program writing at the same time, a power loss half-way.
+
+**What stops it.**
+- Only two partitions of exact name and type, after a check of the whole table (overlaps, bad entries, GUIDs, both copies); one
+  fault or one read error – nothing is written. The disk itself stays read-only, each write passes two range checks.
+- The user types the disk's name and then `USUN`, on the keyboard, after seeing what is on both partitions.
+- The kernel hears `INSTALL_*` only from the process it started from the sealed `/bin/desoinstall`; BEGIN only from the process that did
+  CHECK. The programs that get rights by their path (`desoinstall`, `desoupdate`, `init`, `sh`, `services`, `netconfig`) are sealed. **Before
+  v0.95.3 any program could replace `/bin/desoupdate` and get the SYSCTL handle at its next start from the shell.**
+- Both partitions are claimed for the whole installation; other writers get "busy".
+- The old boot state goes first, the new one is written last: never half an installation, never the old kernel without its `/disk`.
+
+**How it is tested.** INSTALL TEST and its six mutants.
+
+**Not covered.**
+- Real SSDs: writing to them is still switched off (`REAL_NVME_GRANTS`).
+- Driver programs (`usbd`, `netd`, `audiod`, `windowd`) in `/bin` are not sealed: a program with access to the files could replace one, and
+  init would start it with its device after a restart of that service.
+- A disk whose firmware lies about flushes.
