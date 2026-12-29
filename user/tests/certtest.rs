@@ -159,17 +159,10 @@ fn seal() -> i32 {
         ok &= fail("unlinkat ../certs/roots", unlinkat(s as u64, "../certs/roots"), ERROR_ACCESS_DENIED);
         close(s as u64);
     }
-    // The seal is not wider than it should be: /etc/services stays writable.
-    let f = open("/etc/services/zz-certtest.tmp", O_WRITE | O_CREATE);
-    if f < 0 || write(f as u64, b"x") != 1 {
-        println!("certtest: FAIL /etc/services is not writable any more: {}", error_name(f));
-        return 1;
-    }
-    close(f as u64);
-    if unlink("/etc/services/zz-certtest.tmp") < 0 {
-        println!("certtest: FAIL cannot remove /etc/services/zz-certtest.tmp");
-        return 1;
-    }
+    // The service manifests: nobody adds a service for the next init.
+    ok &= fail("create in /etc/services", open("/etc/services/zz-certtest.svc", O_WRITE | O_CREATE), np);
+    ok &= fail("write a manifest", open("/etc/services/net.svc", O_WRITE), np);
+    ok &= fail("unlink a manifest", unlink("/etc/services/net.svc"), np);
     // Still readable and unchanged.
     let after = match read_file(ROOTS) {
         Ok(d) => desocrypto::sha256::sha256(&d),

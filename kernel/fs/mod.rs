@@ -459,12 +459,28 @@ struct Mount {
     users: Arc<AtomicUsize>,
     /// 0 – everyone's; otherwise the only task for which this mount exists (`mount_private`).
     only: u64,
+    /// Programs only read here (/esp, and "DeSo boot" while the installer looks at it): a change
+    /// is refused to every process but the one whose update is running (`closed_to_me`).
+    closed: bool,
 }
 
 impl Mount {
     /// For the current task this mount is there.
     fn visible(&self) -> bool {
         self.only == 0 || self.only == crate::sched::current_id() as u64
+    }
+
+    /// The current task is a program that may change nothing here.  Asked at every change, not
+    /// only when a file is opened: a handle opened during an update is worth nothing after it.
+    /// /esp is written by the sealed /bin/desoupdate alone, from its BOOT_UPDATE_BEGIN to its
+    /// END (bootab::updating); kernel tasks (self-tests) are not programs.
+    fn closed_to_me(&self) -> bool {
+        #[cfg(install_mutant = "espopen")]
+        return false;
+        #[cfg(not(install_mutant = "espopen"))]
+        {
+            self.closed && crate::sched::current_process().is_some() && (self.only != 0 || !crate::bootab::updating(crate::sched::current_id()))
+        }
     }
 }
 
@@ -615,8 +631,8 @@ fn with_fs_guard<R>(
         let _g = FS_LOCK.read();
         let (i, rel) = find_mount(path)?;
         if let Some(c) = mounts()[i].fs.concurrent() {
-            if guard && is_reserved_rel(i, &rel) {
-                return Err(FsError::Reserved);
+            if guard {
+                may_change(i, &rel)?;
             }
             return conc(c, &rel);
         }
@@ -673,6 +689,18 @@ fn is_reserved_rel(i: usize, rel: &str) -> bool {
     mounts()[i].fs.kind() == "desofs" && (rel == "/.deso" || rel.starts_with("/.deso/"))
 }
 
+/// Whether the current task may change path `rel` of mount `i` (under FS_LOCK): never the
+/// reserved node, nothing where programs only read.
+fn may_change(i: usize, rel: &str) -> Result<()> {
+    if is_reserved_rel(i, rel) {
+        return Err(FsError::Reserved);
+    }
+    if mounts()[i].closed_to_me() {
+        return Err(FsError::ReadOnly);
+    }
+    Ok(())
+}
+
 /// The self-test's way into the gap a check outside the lock would leave: runs once, at the
 /// start of every changing operation, before it takes FS_LOCK (LKG TEST mounts a volume at
 /// /disk there).  The check under the lock must still see that volume.
@@ -724,19 +752,20 @@ pub fn mount(path: &str, fs: Box<dyn FileSystem>) -> Result<()> {
     if fs.disk().is_some_and(crate::block::is_claimed) {
         return Err(FsError::Busy);
     }
-    mounts().push(Mount { path, fs, users: Arc::new(AtomicUsize::new(0)), only: 0 });
+    mounts().push(Mount { path, fs, users: Arc::new(AtomicUsize::new(0)), only: 0, closed: false });
     Ok(())
 }
 
 /// Mounts a file system at `path` for task `only` alone: for every other one the path does not
 /// exist, and no directory is made for it.  The installer's way to "DeSo boot" (install.rs).
-pub fn mount_private(path: &str, fs: Box<dyn FileSystem>, only: u64) -> Result<()> {
+/// `closed` – to read only.
+pub fn mount_private(path: &str, fs: Box<dyn FileSystem>, only: u64, closed: bool) -> Result<()> {
     let _g = FsWrite::lock();
     let path = normalize("/", path);
     if only == 0 || path == "/" || mounts().iter().any(|m| m.path == path) || protects_locked(&path) {
         return Err(FsError::Busy);
     }
-    mounts().push(Mount { path, fs, users: Arc::new(AtomicUsize::new(0)), only });
+    mounts().push(Mount { path, fs, users: Arc::new(AtomicUsize::new(0)), only, closed });
     Ok(())
 }
 
@@ -784,7 +813,7 @@ pub fn mounted_disk(path: &str) -> Option<usize> {
 pub fn is_read_only(path: &str) -> bool {
     let _g = FS_LOCK.read();
     match find_mount(path) {
-        Ok((i, _)) => mounts()[i].fs.read_only(),
+        Ok((i, _)) => mounts()[i].fs.read_only() || mounts()[i].closed_to_me(),
         Err(_) => false,
     }
 }
@@ -891,9 +920,7 @@ fn resolve<R>(path: &str, f: impl FnOnce(&mut dyn FileSystem, &str) -> Result<R>
 fn resolve_change<R>(path: &str, f: impl FnOnce(&mut dyn FileSystem, &str) -> Result<R>) -> Result<R> {
     let _g = FsWrite::lock();
     let (i, rel) = find_mount(path)?;
-    if is_reserved_rel(i, &rel) {
-        return Err(FsError::Reserved);
-    }
+    may_change(i, &rel)?;
     f(mounts()[i].fs.as_mut(), &rel)
 }
 
@@ -999,9 +1026,7 @@ pub fn remove_gated(path: &str, gate: impl FnOnce(&'static str) -> Result<()>) -
         return Err(FsError::Busy);
     }
     let (i, rel) = find_mount(path)?;
-    if is_reserved_rel(i, &rel) {
-        return Err(FsError::Reserved);
-    }
+    may_change(i, &rel)?;
     // Heap measurement: an unlink's sub-row by file system.
     #[cfg(selftest)]
     crate::memory::heapacct::note_fs(mounts()[i].fs.kind());
@@ -1049,6 +1074,7 @@ pub fn rename(from: &str, to: &str) -> Result<()> {
     if i != j {
         return Err(FsError::Unsupported);
     }
+    may_change(i, &rf)?;
     if let Some(c) = mounts()[i].fs.concurrent() {
         return c.rename(&rf, &rt);
     }
@@ -1059,10 +1085,9 @@ pub fn rename(from: &str, to: &str) -> Result<()> {
     if i != j || is_mount_point(&from) || is_mount_point(&to) {
         return Err(FsError::Unsupported);
     }
-    // The lock was let go in between: the reserved check again, under this one.
-    if is_reserved_rel(i, &rf) || is_reserved_rel(j, &rt) {
-        return Err(FsError::Reserved);
-    }
+    // The lock was let go in between: the checks again, under this one.
+    may_change(i, &rf)?;
+    may_change(j, &rt)?;
     mounts()[i].fs.rename(&rf, &rt)
 }
 
@@ -1091,8 +1116,8 @@ fn try_concurrent_change<R>(path: &str, f: impl FnOnce(&dyn ConcurrentFs, &str) 
         Err(e) => return Some(Err(e)),
     };
     let c = mounts()[i].fs.concurrent()?;
-    if is_reserved_rel(i, &rel) {
-        return Some(Err(FsError::Reserved));
+    if let Err(e) = may_change(i, &rel) {
+        return Some(Err(e));
     }
     Some(f(c, &rel))
 }
@@ -1266,6 +1291,16 @@ pub fn init() {
         mount_esp();
         return;
     }
+    // From a stick: no internal disk becomes /disk by itself, whatever is on it – the stick's own
+    // "DeSo system" does, once usbd brings the stick (block/usbdisk.rs).
+    crate::bootab::note_stick();
+    if crate::bootab::from_stick() {
+        crate::block::set_internal(0);
+        SYSTEM_DISK.store(usize::MAX, Ordering::SeqCst);
+        serial_println!("[FS] / = ramfs; started from a USB stick: /disk is the stick's \"DeSo system\", if it has one");
+        mount_esp();
+        return;
+    }
     // The internal disk (disk 0, registered by the PCI drivers before this point; never a USB
     // disk) – the one that keeps /disk when it holds DeSoFS.
     crate::block::set_internal(0);
@@ -1405,7 +1440,8 @@ pub fn esp_disk() -> Option<usize> {
 }
 
 /// The first "EFI System" partition (GPT) with FAT32 -> /esp.  On a
-/// real SSD it is read-only (writes are blocked by the block layer).
+/// real SSD it is read-only (writes are blocked by the block layer); for programs it always is,
+/// but for a running desoupdate (`Mount::closed`).
 pub fn mount_esp() -> Option<usize> {
     use crate::serial_println;
     if stat("/esp").is_ok() {
@@ -1432,6 +1468,12 @@ pub fn mount_esp() -> Option<usize> {
                 let _ = mkdir("/esp");
                 match mount("/esp", Box::new(fs)) {
                     Ok(()) => {
+                        {
+                            let _g = FsWrite::lock();
+                            if let Some(m) = mounts().iter_mut().find(|m| m.path == "/esp") {
+                                m.closed = true;
+                            }
+                        }
                         serial_println!("[FS] /esp = fat32 ({}){}", desc, if ro { ", read-only" } else { "" });
                         ESP_DISK.store(i, core::sync::atomic::Ordering::SeqCst);
                         return Some(i);

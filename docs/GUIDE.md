@@ -153,6 +153,8 @@ Installing on a disk, in QEMU from a stick image next to a disk with other syste
 ```bash
 ACCEL=kvm tests/install-test.sh            # INSTALL TEST: about 80 starts of QEMU, logs/test-install.log
 ACCEL=kvm tests/install-test.sh --mutants  # six broken rules must be caught, logs/test-install-mutants.log
+ACCEL=kvm tests/recovery-test.sh           # RECOVERY TEST: a harmed disk repaired from the stick, logs/test-recovery.log
+ACCEL=kvm tests/recovery-test.sh --mutants # five broken rules must be caught, logs/test-recovery-mutants.log
 ```
 
 ## Installing on a disk
@@ -182,6 +184,37 @@ how it works in QEMU, and how it will work later.
 
 A power loss during step 4 leaves either the old installation (nothing was erased yet) or a disk that does not start DeSo OS: start from the
 stick and run `desoinstall` again.
+
+## When DeSo OS does not start
+
+**Not on real hardware yet**, like installing. The order matters: first look, then copy, then repair.
+
+1. **Start from a DeSo OS stick**, best one no older than the system on the disk, made with `--with-disk` (it has room for your files:
+   `/disk` is then the stick's own, never the computer's; the FAT32 part of a stick is read-only in DeSo OS).
+2. **Look.** `desoinstall` lists the internal disks and says what is wrong with each. `disk` lists the partitions with their numbers –
+   `N` below is the number of "DeSo system" on the internal disk.
+3. **Copy what matters first**, if the volume still mounts – before any repair and before going back to a snapshot:
+
+   ```
+   desofs mount N
+   ls /desofs
+   cp /desofs/letters.txt /disk/letters.txt
+   sha256sum /desofs/letters.txt /disk/letters.txt
+   desofs unmount
+   ```
+
+   The two sums must be the same. If it does not mount, there is nothing to copy from: the steps below are then done without a copy.
+4. **The disk does not start** (the message "DSSEL: recovery", or the firmware finds nothing): `desoinstall --repair nvme0n1`. It makes
+   "DeSo boot" anew with the stick's kernel and does not touch your files. It shows the version on the stick and on the disk,
+   warns when the stick is older, and asks for the disk's name and `NAPRAW`. Cut short? Do it again.
+   - "this stick is too old for this disk": the files are in a newer format. Use a newer stick.
+   - "holds a file that is not DeSo OS's": something else lives on "DeSo boot"; move it away with the system it belongs to.
+5. **It starts, but files are missing or damaged**: `desofs check N` says what is wrong and changes nothing. Then one of:
+   - `desofs repair N yes` – one of the two states of the volume is damaged: back to the other one. The last changes may be lost;
+     without `yes` it says what it would do;
+   - `desofs snapshot list N`, then `desofs snapshot restore N <name> yes` – **every** file goes back to that moment.
+6. **Nothing helps** ("no superblock with a sound tree"): the files cannot be brought back with these tools. Install again
+   (`desoinstall nvme0n1`) – that erases everything.
 
 Stress test in QEMU (the same autostress as on real hardware, before writing a USB stick):
 

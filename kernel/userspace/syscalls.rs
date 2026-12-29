@@ -1853,9 +1853,9 @@ fn sys_sysctl(p: &mut Process, h: u64, op: u64, arg: u64, fd: u64, name_ptr: u64
         let caller = crate::sched::current_id();
         let from_init = caller == crate::userspace::procs::init_pid();
         let r = if crate::install::is_install_op(op) {
-            crate::install::sysctl(op, arg, caller, p.installer)
+            crate::install::sysctl(op, arg, caller, p.tool == super::process::Tool::Installer)
         } else {
-            crate::bootab::sysctl(op, arg, caller, from_init)
+            crate::bootab::sysctl(op, arg, caller, from_init, p.tool == super::process::Tool::Updater)
         };
         return match r {
             Ok(text) => {

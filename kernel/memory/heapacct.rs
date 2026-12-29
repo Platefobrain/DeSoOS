@@ -713,6 +713,7 @@ const SYSCTL_ACTIONS: [&str; crate::shell::SYSCTL_LAST as usize] = [
     "install_check",
     "install_begin",
     "install_end",
+    "install_repair_check",
 ];
 const UNLINK_FS: [&str; 4] = ["desofs", "ramfs", "fat32", "other"];
 const SUB_SYSCTL: usize = ROWS;

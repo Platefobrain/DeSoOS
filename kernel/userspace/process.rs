@@ -348,6 +348,14 @@ pub const ROLE_SERVICE: u8 = 1;
 /// Registers disks (BLK – usbd): ended last, after its volumes are unmounted.
 pub const ROLE_DISKS: u8 = 2;
 
+/// Which of the two programs with actions of their own a process was started from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    None,
+    Installer,
+    Updater,
+}
+
 pub struct Process {
     /// The kernel heap ticket of the syscall this process is in (heapgate.rs) – one task per
     /// process, so this is the task's ticket.  Some only inside a gated call (given back at
@@ -359,9 +367,10 @@ pub struct Process {
     pub w1_alloc_at_wake: Option<u64>,
     /// Child of init (shell, services) – may dip into the process reserve.
     pub(super) trusted: bool,
-    /// Started from the sealed /bin/desoinstall itself – the only program whose INSTALL_* actions
-    /// are heard (kernel/install.rs).  Set at the spawn, never inherited.
-    pub installer: bool,
+    /// Started from the sealed /bin/desoinstall or /bin/desoupdate itself – the only programs whose
+    /// INSTALL_* (kernel/install.rs) and BOOT_UPDATE_* (kernel/bootab.rs) actions are heard.  Set at
+    /// the spawn, never inherited.
+    pub tool: Tool,
     /// ROLE_PROGRAM / ROLE_SERVICE / ROLE_DISKS.
     pub(super) role: u8,
     /// File sandbox: no file system access by path (open, stat, readdir,
@@ -482,7 +491,7 @@ impl Process {
             child_gen: AtomicU64::new(0),
             key_decoder: SerialDecoder::new(),
             trusted: false,
-            installer: false,
+            tool: Tool::None,
             role: ROLE_PROGRAM,
             no_files: false,
         }

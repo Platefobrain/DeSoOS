@@ -16,7 +16,7 @@
 # uses the call with real values and fails otherwise) or "none: <why>".
 
 [abi]
-version = "1.4"
+version = "1.5"
 
 [[syscall]]
 number = 0
@@ -2350,6 +2350,17 @@ kernel = "crate::shell::SYSCTL_INSTALL_END"
 lib = true
 meaning = "installation: the files are written and checked, the disk starts DeSo OS"
 since = "1.4"
+status = "stable"
+
+[[const]]
+group = "sysctl"
+name = "SYSCTL_INSTALL_REPAIR_CHECK"
+type = "u64"
+value = 23
+kernel = "crate::shell::SYSCTL_INSTALL_REPAIR_CHECK"
+lib = true
+meaning = "installation: may the start of this disk be repaired; BEGIN and END then write \"DeSo boot\" alone"
+since = "1.5"
 status = "stable"
 
 [[const]]

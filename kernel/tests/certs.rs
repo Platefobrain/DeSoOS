@@ -106,15 +106,14 @@ pub fn self_test() {
     let data = crate::fs::read_file("/etc/certs/roots");
     check!(data.as_deref().ok() == Some(crate::initrd::ETC_CERTS_ROOTS), "/etc/certs/roots differs from the image");
     let data = data.unwrap_or_default();
-    for p in ["/etc/certs/roots", "/etc/certs", "/etc"] {
+    for p in ["/etc/certs/roots", "/etc/certs", "/etc", "/etc/services"] {
         check!(crate::fs::is_sealed(p), "{} is not sealed", p);
     }
-    check!(!crate::fs::is_sealed("/etc/services"), "/etc/services must stay writable");
     let r = desotls_tests::real_store(&data);
     check!(r.is_ok(), "the Mozilla store: {:?}", r.err());
     let (anchors, usable) = r.unwrap_or((0, 0));
     let tag = desotls::roots::Roots::parse(&data).map(|r| r.nss_tag).unwrap_or("?");
-    serial_println!("[CERT TEST] 2/6 /etc/certs/roots = the image's ({}, {} bytes): {} anchors, {} usable, sealed (file, /etc/certs, /etc); real chains against it PASS", tag, data.len(), anchors, usable);
+    serial_println!("[CERT TEST] 2/6 /etc/certs/roots = the image's ({}, {} bytes): {} anchors, {} usable, sealed (file, /etc/certs, /etc, /etc/services); real chains against it PASS", tag, data.len(), anchors, usable);
 
     // 3. The same in user space.
     let r = run("/bin/certtest", &["certtest"], 120_000);
@@ -156,7 +155,7 @@ pub fn self_test() {
     let mut hx = [0u8; 64];
     let hx = desocrypto::hex(&h, &mut hx).unwrap_or("");
     check!(out.contains(hx), "certtest saw another sha256: {:?}", out.trim());
-    serial_println!("[CERT TEST] 4/6 seal: {} attempts from a program refused (open for writing / truncate / create, unlink, mkdir, relative paths, '..', directory handles) and 15 from the kernel (write, truncate, remove, mkdir, create, rename from / to / into, mount over /etc and /etc/certs); /etc/services still writable; sha256 {} unchanged PASS", user_refused, &hx[..16]);
+    serial_println!("[CERT TEST] 4/6 seal: {} attempts from a program refused (open for writing / truncate / create, unlink, mkdir, relative paths, '..', directory handles) and 15 from the kernel (write, truncate, remove, mkdir, create, rename from / to / into, mount over /etc and /etc/certs); /etc/services sealed too; sha256 {} unchanged PASS", user_refused, &hx[..16]);
 
     // 5. The clock: the verdict rules on made-up readings, then the real one (QEMU: plausible)
     // and syscall 59 from a program.

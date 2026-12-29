@@ -1,9 +1,13 @@
 // desoinstall [disk] – DeSo OS from the USB stick onto an internal NVMe disk
-// (docs/ARCHITECTURE.md, "Installing"; docs/GUIDE.md, "Installing on a disk").
+// (docs/ARCHITECTURE.md, "Installing" and "Recovery"; docs/GUIDE.md, "Installing on a disk" and "When
+// DeSo OS does not start").
 //
 //   desoinstall            the internal disks and whether DeSo OS can go there (changes nothing)
 //   desoinstall nvme0n1    installs on that disk, into its two prepared partitions "DeSo boot" and
 //                          "DeSo system" – nothing else on the disk is written
+//   desoinstall --repair nvme0n1
+//                          the disk does not start any more: "DeSo boot" alone made anew with this
+//                          stick's kernel; the files on "DeSo system" are not touched
 //
 // 1. SYSCTL_INSTALL_CHECK: the kernel checks the disk and says what is on both partitions now;
 // 2. the signatures of the stick's kernel and selector (the key store /etc/desopkg/keys,
@@ -14,6 +18,10 @@
 // 5. the kernel into slots A and B, both signatures, the selector, STATE with both copies empty;
 //    flushed, read back piece by piece, compared (SHA-256 and length);
 // 6. SYSCTL_INSTALL_END: the kernel writes the valid STATE – only now the disk starts DeSo OS.
+// A repair goes the same way: 1. SYSCTL_INSTALL_REPAIR_CHECK (the old "DeSo boot" is then at /target to
+// read), 3. NAPRAW instead of USUN, 4. "DeSo boot" alone.  Before that question: the version of this
+// stick's kernel and of the ones in the slots (common/efiver.rs, only from a file whose signature is
+// good), and a warning when the stick's is the older one.
 // A power loss from 4 to 6 leaves a disk that starts nothing: start from the stick, install again.
 //
 // Only the shell gives this program the SYSCTL handle (slot 4), and the kernel hears these actions
@@ -38,6 +46,8 @@ mod slotsig;
 #[path = "../../common/bootstate.rs"]
 #[allow(dead_code)]
 mod bootstate;
+#[path = "../../common/efiver.rs"]
+mod efiver;
 
 use alloc::format;
 use alloc::string::String;
@@ -51,6 +61,8 @@ const EFI_MAX: usize = 64 * 1024 * 1024;
 const TARGET: &str = "/target";
 /// What has to be typed before anything is erased (no Polish letter: not every keyboard has them).
 const ERASE: &str = "USUN";
+/// The same before a repair.
+const REPAIR: &str = "NAPRAW";
 
 struct Fail(i32, String);
 
@@ -191,7 +203,10 @@ fn list() -> Result<(), Fail> {
     for d in &all {
         println!("{:<10} {}", d.name, d.about);
         match d.verdict.strip_prefix("no: ") {
-            None => println!("           can be installed on: desoinstall {}", d.name),
+            None => {
+                println!("           can be installed on: desoinstall {}", d.name);
+                println!("           DeSo OS is there and does not start: desoinstall --repair {} (keeps the files)", d.name);
+            }
             Some(why) => println!("           cannot be installed on: {}", why),
         }
     }
@@ -236,7 +251,41 @@ impl Typed {
     }
 }
 
-fn install(name: &str) -> Result<(), Fail> {
+/// The version of a kernel file already found signed.
+struct Version {
+    text: String,
+    /// Version, then the build time: two builds may have the same version.
+    order: ([u32; 3], u64),
+}
+
+fn version(efi: &[u8]) -> Option<Version> {
+    let (v, build) = efiver::read(efi)?;
+    Some(Version { text: format!("{} (build {})", v, build), order: (efiver::parts(v)?, build) })
+}
+
+/// The kernel in a slot of the disk's old "DeSo boot" (at /target now); None – no file, no good
+/// signature, no version in it.
+fn slot_version(slot: &str, keys: &[u8]) -> Option<Version> {
+    let efi = read_file(&format!("{}/EFI/DESO/{}.EFI", TARGET, slot), EFI_MAX).ok()?;
+    let sig = read_file(&format!("{}/EFI/DESO/{}.SIG", TARGET, slot), slotsig::MAX_SIG).ok()?;
+    slotsig::verify(&efi, &sig, keys).ok()?;
+    version(&efi)
+}
+
+/// What is on the disk now against what the stick brings, for the user to decide.
+fn compare(new: &Version, keys: &[u8]) {
+    let slots = [("A", slot_version("A", keys)), ("B", slot_version("B", keys))];
+    for (slot, v) in &slots {
+        println!("  on the disk, slot {}: {}", slot, v.as_ref().map_or("unknown", |v| v.text.as_str()));
+    }
+    if slots.iter().flat_map(|s| &s.1).any(|v| v.order > new.order) {
+        println!("WARNING: this stick is OLDER than the system on the disk. Files written by the newer one may not work - better use a newer stick.");
+    } else if slots.iter().any(|s| s.1.is_none()) {
+        println!("WARNING: the version of the system on the disk is not known - an older stick may not suit its files.");
+    }
+}
+
+fn install(name: &str, repair: bool) -> Result<(), Fail> {
     // Only typed answers count: no file or pipe instead of the keyboard.
     if !matches!(deso::handle_info(0), Ok((deso::KIND_CONSOLE, _))) {
         return fail(2, "the questions must be answered on the keyboard (no pipe, no file)");
@@ -246,7 +295,8 @@ fn install(name: &str) -> Result<(), Fail> {
         return fail(2, format!("{}: not an internal NVMe disk (desoinstall without a disk lists them)", name));
     };
     // 1. The disk.
-    let info = action(deso::SYSCTL_INSTALL_CHECK, number + 1).or_else(|e| fail(2, format!("{}: {} - nothing changed", name, e)))?;
+    let check = if repair { deso::SYSCTL_INSTALL_REPAIR_CHECK } else { deso::SYSCTL_INSTALL_CHECK };
+    let info = action(check, number + 1).or_else(|e| fail(2, format!("{}: {} - nothing changed", name, e)))?;
     let get = |key: &str| info.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(' ')).unwrap_or("");
     let stick = get("source");
     if get("name") != name || stick.is_empty() {
@@ -257,12 +307,32 @@ fn install(name: &str) -> Result<(), Fail> {
     let unchanged = |f: Fail| Fail(f.0, format!("{} - nothing changed", f.1));
     let (kernel, kernel_sig) = signed(&format!("{}/EFI/BOOT/BOOTX64.EFI", stick), &format!("{}/EFI/DESO/KERNEL.SIG", stick), &keys).map_err(unchanged)?;
     let (selector, _) = signed(&format!("{}/EFI/DESO/DSSEL.EFI", stick), &format!("{}/EFI/DESO/DSSEL.SIG", stick), &keys).map_err(unchanged)?;
+    // The kernel's checks of this disk are those of the kernel that runs now: it must be the one that
+    // is installed – the same build, not only the same version.
+    let Some(new) = version(&kernel) else {
+        return fail(2, "the stick's kernel has no version in it - make the stick again with make-usb.sh - nothing changed");
+    };
+    if get("running").split_once(' ').and_then(|(v, b)| Some((efiver::parts(v)?, b.parse().ok()?))) != Some(new.order) {
+        return fail(2, format!("the kernel on the stick ({}) is not the one running now - restart from this stick - nothing changed", new.text));
+    }
     // 3. The questions.
-    println!("DeSo OS is going to be installed on:");
+    if repair {
+        println!("The start of DeSo OS is going to be repaired on:");
+    } else {
+        println!("DeSo OS is going to be installed on:");
+    }
     println!("  {}: {}", name, get("disk"));
     println!("  \"DeSo boot\"   {}", get("boot"));
     println!("  \"DeSo system\" {}", get("system"));
-    println!("Only these two partitions are written. Everything on them will be erased.");
+    if repair {
+        println!("\"DeSo boot\" is made anew. \"DeSo system\" with your files is NOT touched.");
+    } else {
+        println!("Only these two partitions are written. Everything on them will be erased.");
+    }
+    println!("  kernel to install: {}", new.text);
+    if repair {
+        compare(&new, &keys);
+    }
     let mut typed = Typed(Vec::new());
     print!("Type the name of the disk to go on: ");
     if typed.line().as_deref() != Some(name) {
@@ -270,21 +340,30 @@ fn install(name: &str) -> Result<(), Fail> {
     }
     println!("Now on \"DeSo boot\":   {}", get("boot-found"));
     println!("Now on \"DeSo system\": {}", get("system-found"));
-    println!("All of it will be lost (also what is not recognised or not found: only a part of the partitions is looked at).");
-    print!("Type {} to erase both partitions and install: ", ERASE);
-    if typed.line().as_deref() != Some(ERASE) {
+    let word = if repair { REPAIR } else { ERASE };
+    if repair {
+        println!("Everything on \"DeSo boot\" will be lost; both slots get this stick's kernel.");
+        print!("Type {} to make \"DeSo boot\" anew: ", word);
+    } else {
+        println!("All of it will be lost (also what is not recognised or not found: only a part of the partitions is looked at).");
+        print!("Type {} to erase both partitions and install: ", word);
+    }
+    if typed.line().as_deref() != Some(word) {
         return fail(3, "not confirmed - nothing changed");
     }
     // 4. The partitions.
-    println!("desoinstall: preparing the partitions...");
+    println!("desoinstall: preparing {}...", if repair { "\"DeSo boot\"" } else { "the partitions" });
     let answer = action(deso::SYSCTL_INSTALL_BEGIN, number + 1).or_else(|e| fail(2, e))?;
     if answer != format!("target {}", TARGET) {
         return fail(2, format!("the kernel's answer: {:?}", answer));
     }
-    copy(&kernel, &kernel_sig, &selector).map_err(|f| Fail(f.0, format!("{} - {} starts nothing now: run desoinstall again", f.1, name)))?;
+    copy(&kernel, &kernel_sig, &selector).map_err(|f| Fail(f.0, format!("{} - {} starts nothing now: begin again", f.1, name)))?;
     // 6. The valid state, by the kernel.
-    let text = action(deso::SYSCTL_INSTALL_END, 0).or_else(|e| fail(4, format!("{} - {} may start nothing now: run desoinstall again", e, name)))?;
+    let text = action(deso::SYSCTL_INSTALL_END, 0).or_else(|e| fail(4, format!("{} - {} may start nothing now: begin again", e, name)))?;
     println!("desoinstall: done - {}", text);
+    if repair {
+        println!("If files are missing or damaged there, see 'desofs check' (docs/GUIDE.md, \"When DeSo OS does not start\").");
+    }
     println!("Restart without the stick (or choose the disk in the firmware's boot menu).");
     Ok(())
 }
@@ -338,8 +417,9 @@ fn main(args: deso::Args) -> i32 {
     }
     let r = match (args.get(1), args.get(2)) {
         (None, _) => list(),
-        (Some(d), None) if !d.starts_with('-') => install(d),
-        _ => fail(1, "usage: desoinstall [disk]"),
+        (Some(d), None) if !d.starts_with('-') => install(d, false),
+        (Some("--repair"), Some(d)) if !d.starts_with('-') && args.get(3).is_none() => install(d, true),
+        _ => fail(1, "usage: desoinstall [disk]  or  desoinstall --repair <disk>"),
     };
     match r {
         Ok(()) => 0,

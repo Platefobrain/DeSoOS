@@ -342,6 +342,42 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.95.4 — 2026-12-29
+
+**Status: recovery from the stick – `desoinstall --repair` makes the start of an installed disk anew and leaves the files alone; `desofs repair`
+and `snapshot restore` work from the stick on a locked disk; `/bin`, `/etc/services` and `/esp` closed to programs. ABI 1.5. QEMU only: writing to
+real SSDs is switched off, not run on real hardware.**
+
+### Tests
+
+In Claude's workspace (TCG, two cores), 2026-12-29:
+
+- `tests/recovery-test.sh`: **83/83** (81 starts, 894 s); `--mutants`: **5/5** (`repairall`, `grantstays`, `restorenoclaim`, `espopen`,
+  `binopen`).
+- `tests/install-test.sh`: **65/65** (83 starts, 965 s); `--mutants`: **6/6**.
+- `tests/update-test.sh`: **34/34**; `--mutants`: **4/4**.
+- `tests/test.sh`: **52/52** (TCG), short soak PASS; `tests/sdk-test.sh`: **18/18**; `tests/pkg-test.sh`: **7/7**.
+
+On Dawid's computer, 2026-12-29, everything at the first run:
+
+- `tests/recovery-test.sh` (KVM): **83/83** (81 starts, 530 s); `--mutants`: **5/5**.
+- `tests/install-test.sh` (KVM): **65/65** (83 starts, 592 s); `--mutants`: **6/6**.
+- `tests/update-test.sh` (KVM): **34/34**; `--mutants`: **4/4**.
+- `tests/test.sh`: TCG 916 s and KVM 701 s, **52/52** each, 455 tests, short soak PASS; `quota_ok=yes`, the clock 0 / -1 ms from the HPET.
+- `tests/mem-mutants.sh`: **19/19**; `tests/fs-mutants.sh`: **15/15** (KVM).
+- `tests/sdk-test.sh`: **18/18**; `tests/pkg-test.sh` (KVM): **7/7**.
+
+Not run for this version: `pkg-test.sh --mutants`.
+
+### Known
+
+- Not for real hardware yet (`REAL_NVME_GRANTS = false`); that is the next release, just before the first installation on a laptop.
+- `desofs snapshot create` and `delete` on an unmounted volume take no claim (docs/SECURITY.md 6).
+- Both superblocks of a DeSoFS damaged: nothing here brings the files back.
+- An older kernel is warned about, not refused. Kernels of v0.95.3 and before have no version in their file: "unknown".
+
+---
+
 ## v0.95.3 — 2026-12-25
 
 **Status: the installer – `desoinstall` puts DeSo OS from the USB stick into two prepared partitions of an NVMe disk; the installed

@@ -10,6 +10,8 @@
 pub const BLOCK: usize = 4096;
 pub const MAGIC: &[u8; 8] = b"DESOFS01";
 pub const VERSION: u32 = 1;
+/// `Superblock::parse`: a sound superblock of another format version.
+pub const UNKNOWN_VERSION: &str = "unknown format version";
 /// Blocks 0-15 are reserved (0 zero, 1-2 superblocks, 3-15 zero).
 pub const RESERVED: u64 = 16;
 pub const MIN_BLOCKS: u64 = 64;
@@ -98,7 +100,7 @@ impl Superblock {
             return Err("superblock checksum does not match");
         }
         if u32_at(b, 8) != VERSION {
-            return Err("unknown format version");
+            return Err(UNKNOWN_VERSION);
         }
         if u32_at(b, 12) != BLOCK as u32 {
             return Err("block size is not 4096");

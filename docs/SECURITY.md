@@ -130,13 +130,17 @@ another system writing to the partition – or an update is made of a file nobod
   signature is missing or wrong does not start – the other one does if it is good, otherwise recovery.
 - One update at a time; only the process that began it can finish it.
 - With two partitions of the start's GUID (a clone) the kernel writes to neither.
+- **No program writes to `/esp`** but the sealed `/bin/desoupdate`, and that only while its update runs (v0.95.4); each write asks
+  again. **Before, any program with access to the files could replace the selector there** – the one file whose signature nobody checks.
 
 **How it is tested.** UPDATE TEST (one changed byte, no signature file, a damaged signature, a shorter / longer file, a
 read error, several updates at once, a clone of the disk); mutant `nobootsig`.
 
 **Not covered.**
 - **Someone who can write the partition.** The selector lies next to the slots and Secure Boot is off: they can replace
-  it, and with it the check. The same holds for the state file. The check is against damage and mistakes.
+  it, and with it the check. The same holds for the state file. The check is against damage and mistakes. A program on DeSo OS cannot write there (above); another system
+  on the computer, or someone with the disk in their hands, can.
+- The user's own shell: `desofs format` of a partition of their choice is allowed to it.
 - An older kernel with a good signature is accepted (no protection against going back).
 
 ## 4. The installer erasing or damaging something else – v0.95.3
@@ -149,8 +153,7 @@ program that uses the installer's rights, another program writing at the same ti
   fault or one read error – nothing is written. The disk itself stays read-only, each write passes two range checks.
 - The user types the disk's name and then `USUN`, on the keyboard, after seeing what is on both partitions.
 - The kernel hears `INSTALL_*` only from the process it started from the sealed `/bin/desoinstall`; BEGIN only from the process that did
-  CHECK. The programs that get rights by their path (`desoinstall`, `desoupdate`, `init`, `sh`, `services`, `netconfig`) are sealed. **Before
-  v0.95.3 any program could replace `/bin/desoupdate` and get the SYSCTL handle at its next start from the shell.**
+  CHECK. All of `/bin` is sealed (section 5).
 - Both partitions are claimed for the whole installation; other writers get "busy".
 - The old boot state goes first, the new one is written last: never half an installation, never the old kernel without its `/disk`.
 
@@ -158,6 +161,31 @@ program that uses the installer's rights, another program writing at the same ti
 
 **Not covered.**
 - Real SSDs: writing to them is still switched off (`REAL_NVME_GRANTS`).
-- Driver programs (`usbd`, `netd`, `audiod`, `windowd`) in `/bin` are not sealed: a program with access to the files could replace one, and
-  init would start it with its device after a restart of that service.
 - A disk whose firmware lies about flushes.
+
+## 5. A program that takes the place of the system's own – v0.95.4
+
+**Threat.** The shell and init give rights by path: a driver gets its device, `/bin/desoupdate` the SYSCTL handle. A program that can write
+the file at that path, add a manifest to `/etc/services`, or put a new name into `/bin` (looked up before `/disk/bin`) gets them.
+
+**What stops it.** At boot the kernel seals every file of `/bin`, `/bin` itself, the manifests and `/etc/services`, like `/etc` before: nothing there
+can be changed, removed, replaced, covered by a mount or added until the next start, which writes them anew from the image. Before v0.95.3
+none of `/bin` was sealed, in v0.95.3 six programs; a manifest added to `/etc/services` counted as soon as init had died and was started again.
+
+**How it is tested.** INSTALL TEST (`live`: every program, every way), CERT TEST, SVC TEST; mutant `binopen`.
+
+**Not covered.** Programs on `/disk` have no owner: a program with access to the files can change another one in `/disk/bin` or a package's
+directory. Those get no rights from the system, only what the user who types their name has.
+
+## 6. A repair that damages what it should save – v0.95.4
+
+**Threat.** `desoinstall --repair` touches the files, an old stick puts back a kernel that does not know the disk's format, a `desofs repair` or
+`snapshot restore` leaves the disk open for writing, or another program writes to the partition while it runs.
+
+**What stops it.** A repair of the start is given writes to "DeSo boot" alone; a DeSoFS of an unknown format is refused, an older kernel
+warned about; the writes for files are given for one operation, inside its claim (ARCHITECTURE, "Recovery").
+
+**How it is tested.** RECOVERY TEST; mutants `repairall`, `grantstays`, `restorenoclaim`.
+
+**Not covered.** `desofs snapshot create` and `delete` on an unmounted volume take no claim: two such commands at the same moment from two
+shells are not kept apart. An older kernel is a warning, not a refusal.

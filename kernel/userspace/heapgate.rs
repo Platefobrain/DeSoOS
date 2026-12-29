@@ -89,13 +89,14 @@ pub fn sysctl_need(op: u64, arg: u64) -> Need {
         SYSCTL_DESOFS_INFO | SYSCTL_DESOFS_CHECK | SYSCTL_SNAPSHOT_LIST => 256,
         SYSCTL_DESOFS_FORMAT | SYSCTL_DESOFS_MOUNT | SYSCTL_SNAPSHOT_MOUNT | SYSCTL_SNAPSHOT_DELETE => 256,
         SYSCTL_SNAPSHOT_RESTORE => 448,
-        SYSCTL_DESOFS_REPAIR => 64,
+        // The strict check of a partition table on top (a "DeSo system" repaired from the stick).
+        SYSCTL_DESOFS_REPAIR => 128,
         SYSCTL_SNAPSHOT_CREATE => 32,
         SYSCTL_STRESS | SYSCTL_SYNC | SYSCTL_DESOFS_UNMOUNT => 16,
         // A/B start: 8 KiB of state read, two FAT32 lookups, the text to a pipe.
         SYSCTL_BOOT_OK | SYSCTL_BOOT_UPDATE_BEGIN | SYSCTL_BOOT_UPDATE_END => 32,
         // The installer: a look at the disk like `desofs info`, both formats; END like the A/B ones.
-        SYSCTL_INSTALL_CHECK | SYSCTL_INSTALL_BEGIN => 256,
+        SYSCTL_INSTALL_CHECK | SYSCTL_INSTALL_REPAIR_CHECK | SYSCTL_INSTALL_BEGIN => 256,
         SYSCTL_INSTALL_END => 64,
         SYSCTL_RAMDISK if (1..=crate::block::RAM_DISK_MAX_MIB).contains(&arg) => ramdisk_kib(arg),
         // reboot, halt (they do not come back), and anything refused before it runs.

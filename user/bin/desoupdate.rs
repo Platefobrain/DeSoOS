@@ -14,7 +14,8 @@
 // A power loss anywhere in 2–4 leaves the slot "being written": never started, the running
 // slot stays the active one; desoupdate starts again from the beginning.
 //
-// Only the shell gives this program the SYSCTL handle (slot 4).  Exit codes: 0 done, 1 usage,
+// Only the shell gives this program the SYSCTL handle (slot 4), and the kernel hears BEGIN and END only
+// from the sealed /bin/desoupdate: from BEGIN to END it is the one program that may write to /esp.  Exit codes: 0 done, 1 usage,
 // 2 refused (signature, not an A/B start, the state), 4 disk.
 #![no_std]
 #![no_main]
@@ -64,7 +65,8 @@ fn fail<T>(code: i32, msg: impl Into<String>) -> Result<T, Fail> {
 /// waits for ever (tests/update-test.sh kills QEMU then: a power loss at that moment); "badsig" – a byte of the file changed after
 /// it was read (the signature must refuse it); "badback" – a byte of the written slot file
 /// changed before it is read back (the read-back must refuse it); "backshort" / "backlong" – the
-/// written file one byte shorter / longer; "backerr" – the read-back's reads fail.
+/// written file one byte shorter / longer; "backerr" – the read-back's reads fail; "late" – a write
+/// through a handle from before the end of the update, after it (the kernel must refuse it).
 #[cfg(selftest)]
 fn test_mode() -> String {
     pkgstate::read_file("/tmp/desoupdate-stop", 16).ok().and_then(|b| core::str::from_utf8(&b).ok().map(|s| String::from(s.trim()))).unwrap_or_default()
@@ -218,18 +220,19 @@ fn run(efi_path: &str, sig_path: &str) -> Result<(), Fail> {
     sync()?;
     stop_point("S4");
     // 5. Tried at the next start.
+    let late = if test_mode() == "late" { deso::open(&file, deso::O_WRITE) } else { -1 };
     let text = action(deso::SYSCTL_BOOT_UPDATE_END, n).or_else(|(rc, t)| fail(2, format!("refused: {} ({})", t, deso::strerror(rc))))?;
     stop_point("S5");
+    if late >= 0 {
+        println!("late write: {}", if deso::write(late as u64, b"MZ") < 0 { "refused" } else { "WENT THROUGH" });
+        deso::close(late as u64);
+    }
     println!("desoupdate: {}", text);
     Ok(())
 }
 
 fn main(args: deso::Args) -> i32 {
     let (efi, sig) = match (args.get(1), args.get(2), args.get(3)) {
-        (Some("--target"), _, _) => {
-            eprintln!("desoupdate: --target (repairing another disk from the stick) comes with recovery - not in this version");
-            return 1;
-        }
         (Some(e), Some(s), None) => (e, s),
         _ => {
             eprintln!("usage: desoupdate <kernel.EFI> <kernel.SIG>");

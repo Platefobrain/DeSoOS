@@ -301,11 +301,15 @@ pub fn exec(path: &str, args: &[&str], cwd: &str, opts: &SpawnOptions) -> Result
     spawn_elf(name, &bytes, args, cwd, opts).map_err(ExecError::Load)
 }
 
-/// `path` is the installer itself: the very file the kernel put into /bin and sealed at the start
-/// (nothing replaces it or covers it) – not a copy, not another file of that name.
-fn is_installer(path: &str) -> bool {
-    const INSTALLER: &str = "/bin/desoinstall";
-    crate::fs::normalize("/", path) == INSTALLER && crate::fs::is_sealed(INSTALLER)
+/// `path` is the installer or the updater itself: the very file the kernel put into /bin and sealed
+/// at the start (nothing replaces it or covers it) – not a copy, not another file of that name.
+fn tool_of(path: &str) -> process::Tool {
+    let path = crate::fs::normalize("/", path);
+    match path.as_str() {
+        "/bin/desoinstall" if crate::fs::is_sealed(&path) => process::Tool::Installer,
+        "/bin/desoupdate" if crate::fs::is_sealed(&path) => process::Tool::Updater,
+        _ => process::Tool::None,
+    }
 }
 
 /// A program file read into physical frames, a page each – never one big heap buffer (a
@@ -429,7 +433,7 @@ pub fn spawn_child(
     child.stdout = parent.stdout.clone();
     child.ppid.store(parent_pid, Ordering::SeqCst);
     child.trusted = parent_pid == procs::init_pid();
-    child.installer = is_installer(path);
+    child.tool = tool_of(path);
     // Before the child becomes visible (the parent's on_exit checks this).
     parent.has_children.store(true, Ordering::SeqCst);
     child.role = fds.iter().flatten().fold(process::ROLE_PROGRAM, |r, h| match h.obj {

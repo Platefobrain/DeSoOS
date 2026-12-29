@@ -907,11 +907,12 @@ execute `hlt`.
   parent disk, always in that order; `partitions_of` takes no disk locks. Disks can be removed; a block-layer
   number returns to the pool only after unmount, and `sdX` names keep increasing and are never reused.
 - **Sealed nodes** (ramfs, v0.74.0): at boot the kernel writes the trusted CA store `/etc/certs/roots` and seals it,
-  `/etc/certs` and `/etc` (`fs::seal`, no unsealing). A sealed file cannot be written, truncated, replaced or removed
+  `/etc/certs` and `/etc` (`fs::seal`, no unsealing); since v0.95.4 also every program in `/bin`, `/bin` itself,
+  the service manifests and `/etc/services` (`kernel/initrd.rs`). A sealed file cannot be written, truncated, replaced or removed
   (also through an `Arc` taken before), a sealed directory gets no new entry and loses none, a directory holding
   anything sealed cannot be removed; the VFS refuses opening such a file for writing, renaming from, to or into a
   sealed place and mounting over it. Everyone gets `FsError::Immutable` / `ERROR_NOT_PERMITTED` – programs and the
-  kernel's own shell; `/etc/services` (not sealed) stays writable. The check is in ramfs itself, under the same locks
+  kernel's own shell. The check is in ramfs itself, under the same locks
   as the change, not in a syscall – every path to a change goes through it.
 - `desofs` works in the shell started by init (sysctl, `SYSCTL` handle). Raw disk writes (`disk read/write`) and
   asm test programs (`run`) are available only in the kernel emergency shell; `/bin/sh` answers "only in the kernel
@@ -1104,7 +1105,7 @@ When the last `DEVICE` handle disappears (process exit, close), the kernel, in t
 ### Service manager in init
 
 - **Manifests:** init reads `/etc/services/*.svc` once at its start (built into the kernel image from
-  `user/etc/services/`, written to ramfs at boot – a file changed later has no effect: init does not read it again, and every boot writes the files anew from the image). A manifest says
+  `user/etc/services/`, written to ramfs at boot and sealed there: init started again after its death reads them anew, and must find only the image's). A manifest says
   exactly what a service gets – nothing is given by program name any more:
 
   ```
@@ -1470,6 +1471,10 @@ then the old or the new version (USB WRITE TEST 3/3).
 **Who gets /disk** (a *candidate* = a USB disk instance + a "DeSo system" partition with a DeSoFS marker in either
 superblock):
 0. in an installed system (an A/B start) no stick ever gets /disk ("Installing" below);
+0. **a system started from a USB stick** (the start's partition is on none of the internal disks): the "DeSo system" of that
+   very stick, also when the internal disk holds DeSoFS – `/disk` always comes from the medium the system started from. The internal
+   volume is mounted by hand (`desofs mount`, at `/desofs`), never as `/disk`: a stick without a "DeSo system" gives no
+   `/disk` on such a computer. Two sticks with the start's GUID – none;
 1. the **internal disk** – the first disk registered before the file systems start (PCI: virtio-blk, then NVMe),
    remembered by its identity, never by number (a USB disk that later gets number 0 is never it) – keeps /disk when it
    holds a recognised DeSoFS (a marker in either superblock, even with a bad checksum, or a "DeSo system"
@@ -2526,7 +2531,8 @@ and `dcp` show who. The kernel shell moves its directory to "/" only after a suc
   the volume read-only. Refused while the snapshot is mounted as a view (`VIEWS` counter per disk and entry).
 - **Restore**: one commit whose live entry is a copy of the snapshot's; every snapshot (newer ones too) stays;
   `used_blocks` lowered by what only the old live state held; then R3 as for delete – the old live state stays
-  reserved while the previous superblock reaches it. Only on an unmounted disk, with "yes".
+  reserved while the previous superblock reaches it. Only on an unmounted disk, with "yes", which it holds for itself
+  meanwhile (`block::claim`).
 - **View** (`Volume::mount_snapshot`, `desofs snapshot mount` → `/snap/<name>`): a read-only `Volume` whose live
   root is the snapshot's entry; no allocator use, writes refused; counts as a mounted volume (check, repair, format
   refuse) and holds the snapshot against delete. `desofs unmount` takes views down too.
@@ -2865,7 +2871,7 @@ not ours, and with two partitions of the same GUID (a cloned disk) neither is us
 | Action | Who | What |
 |---|---|---|
 | `SYSCTL_BOOT_OK` | init only (`ERROR_ACCESS_DENIED` otherwise), once every service it started has run 10 s without a restart (`BOOT_OK_STABLE_MS`) and answers now: a right heartbeat answer at most two periods old, no miss (`Beat::fresh`), at least one service running | the start's partition, generation and slot must match the state (else refused): the trial becomes the active slot; on a start that is not A/B, or with nothing to confirm, nothing happens |
-| `SYSCTL_BOOT_UPDATE_BEGIN` | `desoupdate` | the other slot marked "being written" (the trial dropped); the text says which. The update belongs to this process; another one is refused (`ERROR_ACCESS_DENIED`) until END or this process's end |
+| `SYSCTL_BOOT_UPDATE_BEGIN` | the sealed `/bin/desoupdate` (`Process::tool`), nobody else | the other slot marked "being written" (the trial dropped); the text says which. The update belongs to this process; another one is refused (`ERROR_ACCESS_DENIED`) until END or this process's end |
 | `SYSCTL_BOOT_UPDATE_END` | the process that began it, `arg` = that slot | good, tried at the next start |
 
 init asks for `SYSCTL_BOOT_OK` once, unless the answer is an error that may pass (no pipe, `ERROR_OUT_OF_MEMORY`,
@@ -2881,6 +2887,14 @@ after its last write; after a power loss there is none, and an unfinished slot i
 the signature first (the slot file's own domain line – an index signature never passes for a kernel), then BEGIN, the
 file written, flushed, read back in pieces and compared (length and SHA-256; a read error is a failure), the signature file, flushed, then END. A power loss anywhere
 before END leaves the slot "being written" – never started; the running slot stays active.
+
+**`/esp` is read-only for programs** (`Mount::closed`): opening for writing, creating, removing, renaming and every single
+write are refused (`ERROR_READ_ONLY`) unless the process is the one whose update is running, from BEGIN to END or its end. Asked at
+each change, so a handle opened during an update is worth nothing after it. The selector on that partition has no signature
+check above it – this is what keeps a program from replacing it. The kernel writes STATE past the file system, as before.
+
+**The version of a kernel** is in its file: a PE section `.dsver` (`common/efiver.rs`, written by DSB) with `version=` and
+`build=` (the build time – two builds may share a version). The signature of the file covers it.
 
 **Tests**: UPDATE TEST (`tests/update-test.sh`, 34 checks on a disk image from `tools/mkab.py`, QEMU started again and
 again): update, trial, confirmation by init, a trial that never confirms rejected, a damaged signature, a read-back that
@@ -2902,9 +2916,8 @@ holds, formats and writes the boot state; the program checks signatures, asks an
 which disk is the stick.
 
 **Three sysctl actions** (ABI 1.4): `INSTALL_CHECK`, `INSTALL_BEGIN`, `INSTALL_END`. They are heard only from a process the
-kernel itself started from `/bin/desoinstall` (`Process::installer`, set at the spawn, not inherited), and that file is
-sealed like `/etc`: nobody can change, remove or replace it. The SYSCTL handle alone is not enough. Sealed the same way: every
-program the shell or init gives rights to by its path (`desoupdate`, `init`, `sh`, `services`, `netconfig`).
+kernel itself started from `/bin/desoinstall` (`Process::tool`, set at the spawn, not inherited), and that file is
+sealed, like all of `/bin`: nobody can change, remove or replace it. The SYSCTL handle alone is not enough.
 
 **CHECK** – every refusal leaves the disk as it was:
 - started from the stick, and the target is an NVMe disk that is not the stick;
@@ -2913,11 +2926,12 @@ program the shell or init gives rights to by its path (`desoupdate`, `init`, `sh
   common sector;
 - exactly one "DeSo boot" and one "DeSo system" (name **and** type), of the right size, on no other internal disk;
 - nobody uses them (a mounted volume without users is unmounted by BEGIN);
-- "DeSo boot" holds no file that is not DeSo OS's;
+- "DeSo boot" holds no file that is not DeSo OS's; a FAT32 whose directories cannot be read is refused too – such files cannot be
+  ruled out (a partition without any FAT32, as after an installation cut short, is no obstacle);
 - **no read error** anywhere on the way: each disk counts its failed reads, so an error counts even where the file
   system code took it for "nothing there".
 
-It also says what is there now: a DeSoFS with its files, a damaged one, an old installation, unrecognised data, nothing found.
+It also says what is there now: a DeSoFS with its files, a damaged one, an old installation, unrecognised data, or nothing at the start and the end (the middle is not looked at).
 
 **The questions** – both, always, on the keyboard (no option, no pipe): the disk's name, then `USUN`.
 
@@ -2925,7 +2939,7 @@ It also says what is there now: a DeSoFS with its files, a damaged one, an old i
 other write, flush, format, repair or mount reaches them, nor a write to the whole disk inside them (`part_claimed`). Then, in this order:
 
 1. the old boot state is cleared: the older copy of STATE, flushed, then the current one, flushed, read back (no STATE there – the
-   FAT32 boot sectors instead). An error here ends the installation with nothing else written;
+   FAT32 boot sector and its copy instead, both read back). An error here ends the installation with nothing else written;
 2. "DeSo boot" is formatted (FAT32, 4 KiB clusters on 4 KiB boundaries of the disk), "DeSo system" too (DeSoFS);
 3. "DeSo boot" is mounted at `/target` for the installer's process alone (`fs::mount_private`).
 
@@ -2944,10 +2958,42 @@ permission to write are gone.
 **The installed system** (an A/B start, `fs::init_installed`): `/disk` is the one "DeSo system" partition of **the disk it
 started from**. None or two of them there – no `/disk`, with the reason in the log; never another disk's.
 
+## Recovery
+
+Everything from the stick; plan: `claude/V0954-PLAN-ver2.md`. For people: docs/GUIDE.md, "When DeSo OS does not start".
+
+**The disk does not start – `desoinstall --repair <disk>`**: STATE, a slot, the selector or the whole FAT32 damaged, one answer for
+all of them: "DeSo boot" is made anew, exactly as an installation makes it, with the stick's kernel in both slots.
+
+- `INSTALL_REPAIR_CHECK` (ABI 1.5) does the checks of an installation, then mounts the old "DeSo boot" at `/target` for this process, to
+  read. The program shows the version of the stick's kernel and of each slot (only from a file with a good signature, else
+  "unknown") and warns when the stick is the older one or that is not known.
+- Refused when a sound superblock of the "DeSo system" says a format version or a feature this kernel does not know
+  (`desofs::too_new`): the repaired system would start without `/disk`, or with a read-only one. That is asked of the kernel
+  that runs, so the kernel to install must be that one: version and build time of the file against `running` in the check's text.
+- The questions: the disk's name, then `NAPRAW`. BEGIN and END as in an installation, but "DeSo boot" alone is claimed and granted:
+  on a locked disk no write can reach "DeSo system", whatever goes wrong. A power loss: repair again.
+- Directories that cannot be read are no refusal here – they are what a repair is for; the user is told that somebody else's
+  file cannot be ruled out. A foreign file that can be seen is one.
+
+**Files damaged or lost** – the DeSoFS tools, on the unmounted "DeSo system": `desofs check`, `repair`, `snapshot restore`. On a locked
+disk nothing may be written when the system started from the stick, so `repair … yes` and `snapshot restore … yes` get a write grant
+for one operation (`grants::once`), always in this order: the partition claimed, the partition table checked, the grant, the work
+(its writes in the claim's name), the grant taken back, the claim let go – on every way out, a kill and an error too. There is no
+moment with the grant and without the claim. `snapshot restore` takes the claim on every disk since v0.95.4 (`desofs::restore`,
+`Volume::mount_held`); before, it only looked once whether the volume was mounted, and another process could have mounted or
+written it meanwhile. `desofs mount` from the stick stays read-only there – enough to copy files to the stick's `/disk`.
+`desofs format` gets no grant. With both superblocks damaged `repair` refuses and nothing here brings the files back.
+
+**Tests**: RECOVERY TEST (`tests/recovery-test.sh`): a disk installed by `desoinstall`, with files and a snapshot, harmed in every way
+above and repaired; versions, formats too new, refusals, a power loss at each step, everybody at the partition during a repair and
+a restore, `/esp`. `--mutants`: `repairall`, `grantstays`, `restorenoclaim`, `espopen`, `binopen`.
+
 ### Writing to an NVMe disk
 
 A real SSD is locked: read-only as a whole, always (`drivers/nvme.rs`). At most two of its partitions can be given writes
-(`block/grants.rs`): in an installed system its own "DeSo boot" and "DeSo system", during an installation the two confirmed ones.
+(`block/grants.rs`): in an installed system its own "DeSo boot" and "DeSo system", during an installation the two confirmed ones, during a
+repair "DeSo boot" alone, and for one `desofs repair` or `snapshot restore` "DeSo system" ("Recovery").
 Each time the strict table check comes first; one fault anywhere in the table and nothing is written to that disk (an installed system then
 runs with `/disk` read-only). Every write passes two range checks – the partition's and the driver's own list. No TRIM, Format or
 Sanitize is ever sent.

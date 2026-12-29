@@ -1938,6 +1938,7 @@ fn cmd_desofs(args: &str, out: &mut dyn Write, ctx: &mut Context) {
                 }
                 Ok(plan) => {
                     let _ = writeln!(out, "desofs repair: {}", plan);
+                    let _ = writeln!(out, "{}", COPY_FIRST);
                     let _ = writeln!(out, "To continue type: desofs repair {} yes", disk);
                 }
                 Err(e) if e == crate::fs::desofs::check::STOPPED => {
@@ -2140,6 +2141,9 @@ fn on_volume<T>(disk: usize, f: impl FnOnce(&mut crate::fs::desofs::vol::Volume)
     (f.take().unwrap())(&mut v)
 }
 
+/// Said before a repair or a restore begins.
+const COPY_FIRST: &str = "Copy important files first, if the volume still mounts: 'desofs mount', then cp to a stick's /disk.";
+
 /// `desofs snapshot create | list | mount | delete | restore`.
 fn cmd_snapshot(w: &[&str], out: &mut dyn Write, _ctx: &mut Context) {
     use crate::fs::desofs::vol::{valid_snapshot_name, Volume};
@@ -2207,10 +2211,11 @@ fn cmd_snapshot(w: &[&str], out: &mut dyn Write, _ctx: &mut Context) {
         "restore" if !yes => crate::fs::desofs::snapshot_usage(disk, false).and_then(|(_, list)| {
             let s = list.iter().find(|s| s.name == name).ok_or_else(|| alloc::format!("disk {} has no snapshot named {}", disk, name))?;
             let _ = writeln!(out, "This brings every file of disk {} back to snapshot {} (generation {}); changes made since are lost. Snapshots stay.", disk, name, s.created_gen);
+            let _ = writeln!(out, "{}", COPY_FIRST);
             let _ = writeln!(out, "To continue type: desofs snapshot restore {} {} yes", disk, name);
             Ok(())
         }),
-        _ => on_volume(disk, |v| v.snapshot_restore(name)).map(|_| {
+        _ => crate::fs::desofs::restore(disk, name).map(|_| {
             let _ = writeln!(out, "disk {}: back to snapshot {} - 'desofs mount {}' to use it", disk, name, disk);
         }),
     };
@@ -2251,16 +2256,18 @@ pub const SYSCTL_RAMDISK: u64 = 16;
 pub const SYSCTL_BOOT_OK: u64 = 17;
 pub const SYSCTL_BOOT_UPDATE_BEGIN: u64 = 18;
 pub const SYSCTL_BOOT_UPDATE_END: u64 = 19;
-/// Installation (20–22, kernel/install.rs – not through `sysctl` below, only for the sealed
+/// Installation (20–23, kernel/install.rs – not through `sysctl` below, only for the sealed
 /// /bin/desoinstall): CHECK – `arg` 0 = the internal disks, otherwise a disk number + 1 = may DeSo
 /// OS go there (nothing changed); BEGIN – that disk's two partitions held, invalidated, formatted;
-/// END – the files are there, the boot state written.
+/// END – the files are there, the boot state written.  REPAIR_CHECK instead of CHECK: BEGIN and END are
+/// a repair of the start – "DeSo boot" alone is made anew.
 pub const SYSCTL_INSTALL_CHECK: u64 = 20;
 pub const SYSCTL_INSTALL_BEGIN: u64 = 21;
 pub const SYSCTL_INSTALL_END: u64 = 22;
+pub const SYSCTL_INSTALL_REPAIR_CHECK: u64 = 23;
 /// The highest action number.
 #[cfg_attr(not(selftest), allow(dead_code))]
-pub const SYSCTL_LAST: u64 = SYSCTL_INSTALL_END;
+pub const SYSCTL_LAST: u64 = SYSCTL_INSTALL_REPAIR_CHECK;
 pub const SYSCTL_YES: u64 = 1 << 32;
 
 /// Whether action `op` takes a snapshot name.

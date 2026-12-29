@@ -792,6 +792,54 @@ pub(crate) fn claim_disk(disk: usize) -> Result<crate::block::Claim, String> {
     }
 }
 
+/// `desofs snapshot restore`: the disk is ours from before the first look to the last write – nobody
+/// mounts, checks, formats or writes it meanwhile, not even through the disk its partition lies on.
+/// A "DeSo system" of a locked disk gets its writes for exactly this long (block/grants.rs).
+pub fn restore(disk: usize, name: &str) -> Result<(), String> {
+    #[cfg(not(install_mutant = "restorenoclaim"))]
+    let claim = claim_disk(disk)?;
+    let _grant = crate::block::grants::once(disk)?;
+    #[cfg(not(install_mutant = "restorenoclaim"))]
+    let mut v = vol::Volume::mount_held(&claim)?;
+    #[cfg(install_mutant = "restorenoclaim")]
+    let mut v = vol::Volume::mount(disk)?;
+    test_hold("restore");
+    v.snapshot_restore(name)
+    // Dropped from the last to the first: the volume, the grant, the claim.
+}
+
+/// RECOVERY TEST: "restore" / "repair" waits between its grant and its first write as long as this
+/// file is there, and says so in /tmp/desofs-held.
+#[cfg(selftest)]
+pub(crate) fn test_hold(what: &str) {
+    const HOLD: &str = "/tmp/desofs-hold";
+    if crate::fs::read_file(HOLD).is_ok_and(|b| b == what.as_bytes()) {
+        let _ = crate::fs::write_file("/tmp/desofs-held", what.as_bytes());
+        while crate::fs::stat(HOLD).is_ok() && !crate::sched::should_exit() {
+            crate::time::sleep_ms(20);
+        }
+    }
+}
+#[cfg(not(selftest))]
+pub(crate) fn test_hold(_what: &str) {}
+
+/// A sound superblock of this volume says that this system is too old for it: a format version or a
+/// feature it does not know (docs/desofs/FORMAT.md, §2).  Such a volume is not mounted, or only to
+/// read.  Damage never counts: the checksum comes first.
+pub fn too_new(index: usize) -> Option<&'static str> {
+    let dev = Dev::open(index).ok().filter(|d| d.blocks >= 3)?;
+    let mut b = alloc::vec![0u8; BLOCK];
+    (1..=2).find_map(|s| {
+        dev.read(s, &mut b).ok()?;
+        match Superblock::parse(&b) {
+            Err(w) if w == UNKNOWN_VERSION => Some(w),
+            Ok(sb) if sb.incompat != 0 => Some("unknown incompatible feature"),
+            Ok(sb) if sb.ro_compat != 0 => Some("unknown read-only-compatible feature"),
+            _ => None,
+        }
+    })
+}
+
 /// Is a DeSoFS volume of this disk mounted (a `Volume` alive)?  Disks numbered 64 and up
 /// are never tracked – treated as mounted, so nothing writes to them from here.
 pub fn is_mounted(disk: usize) -> bool {

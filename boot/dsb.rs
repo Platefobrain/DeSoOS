@@ -117,6 +117,26 @@ const DIRECT_MAP_TYPES: [u32; 11] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14];
 
 static KERNEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kernel.elf"));
 
+/// The version and the build time of the kernel in this file, in a PE section of their own
+/// (common/efiver.rs): what a repair compares before it puts this kernel on a disk.
+const VERSION_TEXT: &str = concat!("version=", env!("DESO_VERSION"), "\nbuild=", env!("DESO_BUILD_EPOCH"), "\n");
+#[used]
+#[unsafe(link_section = ".dsver")]
+static VERSION: [u8; efiver::MAX] = {
+    let t = VERSION_TEXT.as_bytes();
+    let mut b = [0u8; efiver::MAX];
+    let mut i = 0;
+    while i < t.len() {
+        b[i] = t[i];
+        i += 1;
+    }
+    b
+};
+
+#[path = "../common/efiver.rs"]
+#[allow(dead_code)]
+mod efiver;
+
 // ELF parser shared with the kernel (loading user programs).
 #[path = "../common/elf.rs"]
 mod elf;

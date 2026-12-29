@@ -1,4 +1,4 @@
-# DeSo OS <img src="https://img.shields.io/badge/version-0.95.3-1f6feb?style=for-the-badge" alt="Version 0.95.3">
+# DeSo OS <img src="https://img.shields.io/badge/version-0.95.4-1f6feb?style=for-the-badge" alt="Version 0.95.4">
 <p>
   Written from scratch in Rust: its own boot loader, kernel, file system, TCP/IP, TLS 1.3, authenticated time and a
   graphical desktop
@@ -46,7 +46,7 @@ It has been tested in QEMU and on a real 16-thread AMD laptop with xHCI USB, an 
 | Kernel | higher-half kernel, 4-level paging, NX / SMEP, preemptive SMP scheduler (up to 16 CPUs), ring 3 processes | [ARCHITECTURE](docs/ARCHITECTURE.md) |
 | IPC and services | handles, channels, shared memory; drivers run in user space, supervised by `init` (restart with backoff, a heartbeat for hung services, `services start` / `stop`) | [ARCHITECTURE](docs/ARCHITECTURE.md#user-space-services) |
 | Permissions (DCP) | a process may do exactly what its handles allow; file and network sandboxes | [ARCHITECTURE](docs/ARCHITECTURE.md#syscalls-and-handles) |
-| ABI | ABI 1.4 – every system call and constant written down and frozen (1.2: rename for programs; 1.3: the A/B start actions; 1.4: installation); an SDK for programs outside the repository | [abi/](docs/abi/README.md) |
+| ABI | ABI 1.5 – every system call and constant written down and frozen (1.2: rename for programs; 1.3: the A/B start actions; 1.4: installation; 1.5: repairing an installed system); an SDK for programs outside the repository | [abi/](docs/abi/README.md) |
 | GUI | a desktop with windows: the window service `windowd` in user space, Ctrl+Alt+F2 / F1 | [gui/](docs/gui/README.md) |
 | Sound | HD Audio driver `audiod` in user space (QEMU and Realtek ALC257 on real hardware); `tone`, `play`, `volume`, headphone jack detection, the "audio 1.0" protocol | [audio/](docs/audio/README.md) |
 | Files | VFS, ramfs, FAT32 and DeSoFS – its own copy-on-write file system with SHA-256 over every block, snapshots, atomic rename and safe file replacement (`write_atomic`) | [desofs/](docs/desofs/README.md) |
@@ -59,6 +59,7 @@ It has been tested in QEMU and on a real 16-thread AMD laptop with xHCI USB, an 
 | Packages | `desopkg` – signed programs from DecodeSoft's repository | [pkg/](docs/pkg/README.md) |
 | A/B start | two kernel slots on a "DeSo boot" partition: a new kernel (`desoupdate`, signed) is tried once and kept only when the system confirms it started well – otherwise the next start goes back by itself (tested in QEMU) | [ARCHITECTURE](docs/ARCHITECTURE.md#ab-start) |
 | Installing | `desoinstall`: from the USB stick onto an internal NVMe disk, into two prepared partitions and nothing else (QEMU only – writes to real SSDs are still switched off) | [GUIDE](docs/GUIDE.md#installing-on-a-disk) |
+| Recovery | a disk that does not start any more: `desoinstall --repair` from the stick makes the start anew and leaves the files alone; damaged files: `desofs check`, `repair`, snapshots (QEMU only) | [GUIDE](docs/GUIDE.md#when-deso-os-does-not-start) |
 | Kernel heap | every system call has a heap class; gated calls reserve their quota first, waiting calls hold none, every run is checked against the quotas – no program can use up the kernel heap | [SECURITY](docs/SECURITY.md) |
 | Tests | 52 self-test suites, 455 tests, stress and soak tests, in QEMU or on real hardware | [tests/](tests/README.md) |
 

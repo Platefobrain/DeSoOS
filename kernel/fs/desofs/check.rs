@@ -832,7 +832,7 @@ fn check_held(claim: &crate::block::Claim, progress: &mut dyn FnMut(u64, u64) ->
 /// `desofs repair <disk>`: `apply` false only says what would be done.  Ok: a message;
 /// Err: refused (nothing written) or a write failed (the good superblock untouched).
 pub fn repair(index: usize, apply: bool, progress: &mut dyn FnMut(u64, u64) -> bool) -> Res<String> {
-    if crate::block::is_read_only(index) {
+    if crate::block::is_read_only(index) && !crate::block::grants::once_possible(index) {
         return Err(String::from("the disk is read-only - nothing changed"));
     }
     if !super::has_marker(index) {
@@ -841,6 +841,9 @@ pub fn repair(index: usize, apply: bool, progress: &mut dyn FnMut(u64, u64) -> b
     // The disk is ours until the end; the whole check first – no write before it is finished
     // (a stop is possible only there, so "nothing was changed" is true).
     let claim = super::claim_disk(index)?;
+    // "DeSo system" of a locked disk: writes until this ends, however it ends.
+    let grant = if apply { crate::block::grants::once(index)? } else { None };
+    super::test_hold("repair");
     let rep = crate::sched::bkl::unlocked(|| check_claimed(&claim, progress))?;
     let good: Vec<usize> = (0..2).filter(|&s| rep.slots[s].sb_ok && rep.slots[s].tree == Some(Ok(())) && rep.slots[s].data_ok == Some(true)).collect();
     let sound_trees = (0..2).filter(|&s| rep.slots[s].sb_ok && rep.slots[s].tree == Some(Ok(()))).count();
@@ -886,6 +889,7 @@ pub fn repair(index: usize, apply: bool, progress: &mut dyn FnMut(u64, u64) -> b
     let sect = (BLOCK / crate::block::SECTOR_SIZE) as u64;
     claim.write((1 + bad as u64) * sect, &copy).map_err(|e| format!("write error ({}) - superblock {} untouched; run repair again", e, slot_name(g)))?;
     claim.flush().map_err(|e| format!("flush error ({}) - superblock {} untouched; run repair again", e, slot_name(g)))?;
+    drop(grant);
     drop(claim);
     let r = super::probe(index);
     if r.state != super::State::ReadWrite {

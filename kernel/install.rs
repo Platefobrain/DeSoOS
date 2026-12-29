@@ -1,10 +1,11 @@
-// The installation on an internal disk (docs/ARCHITECTURE.md, "Installing") – the kernel's part:
-// INSTALL_CHECK, INSTALL_BEGIN and INSTALL_END.  The program (user/bin/desoinstall.rs) checks the
-// signatures, asks the user and copies the files; the kernel alone decides which disk and which two
-// partitions, holds them, invalidates what was there, formats, and writes the valid boot state last.
+// The installation on an internal disk and the repair of its start (docs/ARCHITECTURE.md, "Installing",
+// "Recovery") – the kernel's part: INSTALL_CHECK or INSTALL_REPAIR_CHECK, INSTALL_BEGIN and INSTALL_END.
+// The program (user/bin/desoinstall.rs) checks the signatures, asks the user and copies the files; the
+// kernel alone decides which disk and which partitions, holds them, invalidates what was there, formats,
+// and writes the valid boot state last.
 //
-// Who may ask: only a process started from the sealed /bin/desoinstall (`Process::installer`, set at
-// its spawn) that also has the SYSCTL handle.  An installation belongs to the process that checked
+// Who may ask: only a process started from the sealed /bin/desoinstall (`Process::tool`, set at its
+// spawn) that also has the SYSCTL handle.  An installation belongs to the process that checked
 // the disk; when that process ends – finished, failed or killed – its hold is gone (`process_ended`).
 //
 // CHECK changes nothing.  BEGIN: both partitions claimed (block::claim – nobody else's write,
@@ -19,6 +20,12 @@
 // unmounted, the place of STATE checked, a valid copy written (generation 1, active A, both slots
 // good) – the last write of the installation.  So a power loss leaves the whole old system, the
 // whole new one, or a disk that starts nothing.
+//
+// A repair (REPAIR_CHECK instead of CHECK) is the same with "DeSo boot" alone: "DeSo system" is
+// neither claimed nor granted nor formatted – on a locked disk no write can reach it.  Between the
+// check and BEGIN "DeSo boot" is at TARGET to read, for the installer's process alone: it looks at
+// the versions of the old kernels.  Refused when the "DeSo system" is of a format this system does not
+// know: the kernel of this stick would start without /disk.
 
 use alloc::format;
 use alloc::string::String;
@@ -33,6 +40,7 @@ use crate::fs::{FileSystem, FileType, FsError};
 use crate::serial_println;
 
 pub const CHECK: u64 = crate::shell::SYSCTL_INSTALL_CHECK;
+pub const REPAIR_CHECK: u64 = crate::shell::SYSCTL_INSTALL_REPAIR_CHECK;
 pub const BEGIN: u64 = crate::shell::SYSCTL_INSTALL_BEGIN;
 pub const END: u64 = crate::shell::SYSCTL_INSTALL_END;
 
@@ -50,7 +58,7 @@ const LOOK: usize = 64 * 1024;
 
 /// Whether `op` is one of the installer's actions.
 pub fn is_install_op(op: u64) -> bool {
-    matches!(op, CHECK | BEGIN | END)
+    matches!(op, CHECK | REPAIR_CHECK | BEGIN | END)
 }
 
 /// One of the two partitions, as found in the table and registered as a disk.
@@ -69,16 +77,30 @@ struct Plan {
     uid: u64,
     boot: Part,
     system: Part,
+    /// Only the start is repaired: "DeSo boot" is made anew, "DeSo system" not touched.
+    repair: bool,
+}
+
+impl Plan {
+    /// The partitions that are held, granted and written.
+    fn written(&self) -> Vec<usize> {
+        if self.repair && !cfg!(install_mutant = "repairall") { vec![self.boot.index] } else { vec![self.boot.index, self.system.index] }
+    }
 }
 
 struct Session {
     /// The process that checked (and may begin and end).
     owner: u64,
     plan: Plan,
-    /// The claims, from BEGIN to the end: "DeSo boot", "DeSo system".
-    held: Option<[block::Claim; 2]>,
-    /// BEGIN went through: TARGET is mounted, END may come.
+    /// The claims, from BEGIN to the end: "DeSo boot", then "DeSo system" (not in a repair).
+    held: Option<Vec<block::Claim>>,
+    /// TARGET is mounted: to read after REPAIR_CHECK, to write after BEGIN.
+    target: bool,
+    /// BEGIN went through: END may come.
     begun: bool,
+    /// Read errors of "DeSo boot" at the check: one more while the program looked at it, and the
+    /// disk is not used.
+    errors: u64,
 }
 
 static SESSION: crate::sched::sync::Mutex<Option<Session>> = crate::sched::sync::Mutex::new_named("install", None);
@@ -224,19 +246,26 @@ fn foreign_file(fs: &mut Fat32) -> Result<Option<String>, FsError> {
     Ok(None)
 }
 
-/// What is on "DeSo boot" now; Err – files that are not ours.
-fn boot_contents(p: &Part, owner: u64) -> Res<String> {
-    let other = |p: &Part| match blank(p) {
-        Ok(true) => Ok(String::from("nothing found")),
+/// What `blank` can say about a partition without a file system we know.
+fn unknown_contents(p: &Part) -> Res<String> {
+    match blank(p) {
+        Ok(true) => Ok(String::from("nothing found at the start and end (the middle was not checked)")),
         Ok(false) => Ok(String::from("UNRECOGNISED DATA")),
         Err(e) => io(format!("read error: {}", e)),
-    };
-    let Ok(mut fs) = Fat32::open_for(p.index, owner) else { return other(p) };
+    }
+}
+
+/// What is on "DeSo boot" now; Err – files that are not ours, or directories that cannot be read
+/// to tell (a repair takes those: they are what it is for, and the user is told).
+fn boot_contents(p: &Part, owner: u64, repair: bool) -> Res<String> {
+    let Ok(mut fs) = Fat32::open_for(p.index, owner) else { return unknown_contents(p) };
     match foreign_file(&mut fs) {
         Ok(Some(f)) => no(format!("\"DeSo boot\" holds a file that is not DeSo OS's: {} - nothing is installed over it", f)),
         Ok(None) if fs.stat("/EFI/DESO").is_ok() => Ok(String::from("an old DeSo OS installation")),
         Ok(None) => Ok(String::from("an empty FAT32")),
-        Err(_) => other(p),
+        Err(FsError::Io(e)) => io(format!("read error: {}", e)),
+        Err(_) if repair => Ok(String::from("a DAMAGED FAT32 (files that are not DeSo OS's cannot be ruled out)")),
+        Err(e) => no(format!("the FAT32 of \"DeSo boot\" is damaged ({}): files that are not DeSo OS's cannot be ruled out - 'desoinstall --repair' if DeSo OS was installed here, otherwise format the partition with another system first", e)),
     }
 }
 
@@ -250,16 +279,12 @@ fn system_contents(p: &Part) -> Res<String> {
             Err(_) => String::from("a damaged DeSoFS"),
         });
     }
-    match blank(p) {
-        Ok(true) => Ok(String::from("nothing found")),
-        Ok(false) => Ok(String::from("UNRECOGNISED DATA")),
-        Err(e) => io(format!("read error: {}", e)),
-    }
+    unknown_contents(p)
 }
 
 /// Every check of `disk`; nothing is changed.  `held`: the claims of BEGIN on "DeSo boot" (0 before).
 /// Ok – the plan and what to tell the user.
-fn examine(disk: usize, held: u64) -> Res<(Plan, String)> {
+fn examine(disk: usize, held: u64, repair: bool) -> Res<(Plan, String)> {
     let (stick, mount) = source()?;
     if !internal_disks().contains(&disk) {
         return no("not an internal NVMe disk");
@@ -295,7 +320,11 @@ fn examine(disk: usize, held: u64) -> Res<(Plan, String)> {
     if held == 0 {
         for p in [&boot, &system] {
             if block::is_claimed(p.index) || block::is_claimed(disk) {
-                return busy(format!("{} is busy (being installed, checked or formatted)", name_of(p.index)));
+                return busy(format!("{} is busy (being installed, checked, repaired or formatted)", name_of(p.index)));
+            }
+            // A repair of the start leaves "DeSo system" alone: it may be mounted.
+            if repair && *p == system {
+                continue;
             }
             for m in crate::fs::mounts_of_disk(p.index) {
                 let users = crate::fs::mount_users(&m).unwrap_or(0);
@@ -307,7 +336,10 @@ fn examine(disk: usize, held: u64) -> Res<(Plan, String)> {
     }
     let parts = [boot.index, system.index];
     let before: u64 = parts.iter().map(|&p| block::read_errors(p)).sum();
-    let on_boot = boot_contents(&boot, held)?;
+    let on_boot = boot_contents(&boot, held, repair)?;
+    if let Some(why) = crate::fs::desofs::too_new(system.index).filter(|_| repair) {
+        return no(format!("this stick is too old for this disk: the DeSoFS on \"DeSo system\" has an {} - repair with a newer stick", why));
+    }
     let on_system = system_contents(&system)?;
     // The end of both partitions, also where the file system was recognised.
     for p in [&boot, &system] {
@@ -320,9 +352,10 @@ fn examine(disk: usize, held: u64) -> Res<(Plan, String)> {
     if parts.iter().map(|&p| block::read_errors(p)).sum::<u64>() != before || block::read_errors(disk) != errors {
         return io("read errors on this disk - it is not used");
     }
-    let plan = Plan { disk, uid, boot, system };
+    let plan = Plan { disk, uid, boot, system, repair };
     let line = |key: &str, p: &Part, found: &str| format!("{} {}, {} MiB\n{}-found {}\n", key, name_of(p.index), bytes(p) / MIB, key, found);
-    let text = format!("name {}\ndisk {}\nsource {}\n{}{}", name_of(disk), describe(disk), mount, line("boot", &boot, &on_boot), line("system", &system, &on_system));
+    let running = format!("{} {}", crate::shell::VERSION, crate::drivers::rtc::BUILD_EPOCH);
+    let text = format!("name {}\ndisk {}\nsource {}\nrunning {}\n{}{}", name_of(disk), describe(disk), mount, running, line("boot", &boot, &on_boot), line("system", &system, &on_system));
     Ok((plan, text))
 }
 
@@ -330,7 +363,7 @@ fn examine(disk: usize, held: u64) -> Res<(Plan, String)> {
 fn overview() -> String {
     let mut t = String::new();
     for d in internal_disks() {
-        let verdict = match examine(d, 0) {
+        let verdict = match examine(d, 0, false) {
             Ok(_) => String::from("yes"),
             Err((_, why)) => format!("no: {}", why),
         };
@@ -368,6 +401,7 @@ fn invalidate(boot: &Part, owner: u64) -> Res<()> {
                 return io("read errors on this disk");
             }
             // No STATE: the FAT32 boot sector and its copy, so that no firmware finds a program.
+            // Both read back: a disk may say "written" and keep the old bytes.
             let mut old = [0u8; SECTOR_SIZE];
             let e = |e| (crate::userspace::syscalls::ERROR_IO, format!("the old boot sector could not be cleared: {}", e));
             block::read(boot.index, 0, &mut old).map_err(e)?;
@@ -379,9 +413,15 @@ fn invalidate(boot: &Part, owner: u64) -> Res<()> {
                 block::write_for(boot.index, owner, at, &[0u8; SECTOR_SIZE]).map_err(e)?;
             }
             block::flush_for(boot.index, owner).map_err(e)?;
-            block::read(boot.index, 0, &mut old).map_err(e)?;
-            if old.iter().any(|&b| b != 0) {
-                return io("the old boot sector could not be cleared");
+            for at in [0, copy] {
+                block::read(boot.index, at, &mut old).map_err(e)?;
+                #[cfg(selftest)]
+                if at != 0 && TEST_OLD_COPY.load(Ordering::SeqCst) {
+                    old[0] = 0xEB;
+                }
+                if old.iter().any(|&b| b != 0) {
+                    return io(if at == 0 { "the old boot sector could not be cleared" } else { "the copy of the old boot sector could not be cleared" });
+                }
             }
         }
         test_stop("K3");
@@ -389,34 +429,41 @@ fn invalidate(boot: &Part, owner: u64) -> Res<()> {
     }
 }
 
-/// Everything BEGIN writes, both partitions held and granted.
-fn prepare(plan: &Plan, owners: [u64; 2], caller: u64) -> Res<()> {
+/// Everything BEGIN writes, the partitions held and granted (`owners`: one claim in a repair).
+fn prepare(plan: &Plan, owners: &[u64], caller: u64) -> Res<()> {
     invalidate(&plan.boot, owners[0])?;
     if let Err(e) = crate::fs::fat32::mkfs_for(plan.boot.index, owners[0], "DESOBOOT", false) {
-        return io(format!("formatting \"DeSo boot\": {} - the disk starts nothing now, install again", e));
+        return io(format!("formatting \"DeSo boot\": {} - the disk starts nothing now, begin again", e));
     }
     test_stop("K4");
+    let Some(&system) = owners.get(1) else { return mount_target(plan, owners[0], caller, false) };
     let params = crate::fs::desofs::format::Params {
         uuid: crate::fs::desofs::format::random_uuid(),
         time: crate::drivers::rtc::now().to_unix(),
         label: "DESO",
     };
-    if let Err(e) = crate::fs::desofs::format::format_held(plan.system.index, owners[1], &params) {
+    if let Err(e) = crate::fs::desofs::format::format_held(plan.system.index, system, &params) {
         return io(format!("formatting \"DeSo system\": {} - the disk starts nothing now, install again", e));
     }
     test_stop("K5");
-    let mounted = Fat32::open_for(plan.boot.index, owners[0]).and_then(|fs| crate::fs::mount_private(TARGET, alloc::boxed::Box::new(fs), caller));
+    mount_target(plan, owners[0], caller, false)
+}
+
+/// "DeSo boot" at TARGET for the installer's process alone; `closed` – to read.
+fn mount_target(plan: &Plan, owner: u64, caller: u64, closed: bool) -> Res<()> {
+    let mounted = Fat32::open_for(plan.boot.index, owner).and_then(|fs| crate::fs::mount_private(TARGET, alloc::boxed::Box::new(fs), caller, closed));
     mounted.or_else(|e| io(format!("{}: {}", TARGET, e)))
 }
 
 /// Lets go of everything an installation holds.
 fn release(s: &mut Session) {
-    if s.begun {
+    if s.target {
         let _ = crate::fs::unmount_lost(TARGET);
-        s.begun = false;
+        s.target = false;
     }
+    s.begun = false;
     if s.held.is_some() {
-        grants::take(s.plan.disk, &[s.plan.boot.index, s.plan.system.index]);
+        grants::take(s.plan.disk, &s.plan.written());
         s.held = None;
     }
 }
@@ -435,14 +482,22 @@ pub fn sysctl(op: u64, arg: u64, caller: u64, installer: bool) -> Res<String> {
     match op {
         // 0 – the list of disks, otherwise a disk number + 1.
         CHECK if arg == 0 => Ok(overview()),
-        CHECK => {
+        REPAIR_CHECK if arg == 0 => Err((ERROR_INVALID_ARGUMENT, String::from("which disk?"))),
+        CHECK | REPAIR_CHECK => {
             if session.as_ref().is_some_and(|s| s.held.is_some()) {
                 return busy("the installation has begun");
             }
+            if let Some(s) = session.as_mut() {
+                release(s);
+            }
             *session = None;
             OWNER.store(0, Ordering::SeqCst);
-            let (plan, text) = examine((arg - 1) as usize, 0)?;
-            *session = Some(Session { owner: caller, plan, held: None, begun: false });
+            let repair = op == REPAIR_CHECK;
+            let (plan, text) = examine((arg - 1) as usize, 0, repair)?;
+            let errors = block::read_errors(plan.boot.index);
+            // No FAT32 there, or a damaged one – then there is nothing to look at.
+            let target = repair && mount_target(&plan, 0, caller, true).is_ok();
+            *session = Some(Session { owner: caller, plan, held: None, target, begun: false, errors });
             OWNER.store(caller, Ordering::SeqCst);
             Ok(text)
         }
@@ -451,7 +506,12 @@ pub fn sysctl(op: u64, arg: u64, caller: u64, installer: bool) -> Res<String> {
                 return Err((ERROR_ACCESS_DENIED, String::from("this process has not checked this disk")));
             };
             let plan = s.plan;
-            let parts = [plan.boot.index, plan.system.index];
+            let parts = plan.written();
+            // The look at the old kernels is over.
+            release(s);
+            if block::read_errors(plan.boot.index) != s.errors {
+                return io("read errors on this disk - it is not used, nothing changed");
+            }
             // Old mounts nobody uses go (their buffers written: nothing of the old system is lost
             // if the checks below still refuse).
             for &p in &parts {
@@ -460,8 +520,11 @@ pub fn sysctl(op: u64, arg: u64, caller: u64, installer: bool) -> Res<String> {
             #[cfg(not(install_mutant = "noclaim"))]
             let owners = {
                 let take = |p| crate::fs::desofs::claim_disk(p).or_else(|e| busy(format!("{}: {}", name_of(p), e)));
-                let claims = [take(parts[0])?, take(parts[1])?];
-                let ids = [claims[0].id(), claims[1].id()];
+                let mut claims = Vec::new();
+                for &p in &parts {
+                    claims.push(take(p)?);
+                }
+                let ids: Vec<u64> = claims.iter().map(|c| c.id()).collect();
                 s.held = Some(claims);
                 ids
             };
@@ -470,26 +533,27 @@ pub fn sysctl(op: u64, arg: u64, caller: u64, installer: bool) -> Res<String> {
                 // The mutant holds two disks of its own instead of the partitions.
                 let own = || block::create_ram_disk(1).ok().and_then(|d| block::claim(d, None).ok());
                 let (Some(a), Some(b)) = (own(), own()) else { return busy("no memory") };
-                s.held = Some([a, b]);
-                [0, 0]
+                s.held = Some(vec![a, b]);
+                vec![0u64; parts.len()]
             };
             let r = (|| {
                 // A mount that slipped in before the claims shows here (fs::mount refuses later ones).
                 if parts.iter().any(|&p| !crate::fs::mounts_of_disk(p).is_empty()) {
                     return busy("a partition was mounted meanwhile");
                 }
-                let (now, _) = examine(plan.disk, owners[0].max(1))?;
+                let (now, _) = examine(plan.disk, owners[0].max(1), plan.repair)?;
                 if now != plan {
                     return no("the disk is not the one that was checked - nothing changed");
                 }
                 grants::give(plan.disk, &parts).or_else(|e| no(e))?;
                 serial_println!("[INSTALL] process {}: disk {} ({}), partitions {:?} held", caller, plan.disk, name_of(plan.disk), parts);
                 test_stop("K1");
-                prepare(&plan, owners, caller)
+                prepare(&plan, &owners, caller)
             })();
             match r {
                 Ok(()) => {
                     s.begun = true;
+                    s.target = true;
                     Ok(format!("target {}", TARGET))
                 }
                 Err((code, why)) => {
@@ -516,7 +580,7 @@ pub fn sysctl(op: u64, arg: u64, caller: u64, installer: bool) -> Res<String> {
             };
             let r = (|| {
                 crate::fs::unmount(TARGET).or_else(|e| io(format!("{}: {}", TARGET, e)))?;
-                s.begun = false;
+                (s.begun, s.target) = (false, false);
                 // Every file there, and STATE where it can be overwritten in place, both copies empty.
                 let mut fs = Fat32::open_for(boot, owner).or_else(|e| io(format!("\"DeSo boot\": {}", e)))?;
                 if let Some(f) = FILES.iter().find(|f| !fs.stat(f).is_ok_and(|m| m.kind == FileType::File && m.size > 0)) {
@@ -535,12 +599,12 @@ pub fn sysctl(op: u64, arg: u64, caller: u64, installer: bool) -> Res<String> {
                 }
             })();
             release(s);
-            let name = name_of(s.plan.disk);
+            let (name, repair) = (name_of(s.plan.disk), s.plan.repair);
             *session = None;
             OWNER.store(0, Ordering::SeqCst);
             match r {
                 Ok(()) => {
-                    serial_println!("[INSTALL] {} installed: STATE generation 1, active A", name);
+                    serial_println!("[INSTALL] {} {}: STATE generation 1, active A", name, if repair { "repaired (\"DeSo boot\" alone)" } else { "installed" });
                     test_stop("K7");
                     Ok(format!("{} starts DeSo OS now", name))
                 }
@@ -563,13 +627,17 @@ pub fn process_ended(id: u64) {
     let mut session = SESSION.lock();
     if let Some(s) = session.as_mut().filter(|s| s.owner == id) {
         if s.held.is_some() {
-            serial_println!("[INSTALL] process {} ended in the middle of an installation - {} starts nothing until it is installed again", id, name_of(s.plan.disk));
+            serial_println!("[INSTALL] process {} ended in the middle of an installation or a repair - {} starts nothing until that is done again", id, name_of(s.plan.disk));
         }
         release(s);
         *session = None;
         OWNER.store(0, Ordering::SeqCst);
     }
 }
+
+/// INSTALL TEST: the copy of the old boot sector reads back as if it were still there.
+#[cfg(selftest)]
+pub static TEST_OLD_COPY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// INSTALL TEST: the step at which the next installation loses its power (0 – none).
 #[cfg(selftest)]

@@ -14,12 +14,29 @@
 //   busy      desoinstall killed half-way: everything let go; then another one, held half-way
 //             while every other way of writing to its partitions is tried; then it goes on to its end
 //   stop X    a power loss at step X (K1–K7 in the kernel, P1 / P2 in the program)
+//   oldcopy   the copy of the old boot sector reads back unchanged: the installation ends there
+// RECOVERY TEST (tests/recovery-test.sh), from the stick next to a disk that was installed and then harmed:
+//   repair       desoinstall --repair with both right answers; what it said about the versions is logged
+//   tryrepair    the same – it must refuse, nothing changed
+//   nonapraw     the disk's name, then "naprawa": not confirmed
+//   repair stop X  a power loss at step X of a repair
+//   copy         the first half of `files`: mounted to read, a file copied to the stick's /disk
+//   nodisk       a stick without a "DeSo system": no /disk at all
+//   files        a damaged superblock, by the guide: mounted, a file copied to the stick's /disk,
+//                check, repair; nothing can be written to the disk before and after
+//   nofiles      both superblocks damaged: repair refuses
+//   restore      the snapshot "before" brought back
+//   held X       "repair" / "restore" of files held between its grant and its first write: everybody else
+//                at the partition; killed there; ended by an error – the grant gone every time
 // From the installed disk:
 //   first     slot A, /disk read-write from the disk started from; a write outside the two
 //             partitions refused by the partition and by the driver; a file written
 //   again     that file is there [with the stick connected /disk stays the disk's]
 //   gone      a new /disk: that file is not there
 //   other     "DeSo system" on another disk: /disk is still the start disk's
+//   seed      a file, a second one, the snapshot "before", the second file removed
+//   kept      the first file is there, the second not      restored   both are there
+//   esp       /esp closed to every program
 //   unsafe    the partition table is not sound: the system runs, nothing can be written to the disk
 
 use alloc::string::{String, ToString};
@@ -47,9 +64,6 @@ const MARK: &str = "/disk/install-mark";
 const ANSWERS: &str = "nvme0n1\nUSUN\n";
 const STOP: &str = "/tmp/desoinstall-stop";
 const HANG: &str = "/tmp/desoinstall-hang";
-/// The programs the kernel gives rights to by their path.
-const SEALED: [&str; 6] = ["/bin/desoinstall", "/bin/desoupdate", "/bin/init", "/bin/sh", "/bin/services", "/bin/netconfig"];
-
 fn wait_for(ms: u64, cond: impl Fn() -> bool) -> bool {
     let end = ticks() + ms;
     while !cond() {
@@ -185,7 +199,7 @@ fn live() -> Res<String> {
     drop(pin);
     // Who may ask: not a process of another program, with or without the handle.
     let disk = block::find(DISK).unwrap_or(0) as u64;
-    for (op, arg) in [(install::CHECK, 0), (install::CHECK, disk + 1), (install::BEGIN, disk + 1), (install::END, 0)] {
+    for (op, arg) in [(install::CHECK, 0), (install::CHECK, disk + 1), (install::REPAIR_CHECK, disk + 1), (install::BEGIN, disk + 1), (install::END, 0)] {
         let r = install::sysctl(op, arg, sched::current_id() as u64, false);
         check!(matches!(r, Err((ERROR_ACCESS_DENIED, _))), "INSTALL action {} from another program: {:?}", op, r);
     }
@@ -196,8 +210,10 @@ fn live() -> Res<String> {
     let id = exec("/tmp/desoinstall", &["desoinstall"], "/", &shell_opts("")).map_err(|_| String::from("cannot start the copy"))?;
     let t = finish(id, 30_000)?;
     check!(t.contains("only /bin/desoinstall installs"), "a copy with the SYSCTL handle was heard");
-    // The programs with rights stay what they are.
-    for p in SEALED {
+    // The programs stay what they are, and none is added.
+    for (name, _) in crate::initrd::FILES {
+        let p = alloc::format!("/bin/{}", name);
+        let p = p.as_str();
         let before = crate::fs::read_file(p).map_err(|e| alloc::format!("{}: {}", p, e))?;
         let tries = [
             ("write", crate::fs::write_file(p, b"x").is_err()),
@@ -213,10 +229,14 @@ fn live() -> Res<String> {
         check!(crate::fs::read_file(p).is_ok_and(|b| b == before), "{} changed", p);
     }
     check!(crate::fs::rename("/bin", "/bin2").is_err(), "/bin renamed");
+    check!(crate::fs::write_file("/bin/new", b"x").is_err() && crate::fs::mkdir("/bin/dir").is_err(), "something new in /bin");
+    check!(crate::fs::mount("/bin", alloc::boxed::Box::new(crate::fs::ramfs::RamFs::new())).is_err(), "something mounted over /bin");
+    shell("cp /bin/hello /bin/usbd\ncp /bin/hello /bin/new\nrm /bin/netd\ntouch /etc/services/new.svc\n")?;
+    check!(crate::fs::stat("/bin/new").is_err() && crate::fs::stat("/bin/netd").is_ok() && crate::fs::stat("/etc/services/new.svc").is_err(), "a program changed /bin or /etc/services");
     for p in [boot, system] {
         check!(!block::is_claimed(p), "disk {} claimed by a refused installation", p);
     }
-    Ok(String::from("wrong or missing answers, other targets, a pipe, a partition in use, other programs, copies: refused; the 6 programs of /bin with rights cannot be changed"))
+    Ok(String::from("wrong or missing answers, other targets, a pipe, a partition in use, other programs, copies: refused; no program of /bin can be changed, none added"))
 }
 
 /// Everything another process can do to the partitions while an installation holds them.
@@ -247,6 +267,156 @@ fn attack(boot: usize, system: usize) -> Res<()> {
     let t = shell("desoupdate /usb0/EFI/BOOT/BOOTX64.EFI /usb0/EFI/DESO/KERNEL.SIG\n")?;
     check!(t.contains("not an A/B start"), "desoupdate during an installation: no refusal");
     Ok(())
+}
+
+/// "DeSo system" while `desofs repair` or `snapshot restore` works on it with its writes granted.
+fn attack_files(system: usize) -> Res<()> {
+    let disk = block::find(DISK).ok_or("no disk")?;
+    no_write(system, "while its files are repaired")?;
+    let start = block::partition_id(system).map(|i| i.2).unwrap_or(0);
+    check!(block::write(disk, start + 8, &[0x55; 512]).is_err(), "a write to the whole disk reached it");
+    let m = crate::fs::mount_disk(system, "/m");
+    check!(matches!(m, DiskMount::Nothing(_)), "it was mounted: {:?}", m);
+    for cmd in ["format {} yes", "repair {} yes", "snapshot restore {} before yes", "mount {}"] {
+        let cmd = cmd.replace("{}", &system.to_string());
+        let t = shell(&alloc::format!("desofs {}\n", cmd))?;
+        check!(["busy", "being checked", "in use by another disk"].iter().any(|w| t.contains(w)), "desofs {} went through", cmd);
+    }
+    check!(crate::fs::mounts_of_disk(system).is_empty(), "it is mounted");
+    for option in ["", "--repair "] {
+        let t = shell(&alloc::format!("desoinstall {}{}\nnvme0n1\nUSUN\n", option, DISK))?;
+        check!(t.contains("is busy") && !t.contains("preparing"), "desoinstall {}: no refusal", option);
+    }
+    Ok(())
+}
+
+/// Nothing is left of a repair or a restore of files: not its claim, not its grant.
+fn let_go(system: usize, what: &str) -> Res<()> {
+    check!(!block::is_claimed(system), "{}: the partition is still held", what);
+    check!(crate::fs::mounts_of_disk(system).is_empty(), "{}: the partition is still mounted", what);
+    if block::find(DISK).is_some_and(block::is_read_only) {
+        no_write(system, what)?;
+    }
+    Ok(())
+}
+
+fn held(op: &str) -> Res<String> {
+    const HOLD: &str = "/tmp/desofs-hold";
+    const HELD: &str = "/tmp/desofs-held";
+    let system = system_part()?;
+    let cmd = if op == "repair" { alloc::format!("desofs repair {} yes\n", system) } else { alloc::format!("desofs snapshot restore {} before yes\n", system) };
+    let paused = || -> Res<sched::TaskId> {
+        let _ = crate::fs::remove(HELD);
+        crate::fs::write_file(HOLD, op.as_bytes()).map_err(|e| e.to_string())?;
+        let id = start_shell(&cmd)?;
+        check!(wait_for(60_000, || crate::fs::stat(HELD).is_ok()), "desofs {} never got there", op);
+        Ok(id)
+    };
+    let_go(system, "before")?;
+    // Everybody else, then to its end.
+    let id = paused()?;
+    let r = attack_files(system);
+    let _ = crate::fs::remove(HOLD);
+    let t = finish(id, 120_000)?;
+    r?;
+    check!(t.contains(if op == "repair" { "- done" } else { "back to snapshot before" }), "desofs {} did not end well", op);
+    let_go(system, "after its end")?;
+    // Killed.
+    let id = paused()?;
+    let _ = sched::request_exit(id);
+    check!(wait_for(60_000, || sched::task_info(id).is_none()), "a killed desofs {} did not end", op);
+    let _ = crate::fs::remove(HOLD);
+    let_go(system, "after a kill")?;
+    // An error: nothing to repair any more, no such snapshot.
+    let t = shell(&cmd.replace("before", "none"))?;
+    check!(t.contains("nothing to repair") || t.contains("no snapshot named"), "no error");
+    let_go(system, "after an error")?;
+    let t = shell(&alloc::format!("desofs check {}\n", system))?;
+    check!(t.contains("result: 0 errors"), "the volume is not sound afterwards");
+    Ok(alloc::format!("desofs {}: attacked from every side, killed, ended by an error - its partition held to the end, no write left given", op))
+}
+
+/// The guide's first step: the volume to read, a file copied to the stick this system started from.
+fn copy() -> Res<String> {
+    let system = system_part()?;
+    let_go(system, "before")?;
+    let t = shell(&alloc::format!("desofs mount {}\n", system))?;
+    check!(t.contains("mounted at /desofs"), "the damaged volume does not mount");
+    let own = crate::fs::mounted_disk("/disk").and_then(|d| block::with_device(d, |d| d.parent()).ok().flatten());
+    check!(own.is_some() && own != block::find(DISK), "/disk is not the stick's");
+    check!(crate::fs::write_file("/desofs/new", b"x").is_err(), "a file written to the locked disk");
+    shell("cp /desofs/keep /disk/keep\n")?;
+    let copy = crate::fs::read_file("/disk/keep").map_err(|e| e.to_string())?;
+    check!(copy == pattern(), "the copy of the file differs");
+    shell("desofs unmount\n")?;
+    let_go(system, "after the copy")?;
+    Ok(String::from("mounted to read, a file copied to the stick's /disk"))
+}
+
+/// The guide's order: a copy first, then the repair.
+fn files() -> Res<String> {
+    copy()?;
+    let system = system_part()?;
+    let t = shell(&alloc::format!("desofs check {}\n", system))?;
+    check!(t.contains("ERROR"), "desofs check sees no damage");
+    let t = shell(&alloc::format!("desofs repair {}\n", system))?;
+    check!(t.contains("To continue type") && t.contains("Copy important files first"), "desofs repair without yes");
+    let_go(system, "after a plan")?;
+    let t = shell(&alloc::format!("desofs repair {} yes\n", system))?;
+    check!(t.contains("- done"), "desofs repair");
+    let_go(system, "after the repair")?;
+    Ok(String::from("mounted to read, a file copied to the stick, check, repair; no write to the disk before and after"))
+}
+
+/// The content of the file a repair must not lose.
+fn pattern() -> Vec<u8> {
+    (0..300_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect()
+}
+
+/// Every way a program has to change something on /esp; `when` – for the message.
+pub fn esp_closed(when: &str) -> Res<()> {
+    let list = || -> Vec<(String, u64)> {
+        let mut v = Vec::new();
+        for dir in ["/esp", "/esp/EFI", "/esp/EFI/BOOT", "/esp/EFI/DESO"] {
+            v.extend(crate::fs::read_dir(dir).unwrap_or_default().into_iter().map(|e| (alloc::format!("{}/{}", dir, e.name), e.size)));
+        }
+        v
+    };
+    let sig = "/esp/EFI/DESO/A.SIG";
+    let sel = "/esp/EFI/BOOT/BOOTX64.EFI";
+    let sum = |p: &str| crate::fs::read_file(p).map(|b| crate::desocrypto::sha256::sha256(&b)).map_err(|e| alloc::format!("{}: {}", p, e));
+    let before = (list(), sum(sig)?, sum(sel)?);
+    check!(before.0.len() > 6, "/esp is not the installed one: {:?}", before.0);
+    shell("cp /bin/hello /esp/new\ntouch /esp/new2\nmkdir /esp/dir\nrm /esp/EFI/DESO/A.SIG\ncp /bin/hello /esp/EFI/BOOT/BOOTX64.EFI\nmv /esp/EFI/DESO/A.SIG /esp/EFI/DESO/C.SIG\necho x > /esp/EFI/DESO/A.SIG\necho x >> /esp/EFI/BOOT/BOOTX64.EFI\n")?;
+    let after = (list(), sum(sig)?, sum(sel)?);
+    check!(before == after, "{}: a program changed /esp: {:?} -> {:?}", when, before.0, after.0);
+    Ok(())
+}
+
+fn repair(answers: &str) -> Res<String> {
+    shell(&alloc::format!("desoinstall --repair {}\n{}", DISK, answers))
+}
+
+/// What a repair said about the versions.
+fn versions(t: &str) -> String {
+    let warn = if t.contains("is OLDER than") { "WARNING older" } else if t.contains("is not known") { "WARNING unknown" } else { "no warning" };
+    let slot = |s: &str| t.lines().find_map(|l| l.split_once(&alloc::format!("slot {}: ", s))).map(|p| p.1.split(' ').next().unwrap_or("").to_string()).unwrap_or_default();
+    alloc::format!("slot A {}, slot B {}, {}", slot("A"), slot("B"), warn)
+}
+
+fn repaired() -> Res<String> {
+    let system = system_part()?;
+    let t = repair("nvme0n1\nNAPRAW\n")?;
+    check!(t.contains("desoinstall: done - "), "desoinstall --repair did not finish");
+    check!(t.contains("\"DeSo system\" with your files is NOT touched"), "it does not say what it touches");
+    check!(install::test_holder() == 0, "the partition is still held");
+    let boot = boot_part()?;
+    check!(!block::is_claimed(boot) && crate::fs::mounts_of_disk(boot).is_empty(), "\"DeSo boot\" is still claimed or mounted");
+    if block::find(DISK).is_some_and(block::is_read_only) {
+        no_write(boot, "after a repair")?;
+    }
+    let_go(system, "after a repair of the start")?;
+    Ok(alloc::format!("{}; {}", found(&t).split("; on DeSo system").next().unwrap_or(""), versions(&t)))
 }
 
 fn busy() -> Res<String> {
@@ -285,14 +455,14 @@ fn busy() -> Res<String> {
     Ok(String::from("killed half-way: all let go; the next one held its partitions against every other write, format, repair, mount and installation, and finished"))
 }
 
-fn stop(at: &str) -> Res<String> {
+fn stop(at: &str, command: &str) -> Res<String> {
     let program = at.starts_with('P');
     if program {
         stop_file(Some(at));
     } else {
         install::test_stop_at(at);
     }
-    let id = start_shell(&alloc::format!("desoinstall {}\n{}", DISK, ANSWERS))?;
+    let id = start_shell(command)?;
     // The kernel says "POWER OFF at K…" itself.
     wait_for(150_000, || crate::fs::stat(HANG).is_ok() || sched::task_info(id).is_none());
     if program && crate::fs::stat(HANG).is_ok() {
@@ -406,7 +576,74 @@ fn step(step: &str) -> Res<String> {
             check!(crate::fs::write_file(MARK, b"new").is_err(), "a file was written to /disk");
             Ok(String::from("the system runs, nothing can be written to its disk"))
         }
-        s if s.starts_with("stop ") => with_stick(|| stop(&s[5..])),
+        "oldcopy" => with_stick(|| {
+            install::TEST_OLD_COPY.store(true, core::sync::atomic::Ordering::SeqCst);
+            let t = desoinstall(ANSWERS)?;
+            check!(t.contains("the copy of the old boot sector could not be cleared") && !t.contains("done - "), "not noticed");
+            Ok(String::from("the copy of the old boot sector still there: noticed, nothing formatted"))
+        }),
+        "repair" => with_stick(repaired),
+        "tryrepair" => with_stick(|| {
+            let t = repair("nvme0n1\nNAPRAW\n")?;
+            check!(!t.contains("preparing") && !t.contains("done - "), "desoinstall --repair was not refused");
+            check!(t.contains("nothing changed"), "no \"nothing changed\"");
+            Ok(String::from("refused"))
+        }),
+        "nonapraw" => with_stick(|| {
+            for answers in ["nvme0n1\nnaprawa\n", "nvme0n1\nUSUN\n", "nvme0\nNAPRAW\n", "nvme0n1\n"] {
+                let t = repair(answers)?;
+                check!(t.contains("not confirmed - nothing changed") && !t.contains("preparing"), "answers {:?}: not refused", answers);
+            }
+            Ok(String::from("wrong answers"))
+        }),
+        "files" => with_stick(files),
+        "copy" => with_stick(copy),
+        "nodisk" => with_stick(|| {
+            shell("ls /disk\n")?;
+            check!(crate::fs::mounted_disk("/disk").is_none() && crate::fs::stat("/disk").is_err(), "/disk is there: {:?}", crate::fs::mounted_disk("/disk"));
+            let_go(system_part()?, "the computer's volume")?;
+            Ok(String::from("no /disk"))
+        }),
+        "nofiles" => with_stick(|| {
+            let system = system_part()?;
+            let t = shell(&alloc::format!("desofs repair {0} yes\ndesofs mount {0}\n", system))?;
+            check!(!t.contains("- done") && !t.contains("mounted at"), "a volume without a sound superblock");
+            let_go(system, "after a refusal")?;
+            Ok(String::from("refused, nothing written"))
+        }),
+        "restore" => with_stick(|| {
+            let system = system_part()?;
+            let t = shell(&alloc::format!("desofs snapshot restore {0} before\ndesofs snapshot restore {0} before yes\n", system))?;
+            check!(t.contains("Copy important files first") && t.contains("back to snapshot before"), "not restored");
+            let_go(system, "after the restore")?;
+            Ok(String::from("the snapshot brought back from the stick"))
+        }),
+        "held repair" => with_stick(|| held("repair")),
+        "held restore" => with_stick(|| held("restore")),
+        "seed" => {
+            let system = own_disk()?;
+            let w = |p: &str| crate::fs::write_file(p, &pattern()).map_err(|e| alloc::format!("{}: {}", p, e));
+            w("/disk/keep")?;
+            w("/disk/lost")?;
+            let t = shell(&alloc::format!("desofs snapshot create {} before\nrm /disk/lost\nsync\n", system))?;
+            check!(t.contains("snapshot before created"), "no snapshot");
+            check!(crate::fs::stat("/disk/lost").is_err(), "/disk/lost is still there");
+            Ok(String::from("/disk/keep, and /disk/lost only in the snapshot"))
+        }
+        "kept" | "restored" => {
+            own_disk()?;
+            check!(crate::fs::read_file("/disk/keep").is_ok_and(|b| b == pattern()), "/disk/keep is lost or changed");
+            let lost = crate::fs::read_file("/disk/lost").is_ok_and(|b| b == pattern());
+            check!(lost == (step == "restored"), "/disk/lost is there: {}", lost);
+            Ok(alloc::format!("slot A, the files are there{}", if lost { ", also the removed one" } else { "" }))
+        }
+        "esp" => {
+            own_disk()?;
+            esp_closed("an installed system")?;
+            Ok(String::from("no program can change /esp"))
+        }
+        s if s.starts_with("stop ") => with_stick(|| stop(&s[5..], &alloc::format!("desoinstall {}\n{}", DISK, ANSWERS))),
+        s if s.starts_with("repair stop ") => with_stick(|| stop(&s[12..], &alloc::format!("desoinstall --repair {}\nnvme0n1\nNAPRAW\n", DISK))),
         _ => Err(alloc::format!("unknown step {:?}", step)),
     }
 }

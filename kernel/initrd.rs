@@ -40,9 +40,27 @@ fn install_desopkg() {
     }
 }
 
-/// The programs that are given special rights by their path: sealed like /etc – nobody changes,
-/// removes or replaces them, so the path always means the program built into this image.
-const SEALED: [&str; 6] = ["desoinstall", "desoupdate", "init", "sh", "services", "netconfig"];
+/// /etc/services and /bin are sealed like /etc, the files and the directories: which programs run
+/// with which rights is what this image says until the next start.  /bin/<name> always means the
+/// program built into it (init, the drivers, the programs with rights), no program is added in
+/// front of /disk/bin, and no service is added for the next init (one that ended is started again
+/// and reads the manifests anew).
+fn seal_all(dir: &str, files: &[(&str, &[u8])]) {
+    use crate::fs;
+    // The mutant: only the two programs whose own actions depend on their seal.
+    let open = cfg!(install_mutant = "binopen") && dir == "/bin";
+    let mut ok = true;
+    for (name, _) in files.iter().filter(|f| !open || matches!(f.0, "desoinstall" | "desoupdate")) {
+        let path = alloc::format!("{}/{}", dir, name);
+        // A file that could not be written was reported there; the directory's seal keeps it away.
+        if fs::stat(&path).is_ok() {
+            ok &= fs::seal(&path).is_ok();
+        }
+    }
+    if !(open || fs::seal(dir).is_ok()) || !ok {
+        crate::serial_println!("[FS] cannot seal {}", dir);
+    }
+}
 
 /// Creates /bin and writes the programs, and /etc/services with the service manifests
 /// (init reads them once at its start).  Returns the number of programs.
@@ -64,6 +82,7 @@ pub fn install() -> usize {
             }
         }
     }
+    seal_all("/etc/services", ETC_SERVICES);
     install_desopkg();
     install_roots();
     if fs::stat("/bin").is_err() && fs::mkdir("/bin").is_err() {
@@ -75,9 +94,7 @@ pub fn install() -> usize {
         if fs::write_file(&path, data).is_ok() {
             n += 1;
         }
-        if SEALED.contains(name) && fs::seal(&path).is_err() {
-            crate::serial_println!("[FS] cannot seal {}", path);
-        }
     }
+    seal_all("/bin", FILES);
     n
 }

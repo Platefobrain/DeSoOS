@@ -255,8 +255,8 @@ fn c5(base: usize) -> Result<String, String> {
             note("block::write", block::write(d, 0, &one) == Err(BlockError::Busy), String::from("written"));
             note("block::flush", block::flush(d) == Err(BlockError::Busy), String::from("flushed"));
             let uid = block::uid(d).unwrap_or(0);
-            note("block::write_as", block::write_as(d, uid, 0, &one) == Err(BlockError::Busy), String::from("written"));
-            note("block::flush_as", block::flush_as(d, uid) == Err(BlockError::Busy), String::from("flushed"));
+            note("block::write_as", block::write_as(d, uid, 0, 0, &one) == Err(BlockError::Busy), String::from("written"));
+            note("block::flush_as", block::flush_as(d, uid, 0) == Err(BlockError::Busy), String::from("flushed"));
             match block::hold(d) {
                 Some(h) => {
                     note("Held::write", h.write(0, &one) == Err(BlockError::Busy), String::from("written"));

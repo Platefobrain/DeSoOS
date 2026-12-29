@@ -18,6 +18,20 @@ later systems without being rebuilt (programs live on `/disk/bin` since v0.80; p
 
 Never edit a generated file – change `abi/abi.toml` and run `python3 tools/abigen.py`.
 
+## ABI 1.5 – repairing an installed system (v0.95.4)
+
+ABI 1.5 = ABI 1.4 with one addition – an older program runs unchanged. New, heard only from the sealed `/bin/desoinstall` like the
+three below:
+
+- **`SYSCTL_INSTALL_REPAIR_CHECK`** (23) – `arg` = a disk number + 1: every check of that disk for a repair of its start; "DeSo boot"
+  is then at `/target` for this process, to read. `SYSCTL_INSTALL_BEGIN` and `SYSCTL_INSTALL_END` after it write "DeSo boot" alone; "DeSo
+  system" is neither held nor given any write.
+
+The text of both checks has a new line `running <version> <build time>` – the kernel that did the checks. `SYSCTL_BOOT_UPDATE_BEGIN` and
+`_END` (ABI 1.3) are now heard only from the sealed `/bin/desoupdate`; anyone else gets `ERROR_ACCESS_DENIED`, also with the SYSCTL
+handle. On `/esp` a program gets `ERROR_READ_ONLY` for every change. Programs built with today's `desolib` carry the note
+1.5 – a 1.4 system refuses them with `ERROR_ABI`. Tests: RECOVERY TEST (`tests/recovery-test.sh`), UPDATE TEST, abiprobe (the gate).
+
 ## ABI 1.4 – installation (v0.95.3)
 
 ABI 1.4 = ABI 1.3 with additions only – an older program runs unchanged. New: three `SYS_SYSCTL` actions, heard only from
@@ -32,7 +46,7 @@ a process the kernel started from the sealed `/bin/desoinstall` (anyone else, al
 - **`SYSCTL_INSTALL_END`** (22) – the files are there: the valid boot state written, everything let go.
 
 The hold ends with the process. `SYS_SYSCTL` may now also answer `ERROR_BUSY` (another installation, a partition in use).
-Programs built with today's `desolib` carry the note 1.4 – a 1.3 system refuses them with `ERROR_ABI`. Tests: INSTALL TEST
+Tests: INSTALL TEST
 (`tests/install-test.sh`), abiprobe (the gate).
 
 ## ABI 1.3 – A/B start (v0.95)
@@ -181,7 +195,7 @@ The kernel reads it from the program headers alone, before anything is mapped:
 |---|---|
 | no `DeSo` note of type 1 | a program from before ABI 1.0 – runs as 1.0 |
 | exactly one valid note, the same major, minor ≤ the system's | runs |
-| a newer minor / another major | refused: `ERROR_ABI`, "needs DeSo OS ABI 1.5, this system 1.4" |
+| a newer minor / another major | refused: `ERROR_ABI`, "needs DeSo OS ABI 1.6, this system 1.5" |
 | flags ≠ 0 | refused (`ERROR_ABI`) |
 | the note twice (also in two `PT_NOTE`s) | refused (`ERROR_ABI`) |
 | a damaged note – ours or another owner's: a length past its `PT_NOTE`, bytes left over, our note with `descsz` ≠ 8 | refused (`ERROR_ABI`) |
@@ -276,7 +290,7 @@ real handles before them, which a program cannot get, so 1/3 does them), uses a 
 ordinary calls with known results, a child that exits with 7, and the argument order of the 32 calls `abi.toml` gives
 to it – the kernel checks every one printed "abiprobe: order ok" and that abiprobe left none of its directories behind
 (it removes them before and after its cases, whatever they gave); `3/3` the ABI note – every `/bin` program carries
-this system's ABI (1.4), 33 hand-built ELF files (every row of the table above, 1.0 and this system's minor, the note at
+this system's ABI (1.5), 33 hand-built ELF files (every row of the table above, 1.0 and this system's minor, the note at
 the end of the file and before the code, between foreign notes), overlapping segments, and through `exec`: a 1.0
 program, one of this system's minor and one without a note run, one of the next minor (1.5) is refused with
 `ERROR_ABI` and the reason.

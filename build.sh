@@ -129,8 +129,12 @@ CLOCK_MUTANT_CHECK='cfg(clock_mutant, values("clockfloor"))'
 # foreignpartition – a write to a DeSo partition may go past its end; earlystate – a valid STATE
 # is written first; otherdisk – /disk is the first "DeSo system" of any disk; overlap – overlapping
 # partitions are not noticed; keepstate – the old STATE stays; noclaim – the partitions are not held.
+# The rest belong to tests/recovery-test.sh --mutants: repairall – a repair of the start also formats
+# "DeSo system"; grantstays – the writes of a `desofs repair` stay given; restorenoclaim – `desofs
+# snapshot restore` does not hold its partition; espopen – every program may write to /esp; binopen –
+# /bin is not sealed.
 INSTALL_MUTANT_CFG=()
-INSTALL_MUTANTS="foreignpartition earlystate otherdisk overlap keepstate noclaim"
+INSTALL_MUTANTS="foreignpartition earlystate otherdisk overlap keepstate noclaim repairall grantstays restorenoclaim espopen binopen"
 if [ -n "${DESO_INSTALL_MUTANT:-}" ]; then
   case " $INSTALL_MUTANTS " in
     *" $DESO_INSTALL_MUTANT "*) ;;
@@ -139,7 +143,7 @@ if [ -n "${DESO_INSTALL_MUTANT:-}" ]; then
   [ "$MODE" = "selftest" ] || { echo "DESO_INSTALL_MUTANT only with --selftest"; exit 1; }
   INSTALL_MUTANT_CFG=(--cfg "install_mutant=\"$DESO_INSTALL_MUTANT\"")
 fi
-INSTALL_MUTANT_CHECK='cfg(install_mutant, values("foreignpartition", "earlystate", "otherdisk", "overlap", "keepstate", "noclaim"))'
+INSTALL_MUTANT_CHECK='cfg(install_mutant, values("foreignpartition", "earlystate", "otherdisk", "overlap", "keepstate", "noclaim", "repairall", "grantstays", "restorenoclaim", "espopen", "binopen"))'
 # DESO_BOOT_MUTANT (tests/update-test.sh --mutants): one rule of the A/B start switched off.
 # noabfallback – the selector (boot/dssel.rs) never rejects a trial that did not confirm;
 # nobootsig – the selector does not check a slot's signature; hungok – init confirms a start

@@ -2,6 +2,35 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.95.4 — 2026-12-29 (recovery from the stick; /bin, /etc/services and /esp closed to programs)
+
+Plan: `claude/V0954-PLAN-ver2.md` (O1–O3 yes). QEMU only, `REAL_NVME_GRANTS` stays off. **ABI 1.5** (one addition).
+
+- **`desoinstall --repair <disk>`**: a disk that does not start any more gets its "DeSo boot" made anew from the stick – STATE, both slots, the
+  selector, the FAT32. "DeSo system" gets no write at all. The disk's name, then `NAPRAW`. Takes the place of the planned `desoupdate
+  --target`, which is gone from the program. New action `SYSCTL_INSTALL_REPAIR_CHECK` (23).
+- **A kernel file says its version and build time** (`common/efiver.rs`, section `.dsver`, inside what is signed). A repair shows the stick's and
+  the disk's, warns when the stick is older, and refuses when the DeSoFS has a format or a feature this kernel does not know. The file
+  must be the build that is running, not only the same version – its checks are what was asked.
+- **Files repaired from the stick on a locked disk**: `desofs repair … yes` and `snapshot restore … yes` get writes to "DeSo system" for that one
+  operation, inside its claim. Before, both were refused there.
+- **`desofs snapshot restore` holds its partition** from the first look to the last write, on every disk. Before, it looked once whether the volume
+  was mounted: another process could mount or write it meanwhile. (`repair`, `check` and `format` always held it.)
+- **All of `/bin` and `/etc/services` sealed**, files and directories (before: six programs). A manifest added to `/etc/services` counted once init had
+  died and was started again.
+- **`/esp` is read-only for every program** but the sealed `/bin/desoupdate` while its update runs, asked at every write;
+  `SYSCTL_BOOT_UPDATE_BEGIN` / `END` only from that program. Before, any program could replace the A/B selector, which nobody checks.
+- From the review of v0.95.3: "nothing found" says that only the start and the end were looked at; the copy of the old FAT32 boot sector is read
+  back too; a FAT32 with unreadable directories refuses an installation (files of others cannot be ruled out).
+- **`/disk` is the stick's when the system started from a stick** (`kernel/block/usbdisk.rs`, rule 0), also with a DeSoFS on the internal disk – there
+  a copy goes before a repair. Before, no `/disk` at all then: the stick was read-only and there was nowhere to copy to. The internal
+  volume never becomes `/disk` of such a start; a stick without a "DeSo system" gets none on that computer.
+- `desofs repair` and `snapshot restore` without `yes` remind of a copy first. docs/GUIDE.md: "When DeSo OS does not start" – the
+  selector has pointed there since v0.95.0, the chapter was missing.
+- Tests: RECOVERY TEST (`tests/recovery-test.sh`, five mutants); INSTALL, UPDATE, SVC and CERT TEST for the new refusals; the harness of INSTALL
+  TEST moved to `tests/installlib.sh`. Results (docs/RELEASE.md): TCG and KVM 52/52, RECOVERY 83/83 and 5/5 mutants, INSTALL 65/65 and 6/6, UPDATE
+  34/34 and 4/4, mem-mutants 19/19, fs-mutants 15/15, SDK 18/18, PKG 7/7.
+
 ## v0.95.3 — 2026-12-25 (the installer: DeSo OS from the stick onto an internal disk)
 
 Plan: `claude/V0953-PLAN-ver2.md` (I1–I3 yes). QEMU only – writing to real SSDs stays switched off (`REAL_NVME_GRANTS`). **ABI 1.4**

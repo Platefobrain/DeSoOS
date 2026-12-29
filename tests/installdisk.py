@@ -24,8 +24,20 @@
 #   installdisk.py table IMG WHAT       only the table of an existing disk, written again
 #   installdisk.py others IMG           SHA-256 of everything but the two DeSo partitions
 #   installdisk.py sector PLACE         a sector for a read error: gpt, boot or system
+#   installdisk.py part IMG boot|system SHA-256 of that partition
+#   installdisk.py harm IMG WHAT...     damage to an installed disk (RECOVERY TEST):
+#       state      both copies of STATE        slots     one byte of both slots
+#       selector   the first sector of the selector          sigA    slot A's signature
+#       bootsector the FAT32 boot sector and its copy zeroed      dirs   /EFI starts outside the volume
+#       foreign    somebody else's file in the root of "DeSo boot"
+#       sbnew sbold  the newer / the older superblock of the DeSoFS     sbversion sbincompat sbro   both superblocks of a newer format
+#       newer older      slot A's kernel says version 9.9.9 / 0.1.0 (signed again with the test key)
+#   installdisk.py stick IMG            SHA-256 of a stick without its "DeSo system" (that is its /disk)
+#   installdisk.py nosystem IMG         a stick's "DeSo system" taken out of its table (made without --with-disk)
+#   installdisk.py version EFI OUT x.y.z      a kernel file that says another version (not signed)
 import hashlib
 import os
+import re
 import struct
 import sys
 import time
@@ -33,6 +45,7 @@ import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
+import desopkg  # noqa: E402
 import mkab  # noqa: E402
 import mkdesofs  # noqa: E402
 import mkusb  # noqa: E402
@@ -167,6 +180,164 @@ def sector(place):
     return PARTS["system"][0] + 8  # the first superblock
 
 
+def part(img, name):
+    h = hashlib.sha256()
+    s, n = PARTS[name]
+    with open(img, "rb") as f:
+        f.seek(s * SECTOR)
+        left = n * SECTOR
+        while left:
+            d = f.read(min(left, 4 << 20))
+            h.update(d)
+            left -= len(d)
+    return h.hexdigest()
+
+
+def stick_table(t):
+    """(header, entries, offset in them of the "DeSo system")"""
+    h = bytearray(t.read(SECTOR, SECTOR))
+    tab = bytearray(t.read(2 * SECTOR, mkusb.ENTRIES * mkusb.ENTRY_SIZE))
+    kind = mkusb.gpt_entry(mkusb.DESO_SYSTEM, b"x" * 16, 1, 2, "x")[:16]
+    return h, tab, next(i for i in range(0, len(tab), mkusb.ENTRY_SIZE) if tab[i:i + 16] == kind)
+
+
+def stick(img):
+    t = mkusb.open_image(img, 0, False)
+    _, tab, at = stick_table(t)
+    lo, hi = struct.unpack_from("<QQ", tab, at + 32)
+    h = hashlib.sha256()
+    with open(img, "rb") as f:
+        h.update(f.read(lo * SECTOR))
+        f.seek((hi + 1) * SECTOR)
+        h.update(f.read())
+    return h.hexdigest()
+
+
+def nosystem(img):
+    t = mkusb.open_image(img, 0, False)
+    h, tab, at = stick_table(t)
+    tab[at:at + mkusb.ENTRY_SIZE] = bytes(mkusb.ENTRY_SIZE)
+    back = struct.unpack_from("<Q", h, 32)[0]
+    b = bytearray(t.read(back * SECTOR, SECTOR))
+    for head in (h, b):
+        struct.pack_into("<I", head, 88, zlib.crc32(tab))
+        struct.pack_into("<I", head, 16, 0)
+        struct.pack_into("<I", head, 16, zlib.crc32(head[:92]))
+    t.write(SECTOR, bytes(h) + bytes(tab))
+    t.write(struct.unpack_from("<Q", b, 72)[0] * SECTOR, bytes(tab))
+    t.write(back * SECTOR, bytes(b))
+    t.flush()
+
+
+def reversion(efi, version):
+    """The kernel file with another version in it (common/efiver.rs), the same length."""
+    hits = list(re.finditer(rb"version=\d+\.\d+\.\d+\nbuild=(\d+)\n\0+", efi))
+    if len(hits) != 1:
+        sys.exit("installdisk.py: %d version texts in the kernel file" % len(hits))
+    m = hits[0]
+    t = b"version=%s\nbuild=%s\n" % (version.encode(), m.group(1))
+    return efi[:m.start()] + t.ljust(m.end() - m.start(), b"\0") + efi[m.end():]
+
+
+class Boot:
+    """The FAT32 of an installed "DeSo boot", to change files in place."""
+
+    def __init__(self, t):
+        self.t = t
+        self.base = PARTS["boot"][0] * SECTOR
+        bs = t.read(self.base, SECTOR)
+        self.cl = bs[13] * SECTOR
+        self.fat = self.base + struct.unpack_from("<H", bs, 14)[0] * SECTOR
+        self.fatsz = struct.unpack_from("<I", bs, 36)[0] * SECTOR
+        self.data = self.fat + bs[16] * self.fatsz
+        self.root = struct.unpack_from("<I", bs, 44)[0]
+        self.copy = struct.unpack_from("<H", bs, 50)[0]
+
+    def chain(self, c):
+        while 2 <= c < 0x0FFFFFF8:
+            yield self.data + (c - 2) * self.cl
+            c = struct.unpack("<I", self.t.read(self.fat + 4 * c, 4))[0] & 0x0FFFFFFF
+
+    def find(self, path):
+        """(first cluster, size)"""
+        cur, size = self.root, 0
+        for name in path.upper().split("/"):
+            base, _, ext = name.partition(".")
+            want = base.ljust(8).encode() + ext.ljust(3).encode()
+            d = b"".join(self.t.read(o, self.cl) for o in self.chain(cur))
+            e = next(d[i:i + 32] for i in range(0, len(d), 32) if d[i:i + 11] == want and d[i + 11] != 0x0F)
+            cur = (struct.unpack_from("<H", e, 20)[0] << 16) | struct.unpack_from("<H", e, 26)[0]
+            size = struct.unpack_from("<I", e, 28)[0]
+        return cur, size
+
+    def get(self, path):
+        c, size = self.find(path)
+        return b"".join(self.t.read(o, self.cl) for o in self.chain(c))[:size]
+
+    def put(self, path, data):
+        """The same length as before."""
+        c, size = self.find(path)
+        assert len(data) == size, "%s: %d bytes for %d" % (path, len(data), size)
+        for k, o in enumerate(self.chain(c)):
+            self.t.write(o, data[k * self.cl:(k + 1) * self.cl])
+
+
+def harm(img, what):
+    t = mkusb.open_image(img, 0, False)
+    b = Boot(t)
+    sb = [PARTS["system"][0] * SECTOR + k * 4096 for k in (1, 2)]
+    for w in what:
+        if w == "state":
+            b.put("EFI/DESO/STATE", b"\x55" * 8192)
+        elif w == "slots":
+            for s in "AB":
+                d = bytearray(b.get("EFI/DESO/%s.EFI" % s))
+                d[len(d) // 2] ^= 1
+                b.put("EFI/DESO/%s.EFI" % s, bytes(d))
+        elif w == "selector":
+            t.write(next(b.chain(b.find("EFI/BOOT/BOOTX64.EFI")[0])), bytes(SECTOR))
+        elif w == "sigA":
+            d = b.get("EFI/DESO/A.SIG")
+            b.put("EFI/DESO/A.SIG", d[:-8] + b"0" * 3 + d[-5:])
+        elif w == "bootsector":
+            for s in (0, b.copy):
+                t.write(b.base + s * SECTOR, bytes(SECTOR))
+        elif w == "dirs":
+            # A broken chain is not enough: some firmware reads the first cluster all the same.
+            root = next(b.chain(b.root))
+            d = t.read(root, b.cl)
+            at = next(i for i in range(0, len(d), 32) if d[i:i + 11] == b"EFI        ")
+            t.write(root + at + 20, struct.pack("<H", 0x0FFF))
+            t.write(root + at + 26, struct.pack("<H", 0xFF00))
+        elif w == "foreign":
+            root = next(b.chain(b.root))
+            d = t.read(root, b.cl)
+            free = next(i for i in range(0, len(d), 32) if d[i] == 0)
+            t.write(root + free, b"LETTERS TXT\x20".ljust(32, b"\0"))
+        elif w in ("sbnew", "sbold"):
+            at = sorted(sb, key=lambda o: struct.unpack("<Q", t.read(o + 32, 8))[0])[w == "sbnew"]
+            t.write(at + 40, bytes(x ^ 0xFF for x in t.read(at + 40, 8)))
+        elif w in ("sbversion", "sbincompat", "sbro"):
+            for at in sb:
+                d = bytearray(t.read(at, 4096))
+                struct.pack_into("<I", d, {"sbversion": 8, "sbro": 68, "sbincompat": 72}[w], 2)
+                t.write(at, bytes(d[:4064]) + hashlib.sha256(d[:4064]).digest())
+        elif w in ("newer", "older"):
+            efi = reversion(b.get("EFI/DESO/A.EFI"), "9.9.9" if w == "newer" else "0.1.0")
+            key = os.path.join(ROOT, "tests", "pkg", "test-key.pem")
+            old = len(b.get("EFI/DESO/A.SIG"))
+            # A signature's length varies by a byte or two; the file keeps its size.
+            for _ in range(200):
+                sig = desopkg.sig_file("deso-test-1", desopkg.openssl_sign(key, desopkg.signed_message("p256", "deso-test-1", efi, desopkg.EFI_SIG_DOMAIN)))
+                if len(sig) == old:
+                    break
+            b.put("EFI/DESO/A.EFI", efi)
+            b.put("EFI/DESO/A.SIG", sig)
+        else:
+            sys.exit("installdisk.py: harm %r?" % w)
+    t.flush()
+
+
 def main():
     a = sys.argv[1:]
     if len(a) >= 2 and a[0] == "make":
@@ -177,10 +348,20 @@ def main():
         t.flush()
     elif len(a) == 2 and a[0] == "others":
         print(others(a[1]))
+    elif len(a) == 3 and a[0] == "part" and a[2] in ("boot", "system"):
+        print(part(a[1], a[2]))
+    elif len(a) == 2 and a[0] == "stick":
+        print(stick(a[1]))
+    elif len(a) == 2 and a[0] == "nosystem":
+        nosystem(a[1])
+    elif len(a) >= 3 and a[0] == "harm":
+        harm(a[1], a[2:])
+    elif len(a) == 4 and a[0] == "version":
+        open(a[2], "wb").write(reversion(open(a[1], "rb").read(), a[3]))
     elif len(a) == 2 and a[0] == "sector" and a[1] in ("gpt", "boot", "system"):
         print(sector(a[1]))
     else:
-        sys.exit("usage: installdisk.py make IMG [WHAT...] | table IMG WHAT | others IMG | sector gpt|boot|system")
+        sys.exit("usage: installdisk.py make IMG [WHAT...] | table IMG WHAT | others IMG | sector gpt|boot|system | part IMG boot|system | harm IMG WHAT... | stick IMG | nosystem IMG | version EFI OUT x.y.z")
 
 
 if __name__ == "__main__":

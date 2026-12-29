@@ -337,8 +337,9 @@ pub fn read_as(index: usize, uid: u64, lba: u64, buf: &mut [u8]) -> Result<(), B
     read_on(&d, lba, buf)
 }
 
-pub fn write_as(index: usize, uid: u64, lba: u64, buf: &[u8]) -> Result<(), BlockError> {
-    with_disk_uid_w(index, uid, 0, |d| {
+/// `owner`: the claim the volume lives under (0 – none).
+pub fn write_as(index: usize, uid: u64, owner: u64, lba: u64, buf: &[u8]) -> Result<(), BlockError> {
+    with_disk_uid_w(index, uid, owner, |d| {
         if d.read_only() {
             Err(BlockError::ReadOnly)
         } else if part_claimed(index) {
@@ -366,8 +367,8 @@ pub fn read_errors(index: usize) -> u64 {
     disk(index).map(|d| d.read_errors.load(core::sync::atomic::Ordering::SeqCst)).unwrap_or(0)
 }
 
-pub fn flush_as(index: usize, uid: u64) -> Result<(), BlockError> {
-    with_disk_uid_w(index, uid, 0, |d| if d.read_only() { Ok(()) } else { d.flush() })
+pub fn flush_as(index: usize, uid: u64, owner: u64) -> Result<(), BlockError> {
+    with_disk_uid_w(index, uid, owner, |d| if d.read_only() { Ok(()) } else { d.flush() })
 }
 
 // ------------------------------------------------------------

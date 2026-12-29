@@ -4,6 +4,10 @@
 //
 // A CANDIDATE is a (USB disk instance, partition) pair: a GPT partition of type "DeSo system"
 // with a DeSoFS marker in one of its superblocks.  Who gets /disk:
+//   0. started from a USB stick: that stick's own candidate, whatever the internal disk holds (its
+//      volume can be mounted at /desofs); /disk is always the medium's this system started from.  A
+//      stick without one takes nothing from the internal disk: rules 1 and 2 are asked, and
+//      they never give an internal volume away;
 //   1. the internal disk (block::internal – the first PCI disk, by identity) keeps /disk when it
 //      holds a recognised DeSoFS (a marker in either superblock, or a "DeSo system"
 //      partition) – rw or ro, damaged or not – and no USB candidate ever takes it; in an
@@ -82,6 +86,16 @@ pub fn internal_reserves() -> bool {
     }
     let Some(i) = block::internal() else { return false };
     crate::fs::desofs::has_marker(i) || block::partitions_of(i).iter().any(|&p| block::partition_kind(p) == Some(crate::block::gpt::DESO_SYSTEM_NAME))
+}
+
+/// Rule 0: the candidates on the stick this system started from.
+fn own(cands: &[Cand]) -> Vec<usize> {
+    if !crate::bootab::from_stick() {
+        return Vec::new();
+    }
+    let start = crate::bootab::partition();
+    let started = |disk: usize| block::partitions_of(disk).into_iter().any(|p| block::partition_id(p).is_some_and(|i| i.1 == start));
+    (0..cands.len()).filter(|&i| started(cands[i].disk)).collect()
 }
 
 fn disk_taken() -> bool {
@@ -177,11 +191,20 @@ pub fn evaluate() {
     let owner = cands.iter().position(|c| c.sh.disk_part() == Some(c.part));
     let reserved = internal_reserves();
     let taken = disk_taken();
-    let target = if owner.is_none() && !reserved && !taken && cands.len() == 1 { Some(0) } else { None };
+    let own = own(&cands);
+    let target = match own[..] {
+        _ if owner.is_some() || taken => None,
+        [k] => Some(k),
+        // Two sticks with the start's GUID (a copy), or two volumes on it: nobody knows which.
+        [_, _, ..] => None,
+        [] => (!reserved && cands.len() == 1).then_some(0),
+    };
     // The candidate set, reported once per change.
     let sig = cands.iter().fold(cands.len() as u64, |h, c| h.wrapping_mul(1_000_003).wrapping_add(c.sh.generation << 8 ^ c.part as u64));
     if LAST_SIG.swap(sig, Ordering::SeqCst) != sig && owner.is_none() && target.is_none() && !cands.is_empty() {
-        let why = if reserved {
+        let why = if own.len() > 1 {
+            "more than one DeSo system partition of the start's stick - remove one"
+        } else if reserved {
             "the internal disk holds DeSoFS"
         } else if taken {
             "/disk is in use"

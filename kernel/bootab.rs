@@ -80,6 +80,22 @@ pub fn partition() -> [u8; 16] {
     g
 }
 
+/// This system started from a USB stick (`note_stick`, once at the start of the file systems).
+static STICK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Called by `fs::init`, when the internal disks are there and no USB disk is yet: a start from a
+/// partition none of them has came from a stick.
+pub fn note_stick() {
+    let g = partition();
+    let internal = (0..crate::block::count()).any(|i| crate::block::partition_id(i).is_some_and(|p| p.1 == g));
+    STICK.store(slot() == 0 && g != [0u8; 16] && !internal, Ordering::SeqCst);
+}
+
+/// Started from a USB stick: /disk is that stick's or nobody's internal disk's (block/usbdisk.rs).
+pub fn from_stick() -> bool {
+    STICK.load(Ordering::SeqCst)
+}
+
 /// The GUID as GPT tools print it (the first three fields little endian).
 pub fn guid_text(g: &[u8; 16]) -> String {
     format!(
@@ -129,6 +145,11 @@ pub(crate) fn boot_partition() -> Res<usize> {
 /// this one and no other.
 pub fn own_esp() -> Option<Option<usize>> {
     (slot() != 0).then(|| boot_partition().ok())
+}
+
+/// Process `id` has an update running: the only program that may write to /esp now (fs/mod.rs).
+pub fn updating(id: u64) -> bool {
+    id != 0 && OWNER.load(Ordering::SeqCst) == id
 }
 
 /// A process has ended and its handles are closed – its last write is over: an update it had
@@ -221,9 +242,10 @@ pub fn is_boot_op(op: u64) -> bool {
     matches!(op, BOOT_OK | UPDATE_BEGIN | UPDATE_END)
 }
 
-/// The A/B actions of sysctl.  `caller`: the process; `from_init`: it is init.  Ok = the text for
-/// the output handle; Err = (error code, the text).
-pub fn sysctl(op: u64, arg: u64, caller: u64, from_init: bool) -> Result<String, (i64, String)> {
+/// The A/B actions of sysctl.  `caller`: the process; `from_init`: it is init; `updater`: it was
+/// started from the sealed /bin/desoupdate.  Ok = the text for the output handle; Err = (error code,
+/// the text).
+pub fn sysctl(op: u64, arg: u64, caller: u64, from_init: bool, updater: bool) -> Result<String, (i64, String)> {
     use crate::userspace::syscalls::{ERROR_ACCESS_DENIED, ERROR_INVALID_ARGUMENT, ERROR_NOT_SUPPORTED};
     let _one = ACTIONS.lock();
     let booted = slot();
@@ -272,6 +294,8 @@ pub fn sysctl(op: u64, arg: u64, caller: u64, from_init: bool) -> Result<String,
             serial_println!("[BOOT] slot {} confirmed - active from now on (STATE generation {})", state::slot_name(booted), n.generation);
             Ok(format!("boot ok: slot {} confirmed (STATE generation {})\n", state::slot_name(booted), n.generation))
         }
+        // The handle alone is not enough: /esp opens for whoever begins.
+        UPDATE_BEGIN | UPDATE_END if !updater => Err((ERROR_ACCESS_DENIED, String::from("only /bin/desoupdate updates\n"))),
         UPDATE_BEGIN => {
             if arg != 0 {
                 return Err((ERROR_INVALID_ARGUMENT, String::from("update begin takes no argument\n")));

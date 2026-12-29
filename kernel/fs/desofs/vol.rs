@@ -126,6 +126,9 @@ pub struct Volume {
     /// The disk object's identity (`block::uid`) – every read and write checks it, so a volume
     /// of a removed USB stick never reaches the disk that got its number.
     disk_uid: u64,
+    /// The claim this volume lives under (`mount_held`): its writes go in that name.  0 – a
+    /// mounted volume, counted as one.
+    owner: u64,
     total: u64,
     uuid: [u8; 16],
     label: [u8; 32],
@@ -171,7 +174,9 @@ fn nomem<T>(_: T) -> FsError {
 
 impl Drop for Volume {
     fn drop(&mut self) {
-        super::mount_leave(self.disk);
+        if self.owner == 0 {
+            super::mount_leave(self.disk);
+        }
         if let Some((i, _)) = &self.view {
             if let Some(c) = VIEWS.get(self.disk).and_then(|d| d.get(*i)) {
                 c.fetch_sub(1, core::sync::atomic::Ordering::SeqCst);
@@ -237,6 +242,16 @@ impl Volume {
     /// Mounts disk `index` (after the stage-1 walk).  A volume the walk allows only
     /// read-only is mounted read-only.
     pub fn mount(index: usize) -> Result<Volume, String> {
+        Volume::open(index, 0)
+    }
+
+    /// The volume for the holder of `claim` on its disk alone: not counted as mounted, and nobody
+    /// else mounts, checks or writes it as long as the claim is held.
+    pub fn mount_held(claim: &crate::block::Claim) -> Result<Volume, String> {
+        Volume::open(claim.index(), claim.id())
+    }
+
+    fn open(index: usize, owner: u64) -> Result<Volume, String> {
         let disk_uid = crate::block::uid(index).ok_or_else(|| format!("disk {}: no such disk", index))?;
         let (report, sc): (Report, super::Scanned) = super::scan_volume(index)?;
         let ro = match &report.state {
@@ -270,12 +285,13 @@ impl Volume {
             }
         }
         let (slot_gen, older_only) = if ro.is_some() { (sc.slot_gen, Vec::new()) } else { (sc.slot_gen, sc.older_only) };
-        if !super::mount_enter(index) {
+        if owner == 0 && !super::mount_enter(index) {
             return Err(String::from("the disk is being checked, repaired or formatted - try again when it is done"));
         }
         Ok(Volume {
             disk: index,
             disk_uid,
+            owner,
             total: sb.total_blocks,
             uuid: sb.uuid,
             label: sb.label,
@@ -2241,12 +2257,12 @@ impl<'a> Tx<'a> {
         self.v.prof.sha_seal_cyc += d;
         let new_root = Ptr { addr: ra, birth: self.gn, sha: rsha };
         // 1. New blocks.
-        let (disk, uid) = (self.v.disk, self.v.disk_uid);
+        let (disk, uid, owner) = (self.v.disk, self.v.disk_uid, self.v.owner);
         let mut err = None;
         let t0 = self.v.prof.now();
         let mut written = 0;
         for (a, d) in self.dirty.iter() {
-            if let Err(e) = crate::block::write_as(disk, uid, a * SECT, &d.buf) {
+            if let Err(e) = crate::block::write_as(disk, uid, owner, a * SECT, &d.buf) {
                 err = Some(e);
                 break;
             }
@@ -2259,7 +2275,7 @@ impl<'a> Tx<'a> {
             return Err(self.fail("write error during a commit"));
         }
         // 2. Flush.
-        let flushed = crate::block::flush_as(disk, uid);
+        let flushed = crate::block::flush_as(disk, uid, owner);
         let d = self.v.prof.since(t1);
         self.v.prof.flush1_cyc += d;
         if flushed.is_err() {
@@ -2275,14 +2291,14 @@ impl<'a> Tx<'a> {
         let rp = ptr_bytes(Some(new_root));
         let sb = superblock(&self.v.uuid, self.gn, self.v.total, used, now(), &rp, &self.v.label);
         let t2 = self.v.prof.now();
-        let wrote = crate::block::write_as(disk, uid, (1 + slot as u64) * SECT, &sb);
+        let wrote = crate::block::write_as(disk, uid, owner, (1 + slot as u64) * SECT, &sb);
         let t3 = self.v.prof.now();
         self.v.prof.sb_write_cyc += if t3.wrapping_sub(t2) > 1 << 62 { 0 } else { t3.wrapping_sub(t2) };
         if wrote.is_err() {
             return Err(self.fail("superblock write error"));
         }
         // 4. Flush – only now is the operation done.
-        let flushed = crate::block::flush_as(disk, uid);
+        let flushed = crate::block::flush_as(disk, uid, owner);
         let d = self.v.prof.since(t3);
         self.v.prof.flush2_cyc += d;
         if flushed.is_err() {

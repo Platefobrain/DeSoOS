@@ -365,14 +365,22 @@ fn parse_manifest(text: &str) -> Result<Manifest, (usize, &'static str)> {
 /// Service table from the manifests in /etc/services (in name order): one entry per
 /// service, or per device of its class.
 fn service_table(defs: &mut [Def; MAX_SERVICES]) -> usize {
+    let n = add_services(MANIFESTS, defs, 0);
+    // Self-test image only: SVC TEST's bad manifests (/etc/services is sealed).
+    #[cfg(selftest)]
+    let n = if stat("/tmp/services-test").is_ok() { add_services("/tmp/services-test", defs, n) } else { n };
+    n
+}
+
+/// The manifests of one directory after the `n` services already there.
+fn add_services(dir: &str, defs: &mut [Def; MAX_SERVICES], mut n: usize) -> usize {
     static mut LIST: [u8; 4096] = [0; 4096];
     let list = unsafe { &mut *core::ptr::addr_of_mut!(LIST) };
-    let len = readdir(MANIFESTS, list);
+    let len = readdir(dir, list);
     if len < 0 {
-        println!("init: {}: {} - no services", MANIFESTS, strerror(len));
-        return 0;
+        println!("init: {}: {} - no services", dir, strerror(len));
+        return n;
     }
-    let mut n = 0;
     let text = core::str::from_utf8(&list[..len as usize]).unwrap_or("");
     for line in text.lines() {
         let file = line.rsplit('\t').next().unwrap_or("");
@@ -382,7 +390,7 @@ fn service_table(defs: &mut [Def; MAX_SERVICES]) -> usize {
         let mut path = [0u8; 80];
         let p = {
             let mut o = Out2::new(&mut path);
-            let _ = core::fmt::write(&mut o, format_args!("{}/{}", MANIFESTS, file));
+            let _ = core::fmt::write(&mut o, format_args!("{}/{}", dir, file));
             o.len
         };
         let path = core::str::from_utf8(&path[..p]).unwrap_or("");

@@ -143,12 +143,15 @@ pub fn self_test() {
     // with a heartbeat answered, no reply channel left open, misses only where svctest made
     // them), and init's handles at the end not above the start.
     const BAD: [(&str, &[u8]); 5] = [
-        ("/etc/services/zz-bad.svc", b"name bad\nprogram /bin/echod\ngrant root\nfiles none\n"),
-        ("/etc/services/zz-dup.svc", b"name dup\nprogram /bin/echod\nfiles none\nfiles all\n"),
-        ("/etc/services/zz-name.svc", b"name echo\nprogram /bin/echod\nfiles none\n"),
-        ("/etc/services/zz-kern.svc", b"name kern\nprogram /bin/echod\ndevice pci 00:04.0\nfiles none\n"),
-        ("/etc/services/zz-roles.svc", b"name roles\nprogram /bin/echod\ngrant blk\ngrant net\nfiles none\n"),
+        ("/tmp/services-test/zz-bad.svc", b"name bad\nprogram /bin/echod\ngrant root\nfiles none\n"),
+        ("/tmp/services-test/zz-dup.svc", b"name dup\nprogram /bin/echod\nfiles none\nfiles all\n"),
+        ("/tmp/services-test/zz-name.svc", b"name echo\nprogram /bin/echod\nfiles none\n"),
+        ("/tmp/services-test/zz-kern.svc", b"name kern\nprogram /bin/echod\ndevice pci 00:04.0\nfiles none\n"),
+        ("/tmp/services-test/zz-roles.svc", b"name roles\nprogram /bin/echod\ngrant blk\ngrant net\nfiles none\n"),
     ];
+    // /etc/services is sealed: the self-test init also reads this directory.
+    check!(crate::fs::write_file("/etc/services/zz-x.svc", b"name x\n").is_err(), "/etc/services takes a new manifest");
+    let _ = crate::fs::mkdir("/tmp/services-test");
     for (path, text) in BAD {
         check!(crate::fs::write_file(path, text).is_ok(), "write {}", path);
     }
@@ -158,6 +161,7 @@ pub fn self_test() {
     for (path, _) in BAD {
         let _ = crate::fs::remove(path);
     }
+    let _ = crate::fs::remove("/tmp/services-test");
     check!(r.is_some(), "init test /bin/svctest did not finish");
     let (kind, out) = r.unwrap();
     // svctest also prints other lines (the hung netd's time) – its result is the one with "checks OK".

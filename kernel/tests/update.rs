@@ -18,7 +18,8 @@
 //   badback   desoupdate whose read-back differs (a byte changed, one byte less, one more after
 //             the write) or fails: each refused, the slot stays "being written", never started
 //   race      eight BOOT_UPDATE_BEGINs at once: exactly one wins; its END from another process
-//             refused; desoupdate while another one runs refused, after that one was killed fine
+//             refused; desoupdate while another one runs refused, after that one was killed fine;
+//             /esp closed to every other program before, during and after it
 //   okrace    (a trial) init's BOOT_OK while others keep trying to begin an update: neither
 //             write is lost
 //   hung      (a trial) the real init with a service that hangs at once: never confirmed
@@ -95,11 +96,11 @@ fn desoupdate(ms: u64) -> Result<String, String> {
     shell(&alloc::format!("desoupdate /esp/EFI/DESO/{s}.EFI /esp/EFI/DESO/{s}.SIG\n"), ms)
 }
 
-/// desoupdate itself (no shell – its own PID), with the SYSCTL handle in slot 4.
+/// desoupdate through a shell of its own – that shell's PID; its update has the program's (`bootab::test_owner`).
 fn desoupdate_task() -> Result<TaskId, String> {
     let s = bootab::state::slot_name(bootab::slot());
-    let (efi, sig) = (alloc::format!("/esp/EFI/DESO/{s}.EFI"), alloc::format!("/esp/EFI/DESO/{s}.SIG"));
-    exec("/bin/desoupdate", &["desoupdate", &efi, &sig], "/", &shell_opts("")).map_err(|_| String::from("cannot start /bin/desoupdate"))
+    let opts = shell_opts(&alloc::format!("desoupdate /esp/EFI/DESO/{s}.EFI /esp/EFI/DESO/{s}.SIG\n"));
+    exec("/bin/sh", &["sh"], "/", &opts).map_err(|_| String::from("cannot start /bin/sh"))
 }
 
 /// The real init with its services and `args` as its test program; its output.
@@ -158,7 +159,7 @@ fn wait_go() {
 
 fn begin_once(k: usize) {
     wait_go();
-    if bootab::sysctl(bootab::UPDATE_BEGIN, 0, RACER + k as u64, false).is_ok() {
+    if bootab::sysctl(bootab::UPDATE_BEGIN, 0, RACER + k as u64, false, true).is_ok() {
         WON.fetch_add(1, Ordering::SeqCst);
     }
     DONE.fetch_add(1, Ordering::SeqCst);
@@ -169,7 +170,7 @@ fn begin_until_confirmed(k: usize) {
     wait_go();
     loop {
         let last = CONFIRMED.load(Ordering::SeqCst);
-        if bootab::sysctl(bootab::UPDATE_BEGIN, 0, RACER + k as u64, false).is_ok() {
+        if bootab::sysctl(bootab::UPDATE_BEGIN, 0, RACER + k as u64, false, true).is_ok() {
             WON.fetch_add(1, Ordering::SeqCst);
             break;
         }
@@ -183,7 +184,7 @@ fn begin_until_confirmed(k: usize) {
 
 fn confirm_once(_: usize) {
     wait_go();
-    if bootab::sysctl(bootab::BOOT_OK, 0, RACER, true).is_ok_and(|t| t.contains("confirmed")) {
+    if bootab::sysctl(bootab::BOOT_OK, 0, RACER, true, false).is_ok_and(|t| t.contains("confirmed")) {
         CONFIRMED.store(true, Ordering::SeqCst);
     }
     DONE.fetch_add(1, Ordering::SeqCst);
@@ -230,12 +231,12 @@ fn step(step: &str) -> Result<String, String> {
         }
         "confirm" => {
             // Outside init: refused, nothing written.
-            let r = bootab::sysctl(bootab::BOOT_OK, 0, RACER, false);
+            let r = bootab::sysctl(bootab::BOOT_OK, 0, RACER, false, false);
             check!(matches!(r, Err((ERROR_ACCESS_DENIED, _))), "BOOT_OK from outside init: {:?}", r.map_err(|e| e.0));
             // A wrong generation: refused, nothing written.
             let real = bootab::test_generation(None);
             bootab::test_generation(Some(real.wrapping_add(7)));
-            let r = bootab::sysctl(bootab::BOOT_OK, 0, RACER, true);
+            let r = bootab::sysctl(bootab::BOOT_OK, 0, RACER, true, false);
             bootab::test_generation(Some(real));
             check!(matches!(r, Err((ERROR_INVALID_ARGUMENT, _))), "BOOT_OK with a wrong generation: {:?}", r.map_err(|e| e.0));
             check!(bootab::describe() == before, "a refused BOOT_OK changed the state: {}", bootab::describe());
@@ -275,26 +276,45 @@ fn step(step: &str) -> Result<String, String> {
             let s = bootab::describe();
             check!(generation(&s) == generation(&before) + 1, "one BEGIN accepted, but {} -> {}", before, s);
             let other = bootab::state::other(bootab::slot()) as u64;
-            let r = bootab::sysctl(bootab::UPDATE_END, other, RACER + 100, false);
+            let r = bootab::sysctl(bootab::UPDATE_END, other, RACER + 100, false, true);
             check!(matches!(r, Err((ERROR_ACCESS_DENIED, _))), "END from another process: {:?}", r.map_err(|e| e.0));
             check!(bootab::describe() == s, "a refused END changed the state");
             check!(end_racer(), "the update did not end with its process");
+            // Not /bin/desoupdate – the handle alone does not begin an update.
+            for (op, arg) in [(bootab::UPDATE_BEGIN, 0), (bootab::UPDATE_END, other)] {
+                let r = bootab::sysctl(op, arg, RACER, false, false);
+                check!(matches!(r, Err((ERROR_ACCESS_DENIED, _))), "action {} from another program: {:?}", op, r.map_err(|e| e.0));
+            }
+            shell("cp /bin/desoupdate /tmp/desoupdate\n", 30_000)?;
+            let s = bootab::state::slot_name(bootab::slot());
+            let (efi, sig) = (alloc::format!("/esp/EFI/DESO/{s}.EFI"), alloc::format!("/esp/EFI/DESO/{s}.SIG"));
+            let id = exec("/tmp/desoupdate", &["desoupdate", &efi, &sig], "/", &shell_opts("")).map_err(|_| String::from("cannot start the copy"))?;
+            check!(wait_for(60_000, || sched::task_info(id).is_none()), "the copy did not end");
+            let out = String::from_utf8_lossy(&captured_output(id).unwrap_or_default()).into_owned();
+            check!(!out.contains("is being written"), "a copy of desoupdate began an update: {}", out.trim());
+            super::install::esp_closed("before an update")?;
             // The program: a second one is refused while the first runs; the first killed – fine.
             stop_file(Some("S2"));
-            let first = desoupdate_task()?;
+            let sh = desoupdate_task()?;
             check!(wait_for(120_000, || crate::fs::stat("/tmp/desoupdate-hang").is_ok()), "desoupdate never reached S2");
-            check!(bootab::test_owner() == first, "the update's owner is {}, not desoupdate {}", bootab::test_owner(), first);
+            let first = bootab::test_owner();
+            check!(first != 0 && first != sh, "the update's owner is {} (the shell is {})", first, sh);
             let out = desoupdate(120_000)?;
             check!(out.contains("another update is running"), "a second desoupdate: {}", out.trim());
             check!(bootab::test_owner() == first, "the refused desoupdate took the update away");
+            super::install::esp_closed("while desoupdate runs")?;
             let _ = sched::request_exit(first);
-            check!(wait_for(10_000, || sched::task_info(first).is_none()), "desoupdate did not end after a kill");
+            check!(wait_for(10_000, || sched::task_info(first).is_none() && sched::task_info(sh).is_none()), "desoupdate did not end after a kill");
             check!(bootab::test_owner() == 0, "a killed desoupdate still owns the update");
+            super::install::esp_closed("after a killed desoupdate")?;
+            stop_file(Some("late"));
+            let out = desoupdate(120_000);
             stop_file(None);
-            let out = desoupdate(120_000)?;
+            let out = out?;
             check!(out.contains("tried at the next start"), "desoupdate after a killed one: {}", out.trim());
+            check!(out.contains("late write: refused"), "a handle of the finished update still writes: {}", out.trim());
             let after = report();
-            Ok(alloc::format!("1 of {} BEGINs at once accepted, END only from its process, a second desoupdate refused, after a kill a new one finished: {}", RACERS, after))
+            Ok(alloc::format!("1 of {} BEGINs at once accepted, END only from its process, a second desoupdate refused, after a kill a new one finished; nobody else could begin one or write to /esp, not even the finished one through an old handle: {}", RACERS, after))
         }
         "okrace" => {
             let g = generation(&before);
@@ -384,9 +404,9 @@ fn dup(before: &str) -> Result<String, String> {
     check!(esps == 3, "{} EFI System partitions, expected 3 (the disk, its clone, a foreign one)", esps);
     check!(before.starts_with("none (2 partitions"), "the state was read: {}", before);
     check!(crate::fs::esp_disk().is_none() && crate::fs::stat("/esp").is_err(), "/esp is mounted: {:?}", crate::fs::esp_disk());
-    let r = bootab::sysctl(bootab::BOOT_OK, 0, RACER, true);
+    let r = bootab::sysctl(bootab::BOOT_OK, 0, RACER, true, false);
     check!(matches!(r, Err((ERROR_IO, _))), "BOOT_OK: {:?}", r.map_err(|e| e.0));
-    let r = bootab::sysctl(bootab::UPDATE_BEGIN, 0, RACER, false);
+    let r = bootab::sysctl(bootab::UPDATE_BEGIN, 0, RACER, false, true);
     check!(matches!(r, Err((ERROR_IO, _))), "BOOT_UPDATE_BEGIN: {:?}", r.map_err(|e| e.0));
     check!(bootab::test_owner() == 0, "a refused BEGIN left an owner");
     Ok(String::from("two partitions with the start's GUID: BOOT_OK and an update refused, no /esp although a foreign one is there"))

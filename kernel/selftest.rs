@@ -415,8 +415,9 @@ fn detect_phase() {
     }
     if first == Some("install") {
         let rest = text["install".len()..].trim();
-        let ok = matches!(rest, "try" | "nousun" | "live" | "install" | "busy" | "first" | "again" | "again stick" | "gone" | "other" | "unsafe")
-            || rest.strip_prefix("stop ").is_some_and(|p| matches!(p, "K1" | "K2" | "K3" | "K4" | "K5" | "K6" | "K7" | "P1" | "P2"));
+        let ok = matches!(rest, "try" | "nousun" | "live" | "install" | "busy" | "first" | "again" | "again stick" | "gone" | "other" | "unsafe" | "oldcopy")
+            || matches!(rest, "repair" | "tryrepair" | "nonapraw" | "files" | "copy" | "nodisk" | "nofiles" | "restore" | "held repair" | "held restore" | "seed" | "kept" | "restored" | "esp")
+            || rest.strip_prefix("repair ").unwrap_or(rest).strip_prefix("stop ").is_some_and(|p| matches!(p, "K1" | "K2" | "K3" | "K4" | "K5" | "K6" | "K7" | "P1" | "P2"));
         let mut b = [0u8; 24];
         if ok {
             b[..rest.len()].copy_from_slice(rest.as_bytes());
