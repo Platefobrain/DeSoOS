@@ -243,6 +243,9 @@ fn main(args: deso::Args) -> i32 {
         Ok(()) => 0,
         Err(Fail(code, msg)) => {
             eprintln!("desoupdate: {}", msg);
+            if code == 4 {
+                eprintln!("desoupdate: if the disk stopped answering, it is not known what is on it: restart and do this again");
+            }
             code
         }
     }

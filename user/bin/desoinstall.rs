@@ -12,14 +12,14 @@
 // 1. SYSCTL_INSTALL_CHECK: the kernel checks the disk and says what is on both partitions now;
 // 2. the signatures of the stick's kernel and selector (the key store /etc/desopkg/keys,
 //    common/slotsig.rs) – nothing is installed that would not start;
-// 3. two questions, always both, never answered by an option or a pipe: the disk's name, then USUN;
+// 3. two questions, always both, never answered by an option or a pipe: the disk's name, then ERASE;
 // 4. SYSCTL_INSTALL_BEGIN: the kernel holds both partitions for this process, invalidates the old
 //    boot state, formats both and mounts "DeSo boot" at /target (visible to this process only);
 // 5. the kernel into slots A and B, both signatures, the selector, STATE with both copies empty;
 //    flushed, read back piece by piece, compared (SHA-256 and length);
 // 6. SYSCTL_INSTALL_END: the kernel writes the valid STATE – only now the disk starts DeSo OS.
 // A repair goes the same way: 1. SYSCTL_INSTALL_REPAIR_CHECK (the old "DeSo boot" is then at /target to
-// read), 3. NAPRAW instead of USUN, 4. "DeSo boot" alone.  Before that question: the version of this
+// read), 3. REPAIR instead of ERASE, 4. "DeSo boot" alone.  Before that question: the version of this
 // stick's kernel and of the ones in the slots (common/efiver.rs, only from a file whose signature is
 // good), and a warning when the stick's is the older one.
 // A power loss from 4 to 6 leaves a disk that starts nothing: start from the stick, install again.
@@ -60,9 +60,9 @@ const KEYS: &str = "/etc/desopkg/keys";
 const EFI_MAX: usize = 64 * 1024 * 1024;
 const TARGET: &str = "/target";
 /// What has to be typed before anything is erased (no Polish letter: not every keyboard has them).
-const ERASE: &str = "USUN";
+const ERASE: &str = "ERASE";
 /// The same before a repair.
-const REPAIR: &str = "NAPRAW";
+const REPAIR: &str = "REPAIR";
 
 struct Fail(i32, String);
 
@@ -425,6 +425,9 @@ fn main(args: deso::Args) -> i32 {
         Ok(()) => 0,
         Err(Fail(code, msg)) => {
             eprintln!("desoinstall: {}", msg);
+            if code == 4 {
+                eprintln!("desoinstall: if the disk stopped answering, it is not known what is on it: restart from the stick and do this again");
+            }
             code
         }
     }

@@ -34,6 +34,12 @@
 #       newer older      slot A's kernel says version 9.9.9 / 0.1.0 (signed again with the test key)
 #   installdisk.py stick IMG            SHA-256 of a stick without its "DeSo system" (that is its /disk)
 #   installdisk.py nosystem IMG         a stick's "DeSo system" taken out of its table (made without --with-disk)
+#   installdisk.py trace LOG NSIDS none|boot|system|both [stopped|shutdown=N]
+#       what QEMU's own trace says the system sent to its NVMe disks: only reads, writes and flushes; every
+#       write in the first of NSIDS, whole inside that partition (either of the two); the last start of the
+#       controllers ended by a stop / by N shutdown notifications, and no command came after that.  The
+#       firmware's commands (before the kernel first stops a controller to start it anew) are only counted:
+#       it repairs a damaged backup GPT by itself.
 #   installdisk.py version EFI OUT x.y.z      a kernel file that says another version (not signed)
 import hashlib
 import os
@@ -338,6 +344,55 @@ def harm(img, what):
     t.flush()
 
 
+def trace(log, nsids, where, end):
+    """(problem or None, summary)"""
+    ids = [int(n) for n in nsids.split(",")]
+    allowed = {"none": [], "both": ["boot", "system"]}.get(where, [where])
+    reads = writes = flushes = seen = 0
+    stopped = shut = after = 0
+    firmware = True
+    for line in open(log, errors="replace"):
+        m = re.match(r"pci_nvme_(\w+) ?(.*)", line)
+        if not m:
+            continue
+        what, rest = m.groups()
+        num = {k: int(v, 0) for k, v in re.findall(r"(\w+) (0x[0-9a-f]+|\d+)", rest)}
+        if what == "mmio_start_success":
+            stopped = shut = after = 0
+        elif what == "mmio_stopped":
+            stopped, after, firmware = stopped + 1, 0, False
+        elif what == "mmio_shutdown_set":
+            shut, after = shut + 1, 0
+        elif firmware:
+            reads += what == "io_cmd"
+        elif what == "admin_cmd":
+            # Delete / create queues, Get Log Page, Identify, Set / Get Features, Asynchronous Event.
+            if num["opc"] not in (0, 1, 2, 4, 5, 6, 9, 10, 12):
+                return "admin command %#x" % num["opc"], ""
+        elif what == "io_cmd":
+            after += 1
+            op, ns = num["opc"], num["nsid"]
+            if op not in (0, 1, 2):
+                return "I/O command %#x" % op, ""
+            if ns not in ids or (op != 2 and ns != ids[0]):
+                return "command %#x to namespace %d" % (op, ns), ""
+            flushes, writes, reads = flushes + (op == 0), writes + (op == 1), reads + (op == 2)
+        elif what == "write":
+            seen += 1
+            lo, hi = num["lba"], num["lba"] + num["nlb"]
+            if num["nsid"] != ids[0] or not any(PARTS[p][0] <= lo and hi <= sum(PARTS[p]) for p in allowed):
+                return "a write to namespace %d, sectors %d-%d, not in %s" % (num["nsid"], lo, hi - 1, where), ""
+    if seen != writes:
+        return "%d write commands, %d of them described" % (writes, seen), ""
+    if reads == 0:
+        return "nothing in the trace", ""
+    if end == "stopped" and (stopped == 0 or after):
+        return "the controller was stopped %d times, then %d commands" % (stopped, after), ""
+    if end.startswith("shutdown=") and (shut != int(end[9:]) or after or flushes == 0):
+        return "%d shutdown notifications, then %d commands; %d flushes" % (shut, after, flushes), ""
+    return None, "%d reads, %d writes, %d flushes" % (reads, writes, flushes)
+
+
 def main():
     a = sys.argv[1:]
     if len(a) >= 2 and a[0] == "make":
@@ -354,6 +409,10 @@ def main():
         print(stick(a[1]))
     elif len(a) == 2 and a[0] == "nosystem":
         nosystem(a[1])
+    elif len(a) in (4, 5) and a[0] == "trace":
+        bad, text = trace(a[1], a[2], a[3], a[4] if len(a) == 5 else "")
+        print(bad or text)
+        sys.exit(1 if bad else 0)
     elif len(a) >= 3 and a[0] == "harm":
         harm(a[1], a[2:])
     elif len(a) == 4 and a[0] == "version":
@@ -361,7 +420,7 @@ def main():
     elif len(a) == 2 and a[0] == "sector" and a[1] in ("gpt", "boot", "system"):
         print(sector(a[1]))
     else:
-        sys.exit("usage: installdisk.py make IMG [WHAT...] | table IMG WHAT | others IMG | sector gpt|boot|system | part IMG boot|system | harm IMG WHAT... | stick IMG | nosystem IMG | version EFI OUT x.y.z")
+        sys.exit("usage: installdisk.py make IMG [WHAT...] | table IMG WHAT | others IMG | sector gpt|boot|system | part IMG boot|system | harm IMG WHAT... | stick IMG | nosystem IMG | trace LOG NSIDS WHERE [END] | version EFI OUT x.y.z")
 
 
 if __name__ == "__main__":

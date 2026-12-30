@@ -293,7 +293,7 @@ fn examine(disk: usize, held: u64, repair: bool) -> Res<(Plan, String)> {
         return no("this system started from this disk");
     }
     if !grants::possible(disk) {
-        return no("writing to this disk is switched off in this version of DeSo OS");
+        return no("DeSo OS cannot write to this kind of disk");
     }
     let Some(uid) = block::uid(disk) else { return no("the disk is gone") };
     let errors = block::read_errors(disk);

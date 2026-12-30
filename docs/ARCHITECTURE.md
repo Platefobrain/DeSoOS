@@ -960,8 +960,9 @@ commit; a failed commit itself answers `ERROR_READ_ONLY`). Such files go at the 
 
 **Data protection on real hardware** – independent barriers:
 
-1. the NVMe driver writes only to a controller emulated by QEMU; a real SSD is read-only (the way to write two
-   partitions of it exists and is switched off by one constant, see "Writing to an NVMe disk"),
+1. the NVMe driver writes freely only to a controller emulated by QEMU; a real SSD is read-only as a whole, and at most its
+   two DeSo partitions can be given writes – by an installation, a repair or a start from that disk (see "Writing to an NVMe
+   disk"),
 2. the block layer rejects every write to a read-only disk (partitions, formatting, files → `ERROR_READ_ONLY`),
 3. FAT32 on a read-only disk rejects changes up front,
 4. USB storage is read-only end to end (see "USB").
@@ -2933,7 +2934,7 @@ sealed, like all of `/bin`: nobody can change, remove or replace it. The SYSCTL 
 
 It also says what is there now: a DeSoFS with its files, a damaged one, an old installation, unrecognised data, or nothing at the start and the end (the middle is not looked at).
 
-**The questions** – both, always, on the keyboard (no option, no pipe): the disk's name, then `USUN`.
+**The questions** – both, always, on the keyboard (no option, no pipe): the disk's name, then `ERASE`.
 
 **BEGIN** claims both partitions (`block::claim`), does every check again and compares the result with CHECK's. From here to the end no
 other write, flush, format, repair or mount reaches them, nor a write to the whole disk inside them (`part_claimed`). Then, in this order:
@@ -2971,7 +2972,7 @@ all of them: "DeSo boot" is made anew, exactly as an installation makes it, with
 - Refused when a sound superblock of the "DeSo system" says a format version or a feature this kernel does not know
   (`desofs::too_new`): the repaired system would start without `/disk`, or with a read-only one. That is asked of the kernel
   that runs, so the kernel to install must be that one: version and build time of the file against `running` in the check's text.
-- The questions: the disk's name, then `NAPRAW`. BEGIN and END as in an installation, but "DeSo boot" alone is claimed and granted:
+- The questions: the disk's name, then `REPAIR`. BEGIN and END as in an installation, but "DeSo boot" alone is claimed and granted:
   on a locked disk no write can reach "DeSo system", whatever goes wrong. A power loss: repair again.
 - Directories that cannot be read are no refusal here – they are what a repair is for; the user is told that somebody else's
   file cannot be ruled out. A foreign file that can be seen is one.
@@ -2980,14 +2981,17 @@ all of them: "DeSo boot" is made anew, exactly as an installation makes it, with
 disk nothing may be written when the system started from the stick, so `repair … yes` and `snapshot restore … yes` get a write grant
 for one operation (`grants::once`), always in this order: the partition claimed, the partition table checked, the grant, the work
 (its writes in the claim's name), the grant taken back, the claim let go – on every way out, a kill and an error too. There is no
-moment with the grant and without the claim. `snapshot restore` takes the claim on every disk since v0.95.4 (`desofs::restore`,
+moment with the grant and without the claim. `snapshot create` and `delete` on an unmounted volume hold it the same way (`desofs::alone`,
+v0.95.5), without a grant: on a locked disk they refuse. Before, two of them at once could each write with its own map of free blocks.
+`snapshot restore` takes the claim on every disk since v0.95.4 (`desofs::restore`,
 `Volume::mount_held`); before, it only looked once whether the volume was mounted, and another process could have mounted or
 written it meanwhile. `desofs mount` from the stick stays read-only there – enough to copy files to the stick's `/disk`.
 `desofs format` gets no grant. With both superblocks damaged `repair` refuses and nothing here brings the files back.
 
 **Tests**: RECOVERY TEST (`tests/recovery-test.sh`): a disk installed by `desoinstall`, with files and a snapshot, harmed in every way
-above and repaired; versions, formats too new, refusals, a power loss at each step, everybody at the partition during a repair and
-a restore, `/esp`. `--mutants`: `repairall`, `grantstays`, `restorenoclaim`, `espopen`, `binopen`.
+above and repaired; versions, formats too new, refusals, a power loss at each step, everybody at the partition during a repair,
+a restore and a snapshot made or deleted, `/esp`. `--mutants`: `repairall`, `grantstays`, `restorenoclaim`, `snapnoclaim`, `espopen`,
+`binopen`.
 
 ### Writing to an NVMe disk
 
@@ -2998,14 +3002,39 @@ Each time the strict table check comes first; one fault anywhere in the table an
 runs with `/disk` read-only). Every write passes two range checks – the partition's and the driver's own list. No TRIM, Format or
 Sanitize is ever sent.
 
-**On real hardware this is switched off**: `REAL_NVME_GRANTS = false`. QEMU's disk is writable as before; the self-test image
-can lock it like a real one (`opt/deso/nvmelock`), which is how the whole way is tested.
+Nothing switches this off or on: any NVMe controller that is not QEMU's own is locked. The tests take the same way – QEMU's disk
+says it is another maker's (`use-intel-id=on`). A disk with 4096 B blocks gets no grant.
+
+**A disk that does not answer.** A command not finished within 10 s, or a controller that reports a fatal state, still belongs to the
+controller: a late write would send whatever the shared buffer holds by then to the old address. So the driver gives up
+(`Nvme::give_up`):
+
+1. the disk is off – every read, write and flush is an error, asked before anything of its memory is touched;
+2. CC.EN = 0, then at most CAP.TO for CSTS.RDY = 0; a controller that does not stop loses bus mastering;
+3. its memory (data buffer, PRP list, both pairs of queues) is never used, read or given back until the next start.
+
+No reset, no second try. What the last write did is not known: the program gets an error, never "saved"; DeSoFS turns read-only. After a
+restart the volume is as before that change or as after it, since the new superblock is written after its blocks and a flush –
+a mount checks the metadata, `desofs check` everything. A controller that fails while it is being set up is stopped the same way.
+
+**The end of the system** (`shell::close_down`, for `halt` and `reboot`), always in this order:
+
+1. files closed: the VFS lock taken for writing for good – what runs ends first, what comes later waits and is never told "saved";
+2. disks closed (`block::close`): writes and flushes only of the task that shuts down, asked under each disk's lock;
+3. the last sync, of every file system also after one that failed (that one is named on the screen);
+4. every NVMe disk told (CC.SHN = 01), under its lock and so after its last operation; waiting for CSTS.SHST = 10 as long as the
+   disk says it needs (RTD3E), at least 5 s, at most 60 s. No command follows.
+
+A kernel panic sends nothing to a disk.
 
 **Tests**: INSTALL TEST (`tests/install-test.sh`; disks made by `tests/installdisk.py`): the installation and
 starts without the stick, an update of the installed system, every refusal, read errors, a power loss at each step on a new disk
 and over an installed one, a killed installer, every other way of writing during an installation, an unsound table in an
-installed system; SHA-256 of everything outside the two partitions before and after. `--mutants`: `foreignpartition`, `earlystate`,
-`otherdisk`, `overlap`, `keepstate`, `noclaim`.
+installed system; no answer to a command (each kind of one commit, a read, a controller that does not stop); `halt` and `reboot`, also with
+writers that go on; two namespaces, 4096 B blocks, the normal image. SHA-256 of everything outside the two partitions before
+and after, and an independent witness: QEMU's own trace of every start says which commands reached the disk, to which
+namespace, and that each write lies inside the partition this step may write (`installdisk.py trace`). `--mutants`:
+`foreignpartition`, `earlystate`, `otherdisk`, `overlap`, `keepstate`, `noclaim`, `lateio`, `openhalt`, `noshutdown`.
 
 ## Packages – desopkg (`user/bin/desopkg.rs`, v0.82)
 

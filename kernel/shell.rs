@@ -31,9 +31,7 @@ const MIN_LINE: usize = 24;
 const LINE_MAX: usize = 4096;
 const HISTORY_MAX: usize = 32;
 
-// ------------------------------------------------------------
-// Line editor
-// ------------------------------------------------------------
+// --- Line editor ---
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Edit {
@@ -291,9 +289,7 @@ impl LineEditor {
     }
 }
 
-// ------------------------------------------------------------
-// Commands
-// ------------------------------------------------------------
+// --- Commands ---
 
 struct Command {
     name: &'static str,
@@ -517,9 +513,7 @@ fn cmd_sleep(args: &str, out: &mut dyn Write, _: &mut Context) {
     }
 }
 
-// ------------------------------------------------------------
-// Tasks
-// ------------------------------------------------------------
+// --- Tasks ---
 
 fn cmd_ps(_: &str, out: &mut dyn Write, _: &mut Context) {
     use crate::sched;
@@ -1296,9 +1290,7 @@ fn cmd_disk(args: &str, out: &mut dyn Write, _: &mut Context) {
     }
 }
 
-// ------------------------------------------------------------
-// Files
-// ------------------------------------------------------------
+// --- Files ---
 
 fn human_size(n: u64) -> String {
     if n < 1024 {
@@ -1981,9 +1973,28 @@ fn cmd_date(_: &str, out: &mut dyn Write, _: &mut Context) {
     let _ = writeln!(out, "clock {}", crate::time::lkg::describe_sync());
 }
 
-fn cmd_reboot(_: &str, out: &mut dyn Write, _: &mut Context) {
-    let _ = crate::fs::sync_all();
-    let _ = writeln!(out, "Rebooting...");
+/// Before a restart or the end: no new change to a file or a disk, everything written, every disk
+/// told that the power goes – in this order, so nothing a program was told is saved gets lost.
+fn close_down() {
+    #[cfg(not(install_mutant = "openhalt"))]
+    {
+        crate::fs::close();
+        crate::block::close();
+    }
+    for (path, r) in crate::fs::sync_each() {
+        if let Err(e) = r {
+            crate::serial_println!("{}: NOT EVERYTHING WAS WRITTEN: {} - the last changes there may be lost", path, e);
+        }
+    }
+    #[cfg(selftest)]
+    crate::tests::install_closed();
+    #[cfg(not(install_mutant = "noshutdown"))]
+    crate::block::shut_down();
+}
+
+fn cmd_reboot(_: &str, _: &mut dyn Write, _: &mut Context) {
+    close_down();
+    crate::serial_println!("Rebooting...");
     crate::drivers::ps2::reset_cpu();
     // The controller did not reset – triple fault (empty IDT + exception).
     unsafe {
@@ -1992,9 +2003,9 @@ fn cmd_reboot(_: &str, out: &mut dyn Write, _: &mut Context) {
     }
 }
 
-fn cmd_halt(_: &str, out: &mut dyn Write, _: &mut Context) {
-    let _ = crate::fs::sync_all();
-    let _ = writeln!(out, "System halted. You can close QEMU.");
+fn cmd_halt(_: &str, _: &mut dyn Write, _: &mut Context) {
+    close_down();
+    crate::serial_println!("System halted. You can switch the computer off.");
     loop {
         unsafe { core::arch::asm!("cli", "hlt") };
     }
@@ -2141,6 +2152,20 @@ fn on_volume<T>(disk: usize, f: impl FnOnce(&mut crate::fs::desofs::vol::Volume)
     (f.take().unwrap())(&mut v)
 }
 
+/// The same for a change: an unmounted volume is held alone from the first look to the last write.
+fn change_volume(disk: usize, what: &str, f: impl FnOnce(&mut crate::fs::desofs::vol::Volume) -> Result<(), String>) -> Result<(), String> {
+    let mut f = Some(f);
+    let mut res = Ok(());
+    if crate::fs::with_mounted_desofs(disk, &mut |v| {
+        if let Some(f) = f.take() {
+            res = f(v);
+        }
+    }) {
+        return res;
+    }
+    f.take().map_or(Ok(()), |f| crate::fs::desofs::alone(disk, what, f))
+}
+
 /// Said before a repair or a restore begins.
 const COPY_FIRST: &str = "Copy important files first, if the volume still mounts: 'desofs mount', then cp to a stick's /disk.";
 
@@ -2178,7 +2203,7 @@ fn cmd_snapshot(w: &[&str], out: &mut dyn Write, _ctx: &mut Context) {
                 let _ = writeln!(out, "  {:<24} {:>10}  {} blocks ({} KiB)", s.name, s.created_gen, only, only * 4);
             }
         }),
-        "create" => valid_snapshot_name(name).and_then(|_| on_volume(disk, |v| v.snapshot_create(name))).map(|_| {
+        "create" => valid_snapshot_name(name).and_then(|_| change_volume(disk, "create", |v| v.snapshot_create(name).map(|_| ()))).map(|_| {
             let _ = writeln!(out, "disk {}: snapshot {} created", disk, name);
         }),
         "mount" => {
@@ -2202,7 +2227,7 @@ fn cmd_snapshot(w: &[&str], out: &mut dyn Write, _ctx: &mut Context) {
             let _ = writeln!(out, "To continue type: desofs snapshot delete {} {} yes", disk, name);
             Ok(())
         }),
-        "delete" => on_volume(disk, |v| v.snapshot_delete(name)).map(|_| {
+        "delete" => change_volume(disk, "delete", |v| v.snapshot_delete(name)).map(|_| {
             let _ = writeln!(out, "disk {}: snapshot {} deleted", disk, name);
         }),
         "restore" if mounted || crate::fs::desofs::is_mounted(disk) => {
@@ -2391,9 +2416,7 @@ fn run_to_string(line: &str) -> String {
     out
 }
 
-// ------------------------------------------------------------
-// Shell loop
-// ------------------------------------------------------------
+// --- Shell loop ---
 
 pub fn run() -> ! {
     let mut out = console::writer();
@@ -2448,9 +2471,7 @@ pub fn run() -> ! {
     }
 }
 
-// ------------------------------------------------------------
-// TEST (only builds with --cfg selftest)
-// ------------------------------------------------------------
+// --- TEST (only builds with --cfg selftest) ---
 
 #[cfg(selftest)]
 macro_rules! check {

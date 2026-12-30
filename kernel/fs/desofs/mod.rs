@@ -136,9 +136,7 @@ impl Report {
     }
 }
 
-// ------------------------------------------------------------
-// Device access – only reads.
-// ------------------------------------------------------------
+// --- Device access – only reads. ---
 
 pub(crate) struct Dev {
     pub(crate) index: usize,
@@ -161,9 +159,7 @@ impl Dev {
     }
 }
 
-// ------------------------------------------------------------
-// The maps (errata E1) – in 64 KiB pieces, allocated fallibly.
-// ------------------------------------------------------------
+// --- The maps (errata E1) – in 64 KiB pieces, allocated fallibly. ---
 
 const CHUNK: usize = 64 * 1024;
 
@@ -256,9 +252,7 @@ impl BitMap {
     }
 }
 
-// ------------------------------------------------------------
-// The walk.
-// ------------------------------------------------------------
+// --- The walk. ---
 
 /// Statistics of one superblock's walk.
 #[derive(Default)]
@@ -754,11 +748,9 @@ fn exclusive(dev: &Dev, sb: &Superblock, entries: &[(usize, RootEntry)], entry: 
     Ok(scan.marked - before)
 }
 
-// ------------------------------------------------------------
-// Mounted volumes and the disk claim – `desofs check`, `repair` and `format` take the disk
+// --- Mounted volumes and the disk claim – `desofs check`, `repair` and `format` take the disk
 // for themselves (block::claim, claimseq.rs): a mounted disk is refused, and a claimed disk
 // cannot be mounted; no other write reaches a claimed disk.
-// ------------------------------------------------------------
 
 const MOUNT_SLOTS: usize = 64;
 static MOUNTED: [core::sync::atomic::AtomicU64; MOUNT_SLOTS] = [const { core::sync::atomic::AtomicU64::new(0) }; MOUNT_SLOTS];
@@ -792,9 +784,23 @@ pub(crate) fn claim_disk(disk: usize) -> Result<crate::block::Claim, String> {
     }
 }
 
-/// `desofs snapshot restore`: the disk is ours from before the first look to the last write – nobody
-/// mounts, checks, formats or writes it meanwhile, not even through the disk its partition lies on.
-/// A "DeSo system" of a locked disk gets its writes for exactly this long (block/grants.rs).
+/// One change to a volume that is not mounted: the disk is ours from before the first look to the last
+/// write – nobody mounts, checks, formats or writes it meanwhile, not even through the disk its
+/// partition lies on.
+pub fn alone(disk: usize, what: &str, f: impl FnOnce(&mut vol::Volume) -> Result<(), String>) -> Result<(), String> {
+    if cfg!(install_mutant = "snapnoclaim") {
+        let mut v = vol::Volume::mount(disk)?;
+        test_hold(what);
+        return f(&mut v);
+    }
+    let claim = claim_disk(disk)?;
+    let mut v = vol::Volume::mount_held(&claim)?;
+    test_hold(what);
+    f(&mut v)
+}
+
+/// `desofs snapshot restore`, held like `alone`.  A "DeSo system" of a locked disk gets its writes for
+/// exactly this long (block/grants.rs).
 pub fn restore(disk: usize, name: &str) -> Result<(), String> {
     #[cfg(not(install_mutant = "restorenoclaim"))]
     let claim = claim_disk(disk)?;
@@ -808,7 +814,7 @@ pub fn restore(disk: usize, name: &str) -> Result<(), String> {
     // Dropped from the last to the first: the volume, the grant, the claim.
 }
 
-/// RECOVERY TEST: "restore" / "repair" waits between its grant and its first write as long as this
+/// RECOVERY TEST: "restore", "repair", "create" or "delete" waits between its claim and its first write as long as this
 /// file is there, and says so in /tmp/desofs-held.
 #[cfg(selftest)]
 pub(crate) fn test_hold(what: &str) {
@@ -846,9 +852,7 @@ pub fn is_mounted(disk: usize) -> bool {
     MOUNTED.get(disk).map(|c| c.load(core::sync::atomic::Ordering::SeqCst) != 0).unwrap_or(true)
 }
 
-// ------------------------------------------------------------
-// probe – read-only check of a volume and the mount decision.
-// ------------------------------------------------------------
+// --- probe – read-only check of a volume and the mount decision. ---
 
 /// Reads disk `index` and decides what mounting it as DeSoFS would be allowed to do.
 /// Never writes.

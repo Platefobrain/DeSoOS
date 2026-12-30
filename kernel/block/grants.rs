@@ -42,7 +42,7 @@ pub fn table(disk: usize) -> Result<alloc::vec::Vec<GptPartition>, String> {
     })
 }
 
-/// Whether `disk` could be written at all: it is not locked, or its driver knows grants.
+/// Whether `disk` could be written at all: it is not locked, or its driver knows grants (NVMe).
 pub fn possible(disk: usize) -> bool {
     !super::is_read_only(disk) || super::control(disk, Control::Disallow { start: 0, len: 0 }).is_ok()
 }
@@ -65,7 +65,7 @@ pub fn give(disk: usize, parts: &[usize]) -> Result<bool, String> {
         let allow = super::control(disk, Control::Allow { start, len }).map(|_| ());
         match allow.and_then(|_| super::set_grant(p, Some(0))) {
             Ok(()) => Ok(()),
-            Err(BlockError::Unsupported) => Err(String::from("writes to this disk are switched off")),
+            Err(BlockError::Unsupported) => Err(String::from("this disk cannot be given writes")),
             Err(e) => Err(alloc::format!("writes not allowed: {}", e)),
         }
     });

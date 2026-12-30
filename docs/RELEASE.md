@@ -189,7 +189,7 @@ timings move by ±15% from run to run on the same build).
   corrected by a step (no slewing), only after a quorum, at start and every hour (no drift tracking in between); the
   server list is fixed in the program (a new image to change it); the NTS-KE backoff grows to 5 days, so a network
   that comes back after a long time may wait for the next try; no IPv6
-- the last known good time: on real hardware there is no writable system volume yet (the SSD is read-only), so it
+- the last known good time: started from a stick without a "DeSo system" there is no writable system volume, so it
   lives in memory only and starts from the build date at every boot – recovery from an unreadable file can be tested
   only in QEMU; the file's SHA-256 guards against accidents, not against a change outside DeSo OS;
   rolling the disk back (an old image, `desofs snapshot restore`) can lower it – a hardware monotonic counter (TPM NV)
@@ -259,7 +259,8 @@ timings move by ±15% from run to run on the same build).
 - INTx interrupts on real hardware: a device's IRQ line requires ACPI AML (_PRT) – drivers use MSI/MSI-X
 - block layer: one operation across all disks at a time (global lock) – NVMe queues the commands of one request, different tasks wait in turn
 - virtio-blk: copying through a 64 KiB DMA buffer, only the first virtio disk; NVMe: 128 KiB buffer (copying)
-- NVMe: one I/O queue pair, first active namespace, no metadata; a real SSD is read-only (deliberately)
+- NVMe: one I/O queue pair, first active namespace, no metadata; a real SSD is read-only but for its two DeSo
+  partitions (deliberately); a disk that does not answer in time is off until the next start – no reset, no second try
 - FAT32: an I/O error in the middle of a write can leave lost clusters
 - GPT: read-only; MBR – only via FAT32 (first FAT32 partition); FAT32 only with 512 B sectors (an ESP on a 4Kn disk will not mount)
 - without a serial port, logs only on screen (status bar in the top-right corner: time, keyboard)
@@ -339,6 +340,44 @@ timings move by ±15% from run to run on the same build).
 - soak leak checks compare kernel counters and handle counts at checkpoints (with tolerances: free frames 1 MiB,
   kernel heap 512 KiB, the console scrollback counted apart) – no per-allocation tracking like kmemleak; a slow leak
   below the tolerance shows only as the "three checkpoints in a row" trend, so only in runs of 2 hours or more
+
+---
+
+## v0.95.5 — 2026-12-30
+
+**Status: ready for the first installation on a real SSD – the NVMe driver gives up on a disk that does not answer, `halt` and `reboot` close
+files and disks in order, writes to a real SSD are possible, only to "DeSo boot" and "DeSo system"; snapshots made or deleted on an
+unmounted volume hold it. ABI 1.5, unchanged. QEMU only so far, not run on a real SSD.**
+
+### Tests
+
+In Claude's workspace (TCG, two cores), 2026-12-30:
+
+- `tests/install-test.sh`: **97/97** (113 starts, 1108 s); `--mutants`: **9/9** (`foreignpartition` – seen by the kernel's test and in
+  QEMU's trace –, `earlystate`, `otherdisk`, `overlap`, `keepstate`, `noclaim`, `lateio`, `openhalt`, `noshutdown`).
+- `tests/recovery-test.sh`: **88/88** (86 starts, 741 s); `--mutants`: **6/6** (`repairall`, `grantstays`, `restorenoclaim`,
+  `snapnoclaim`, `espopen`, `binopen`).
+- `tests/update-test.sh`: **34/34**; `tests/test.sh`: **52/52** (TCG), short soak PASS, `quota_ok=yes`; `tests/sdk-test.sh`: **18/18**;
+  `tests/pkg-test.sh`: **7/7**; `tools/abigen.py --test`: PASS.
+
+On Dawid's computer, 2026-12-30, everything at the first run:
+
+- `tests/install-test.sh` (KVM): **97/97** (113 starts, 888 s); `--mutants`: **9/9**.
+- `tests/recovery-test.sh` (KVM): **88/88** (86 starts, 571 s); `--mutants`: **6/6**.
+- `tests/update-test.sh` (KVM): **34/34**; `--mutants`: **4/4**.
+- `tests/test.sh`: TCG 921 s and KVM 699 s, **52/52** each, 455 tests, short soak PASS; `quota_ok=yes`, the clock 0 ms from the HPET.
+- `tests/mem-mutants.sh`: **19/19**; `tests/fs-mutants.sh`: **15/15** (KVM).
+
+Not run for this version: `sdk-test.sh` and `pkg-test.sh` on Dawid's computer, `pkg-test.sh --mutants`.
+
+### Known
+
+- Not run on a real SSD yet. QEMU answers at once and keeps its promises; a real controller has its own timing, cache and firmware. A
+  backup of the whole disk comes before the first installation.
+- A disk that did not answer in time stays off until the next start, also when it would have recovered.
+- `halt` stops the system, the power stays on (no ACPI).
+- Programs on `/disk` can change one another (docs/SECURITY.md 5); an older kernel is warned about by a repair, not refused.
+- What was known in v0.95.4 stays, but for the two points about real hardware and snapshots.
 
 ---
 

@@ -81,7 +81,7 @@ Disks attached by `run-qemu.sh`:
 
 - `disk.img` - virtio-blk data disk (64 MiB, created on first run), DeSoFS or FAT32 at `/disk`.
 - `nvme.img` - disk on QEMU's emulated NVMe controller (created on first run). This is the only
-  NVMe device DeSo OS ever writes to.
+  NVMe disk DeSo OS writes to freely ("Is my data safe?" below).
 - `build/` - presented as a read-only USB stick, like a real boot from a USB stick.
 - `usb.img` (optional, in the repository root) - a second, read-only USB stick, mounted at
   `/usb0`. Create one with your own files: `python3 tests/mkfat32.py usb.img file1 file2`.
@@ -151,16 +151,16 @@ off before that, the start after it goes back to the old kernel).
 Installing on a disk, in QEMU from a stick image next to a disk with other systems' partitions:
 
 ```bash
-ACCEL=kvm tests/install-test.sh            # INSTALL TEST: about 80 starts of QEMU, logs/test-install.log
-ACCEL=kvm tests/install-test.sh --mutants  # six broken rules must be caught, logs/test-install-mutants.log
+ACCEL=kvm tests/install-test.sh            # INSTALL TEST: about 110 starts of QEMU, logs/test-install.log
+ACCEL=kvm tests/install-test.sh --mutants  # nine broken rules must be caught, logs/test-install-mutants.log
 ACCEL=kvm tests/recovery-test.sh           # RECOVERY TEST: a harmed disk repaired from the stick, logs/test-recovery.log
-ACCEL=kvm tests/recovery-test.sh --mutants # five broken rules must be caught, logs/test-recovery-mutants.log
+ACCEL=kvm tests/recovery-test.sh --mutants # six broken rules must be caught, logs/test-recovery-mutants.log
 ```
 
 ## Installing on a disk
 
-**Not on real hardware yet**: writing to real SSDs is switched off in this version – `desoinstall` there checks and refuses. This is
-how it works in QEMU, and how it will work later.
+**Tested in QEMU only so far**, with a disk that DeSo OS takes for a real SSD. On your own computer a full backup of everything that matters
+comes first – of every system on that disk, not only of the two partitions.
 
 1. **The signing key** – once: `tools/deso-repo.sh key` (docs/pkg/README.md). `make-usb.sh` signs the installer's files with it; the key
    stays in `~/.deso-keys/`. Without it the stick works, only without the installer.
@@ -178,7 +178,7 @@ how it works in QEMU, and how it will work later.
 3. **Start from the stick** and look: `desoinstall` lists the internal disks and says whether each can be used and why not. It
    changes nothing.
 4. `desoinstall nvme0n1` checks everything, shows the disk (model, serial number), both partitions and what is on them, and asks twice: the
-   disk's name, then `USUN`. Everything on these two partitions is erased; nothing else on the disk is written.
+   disk's name, then `ERASE`. Everything on these two partitions is erased; nothing else on the disk is written.
 5. Restart without the stick, or pick the disk in the firmware's boot menu. `/disk` is now on that disk; a new kernel goes in with
    `desoupdate`.
 
@@ -187,7 +187,7 @@ stick and run `desoinstall` again.
 
 ## When DeSo OS does not start
 
-**Not on real hardware yet**, like installing. The order matters: first look, then copy, then repair.
+The order matters: first look, then copy, then repair.
 
 1. **Start from a DeSo OS stick**, best one no older than the system on the disk, made with `--with-disk` (it has room for your files:
    `/disk` is then the stick's own, never the computer's; the FAT32 part of a stick is read-only in DeSo OS).
@@ -206,15 +206,21 @@ stick and run `desoinstall` again.
    The two sums must be the same. If it does not mount, there is nothing to copy from: the steps below are then done without a copy.
 4. **The disk does not start** (the message "DSSEL: recovery", or the firmware finds nothing): `desoinstall --repair nvme0n1`. It makes
    "DeSo boot" anew with the stick's kernel and does not touch your files. It shows the version on the stick and on the disk,
-   warns when the stick is older, and asks for the disk's name and `NAPRAW`. Cut short? Do it again.
+   warns when the stick is older, and asks for the disk's name and `REPAIR`. Cut short? Do it again.
    - "this stick is too old for this disk": the files are in a newer format. Use a newer stick.
    - "holds a file that is not DeSo OS's": something else lives on "DeSo boot"; move it away with the system it belongs to.
 5. **It starts, but files are missing or damaged**: `desofs check N` says what is wrong and changes nothing. Then one of:
    - `desofs repair N yes` – one of the two states of the volume is damaged: back to the other one. The last changes may be lost;
      without `yes` it says what it would do;
    - `desofs snapshot list N`, then `desofs snapshot restore N <name> yes` – **every** file goes back to that moment.
-6. **Nothing helps** ("no superblock with a sound tree"): the files cannot be brought back with these tools. Install again
+6. **"NO ANSWER FROM THE DISK"**: the disk took too long and is off until the computer is started again. Nothing was tried again, and whether
+   the last change is on it is not known. Restart; if it works again, start from the stick once and run `desofs check N`. If it
+   happens again, the disk itself is the likely reason: copy what matters first (step 3).
+7. **Nothing helps** ("no superblock with a sound tree"): the files cannot be brought back with these tools. Install again
    (`desoinstall nvme0n1`) – that erases everything.
+
+Switch the computer off with `halt` and wait for "You can switch the computer off", or restart with `reboot`: both write everything and tell
+the disk first. A line "NOT EVERYTHING WAS WRITTEN" names a file system where that failed.
 
 Stress test in QEMU (the same autostress as on real hardware, before writing a USB stick):
 
@@ -237,23 +243,33 @@ DeSo OS boots on a PC or laptop from a USB stick in UEFI mode.
 
 ### Is my data safe?
 
-Yes. On real hardware DeSo OS **does not write to any disk**:
+Started from a USB stick, DeSo OS **writes nothing to the computer's disks** unless you tell it to, twice. What can write, and where:
 
-1. **NVMe driver**: only QEMU's emulated controller (PCI `1b36:0010`) is writable. Every real
-   SSD is read-only: a write fails before anything reaches the device (the installer's way to two
-   partitions of it is switched off, "Installing on a disk"). Only read and queue
-   setup commands are ever sent (no Write, TRIM, Format, Sanitize or firmware update).
-2. **Block layer** (`kernel/block/mod.rs`) independently rejects every write to a read-only disk,
-   including `desofs format`, `disk write` and writing files on `/esp`.
+| You do | It may write |
+|---|---|
+| start from the stick, look around, `desoinstall` without a disk | nothing on the computer's disks |
+| `desoinstall <disk>`, the disk's name, then `ERASE` | the partitions named "DeSo boot" and "DeSo system" – everything on them is erased |
+| `desoinstall --repair <disk>`, the disk's name, then `REPAIR` | "DeSo boot" |
+| `desofs repair N yes`, `desofs snapshot restore N <name> yes` | "DeSo system", for that one command |
+| start from a disk DeSo OS is installed on | "DeSo boot" and "DeSo system" of that disk |
+
+Never another partition, never the partition table. Four things see to that:
+
+1. **NVMe driver**: a real SSD is read-only as a whole; a write outside the partitions above fails before anything reaches the
+   device. Only read, write, flush and queue setup commands exist in the driver (no TRIM, Format, Sanitize or firmware update).
+2. **Block layer** (`kernel/block/mod.rs`): the same check again, on its own, and before any of it the whole partition table must be
+   sound – both copies, no overlaps. One fault and nothing is written.
 3. **USB sticks are read-only**: the USB disk is read-only in the block layer and FAT32 / `open`
    refuse writes (`ERROR_READ_ONLY`). The only exception (v0.80) is a GPT partition of
    the type "DeSo system" that only DeSo OS's own `make-usb.sh --with-disk` creates: the kernel may
    write inside it, and only inside it – three independent checks (the partition, the kernel's USB
    disk, `usbd`), never on a write-protected stick. A stick prepared by `make-usb.sh` (FAT32 only)
    has no such partition and is never written.
-4. Verified in QEMU on a copy of a typical Linux disk layout (GPT: ESP + swap + ext4) with a
-   controller posing as a real SSD and NVMe command tracing: **0 write commands** after boot,
-   despite attempts such as `echo > /esp/...`, `rm`, `mkfs` and `disk write` (`mkfs` was the FAT32 formatter, removed in v0.64.1).
+4. **Tested with a witness**: in INSTALL TEST and RECOVERY TEST QEMU itself writes down every command a disk gets. A start from the stick next to
+   a disk with other systems: **0 write commands**. After every other start: each write inside the partitions of the table above.
+
+It has not been run on a real SSD yet, and no test replaces a backup. Some disks also lose their last writes in a power cut although
+they said they had them.
 
 The only change outside the USB stick is the Secure Boot setting in the firmware (see below).
 
@@ -308,7 +324,7 @@ Insert the stick, power on, open your firmware boot menu (usually F12, F11, F9 o
 vendor logo) and choose the USB stick (`EFI USB Device`). You will see boot logs, then
 `deso:/$`. Useful checks:
 
-- `disk` - NVMe disks and GPT partitions (all `read-only`)
+- `disk` - NVMe disks and GPT partitions (all `read-only` when started from a stick)
 - `ls /esp` - the disk's EFI partition (read-only), e.g. `ls /esp/EFI`
 - `ls /usb0` - the boot USB stick (read-only)
 - `cpus` - CPUs online (a 16-thread CPU should show 16)

@@ -151,16 +151,19 @@ program that uses the installer's rights, another program writing at the same ti
 **What stops it.**
 - Only two partitions of exact name and type, after a check of the whole table (overlaps, bad entries, GUIDs, both copies); one
   fault or one read error – nothing is written. The disk itself stays read-only, each write passes two range checks.
-- The user types the disk's name and then `USUN`, on the keyboard, after seeing what is on both partitions.
+- The user types the disk's name and then `ERASE`, on the keyboard, after seeing what is on both partitions.
 - The kernel hears `INSTALL_*` only from the process it started from the sealed `/bin/desoinstall`; BEGIN only from the process that did
   CHECK. All of `/bin` is sealed (section 5).
 - Both partitions are claimed for the whole installation; other writers get "busy".
+- A disk that does not answer in time is off until the next start: a late command finds its memory as it was, and nothing more is
+  sent (ARCHITECTURE, "Writing to an NVMe disk").
 - The old boot state goes first, the new one is written last: never half an installation, never the old kernel without its `/disk`.
 
-**How it is tested.** INSTALL TEST and its six mutants.
+**How it is tested.** INSTALL TEST and its nine mutants; QEMU's own trace of the commands is the witness that no write leaves the two
+partitions.
 
 **Not covered.**
-- Real SSDs: writing to them is still switched off (`REAL_NVME_GRANTS`).
+- Real SSDs: the way there is the one the tests take, but it has not been run on a real one yet.
 - A disk whose firmware lies about flushes.
 
 ## 5. A program that takes the place of the system's own – v0.95.4
@@ -183,9 +186,9 @@ directory. Those get no rights from the system, only what the user who types the
 `snapshot restore` leaves the disk open for writing, or another program writes to the partition while it runs.
 
 **What stops it.** A repair of the start is given writes to "DeSo boot" alone; a DeSoFS of an unknown format is refused, an older kernel
-warned about; the writes for files are given for one operation, inside its claim (ARCHITECTURE, "Recovery").
+warned about; the writes for files are given for one operation, inside its claim (ARCHITECTURE, "Recovery"). Since v0.95.5 a snapshot made or
+deleted on an unmounted volume holds it too.
 
-**How it is tested.** RECOVERY TEST; mutants `repairall`, `grantstays`, `restorenoclaim`.
+**How it is tested.** RECOVERY TEST; mutants `repairall`, `grantstays`, `restorenoclaim`, `snapnoclaim`.
 
-**Not covered.** `desofs snapshot create` and `delete` on an unmounted volume take no claim: two such commands at the same moment from two
-shells are not kept apart. An older kernel is a warning, not a refusal.
+**Not covered.** An older kernel is a warning, not a refusal.

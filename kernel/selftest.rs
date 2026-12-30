@@ -30,7 +30,7 @@
 //   started from an A/B disk (tools/mkab.py), the step says what this start does (report, update,
 //   confirm, badsig, badback, okretry, power S1..S5 and more); the script checks the slot and state each start reports.
 // * INSTALL phase (tests/install-test.sh): `opt/deso/phase` = "install <step>" – only INSTALL TEST
-//   (kernel/tests/install.rs); the fw_cfg file `opt/deso/nvmelock` treats QEMU's NVMe disk like a real one.
+//   (kernel/tests/install.rs).
 // * IOMMU phase (tests/iommu-modes.sh, tests/iommu-mutants.sh): `opt/deso/phase` = "iommu CASE" –
 //   only IOMMU TEST ("only") or one case of IOMMU MODES TEST ("off", "require-absent",
 //   "require-failed" – the last makes the IOMMU's enabling fail at startup).
@@ -173,9 +173,7 @@ pub fn finish() -> bool {
     ok
 }
 
-// ------------------------------------------------------------
-// QEMU: fw_cfg (automatic mode detection) + isa-debug-exit
-// ------------------------------------------------------------
+// --- QEMU: fw_cfg (automatic mode detection) + isa-debug-exit ---
 
 const FW_CFG_SELECTOR: u16 = 0x510;
 const FW_CFG_DATA: u16 = 0x511;
@@ -194,12 +192,6 @@ fn fw_cfg_bytes(buf: &mut [u8]) {
     for b in buf.iter_mut() {
         *b = unsafe { inb(FW_CFG_DATA) };
     }
-}
-
-/// INSTALL TEST: the fw_cfg file `opt/deso/nvmelock` – QEMU's NVMe disk is treated as a real one
-/// (locked; asked before the phase is known).
-pub fn nvme_lock() -> bool {
-    fw_cfg_has_file(b"opt/deso/nvmelock")
 }
 
 /// Whether QEMU has a fw_cfg file with this name.  On real hardware ports
@@ -236,9 +228,7 @@ fn fw_cfg_find(name: &[u8]) -> Option<(u32, u16)> {
     None
 }
 
-// ------------------------------------------------------------
-// Loop mode
-// ------------------------------------------------------------
+// --- Loop mode ---
 
 /// The suite to repeat (name, at most 15 bytes) and the number of rounds.
 #[derive(Clone, Copy)]
@@ -415,8 +405,9 @@ fn detect_phase() {
     }
     if first == Some("install") {
         let rest = text["install".len()..].trim();
-        let ok = matches!(rest, "try" | "nousun" | "live" | "install" | "busy" | "first" | "again" | "again stick" | "gone" | "other" | "unsafe" | "oldcopy")
-            || matches!(rest, "repair" | "tryrepair" | "nonapraw" | "files" | "copy" | "nodisk" | "nofiles" | "restore" | "held repair" | "held restore" | "seed" | "kept" | "restored" | "esp")
+        let ok = matches!(rest, "try" | "noerase" | "live" | "install" | "busy" | "first" | "again" | "again stick" | "gone" | "other" | "unsafe" | "oldcopy")
+            || matches!(rest, "repair" | "tryrepair" | "norepair" | "files" | "copy" | "nodisk" | "nofiles" | "restore" | "held repair" | "held restore" | "held create" | "held delete" | "nosnap" | "sound" | "seed" | "kept" | "restored" | "esp")
+            || matches!(rest, "late data" | "late flush" | "late sb" | "late flush2" | "late read" | "late stuck" | "after" | "halt" | "reboot" | "busyhalt" | "counted")
             || rest.strip_prefix("repair ").unwrap_or(rest).strip_prefix("stop ").is_some_and(|p| matches!(p, "K1" | "K2" | "K3" | "K4" | "K5" | "K6" | "K7" | "P1" | "P2"));
         let mut b = [0u8; 24];
         if ok {

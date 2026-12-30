@@ -1,11 +1,12 @@
 // INSTALL TEST (tests/install-test.sh): one start of QEMU from a stick of make-usb.sh --with-disk with a
 // computer's NVMe disk next to it (tests/installdisk.py), or from that disk alone.  `opt/deso/phase` =
-// "install <step>"; with `opt/deso/nvmelock` the NVMe disk is locked like a real one.
+// "install <step>"; the NVMe disk is mostly one of another maker for DeSo OS (QEMU's `use-intel-id`), so
+// everything goes the way of a real SSD.
 //
 // From the stick (init and usbd run, the stick's ESP is /usb0):
 //   try       desoinstall through the shell with both right answers – it must refuse; what it said
 //             goes to the log, the script knows which reason must be there
-//   nousun    the disk's name, then "usun" instead of USUN: not confirmed; what was found is logged
+//   noerase    the disk's name, then "erase" instead of ERASE: not confirmed; what was found is logged
 //   live      refusals without another disk image: wrong name, no answer, a pipe instead of the
 //             keyboard, the stick or nothing as the target, a partition in use; INSTALL_* from the
 //             shell's process, from another program with the handle, from a copy of desoinstall;
@@ -18,7 +19,7 @@
 // RECOVERY TEST (tests/recovery-test.sh), from the stick next to a disk that was installed and then harmed:
 //   repair       desoinstall --repair with both right answers; what it said about the versions is logged
 //   tryrepair    the same – it must refuse, nothing changed
-//   nonapraw     the disk's name, then "naprawa": not confirmed
+//   norepair     the disk's name, then "repair": not confirmed
 //   repair stop X  a power loss at step X of a repair
 //   copy         the first half of `files`: mounted to read, a file copied to the stick's /disk
 //   nodisk       a stick without a "DeSo system": no /disk at all
@@ -26,8 +27,11 @@
 //                check, repair; nothing can be written to the disk before and after
 //   nofiles      both superblocks damaged: repair refuses
 //   restore      the snapshot "before" brought back
-//   held X       "repair" / "restore" of files held between its grant and its first write: everybody else
-//                at the partition; killed there; ended by an error – the grant gone every time
+//   held X       "repair" / "restore" of files, or a snapshot's "create" / "delete", held between its claim
+//                and its first write: everybody else at the partition; killed there; ended by an
+//                error – the claim and the grant gone every time
+//   nosnap       a snapshot made or deleted from the stick on the locked disk: refused
+//   sound        `desofs check` of the disk's volume: no error
 // From the installed disk:
 //   first     slot A, /disk read-write from the disk started from; a write outside the two
 //             partitions refused by the partition and by the driver; a file written
@@ -37,6 +41,12 @@
 //   seed      a file, a second one, the snapshot "before", the second file removed
 //   kept      the first file is there, the second not      restored   both are there
 //   esp       /esp closed to every program
+//   late X    a command sent and not waited for (data, flush, sb, flush2, read): the disk is off, nobody
+//             touches its memory; `stuck`: the controller does not even stop
+//   after     the start after that: a file is the old one or the new one, whole
+//   halt      a file written, then `halt`; reboot – the same with `reboot`
+//   busyhalt  the same while others write all the time
+//   counted   the start after that: the files of those writers, each whole
 //   unsafe    the partition table is not sound: the system runs, nothing can be written to the disk
 
 use alloc::string::{String, ToString};
@@ -61,7 +71,7 @@ type Res<T> = Result<T, String>;
 
 const DISK: &str = "nvme0n1";
 const MARK: &str = "/disk/install-mark";
-const ANSWERS: &str = "nvme0n1\nUSUN\n";
+const ANSWERS: &str = "nvme0n1\nERASE\n";
 const STOP: &str = "/tmp/desoinstall-stop";
 const HANG: &str = "/tmp/desoinstall-hang";
 fn wait_for(ms: u64, cond: impl Fn() -> bool) -> bool {
@@ -178,13 +188,13 @@ fn live() -> Res<String> {
     let (boot, system) = (boot_part()?, system_part()?);
     let t = shell("desoinstall\n")?;
     check!(t.contains("can be installed on: desoinstall nvme0n1"), "the list does not offer the disk");
-    for (answers, why) in [("nvme0\nUSUN\n", "not confirmed"), ("nvme0n1\ntak\n", "not confirmed"), ("nvme0n1\n", "not confirmed"), ("", "not confirmed")] {
+    for (answers, why) in [("nvme0\nERASE\n", "not confirmed"), ("nvme0n1\nyes\n", "not confirmed"), ("nvme0n1\n", "not confirmed"), ("", "not confirmed")] {
         let t = desoinstall(answers)?;
         check!(t.contains(why) && !t.contains("preparing"), "answers {:?}: no refusal", answers);
     }
     let stick = block::ublk::list().iter().map(|s| s.name.clone()).next().unwrap_or_default();
     for target in [stick.as_str(), "nvme0n1p3", "nvme7n1", "0"] {
-        let t = shell(&alloc::format!("desoinstall {}\n{}\nUSUN\n", target, target))?;
+        let t = shell(&alloc::format!("desoinstall {}\n{}\nERASE\n", target, target))?;
         check!(t.contains("not an internal NVMe disk"), "target {:?}: no refusal", target);
     }
     // The answers from a pipe.
@@ -277,14 +287,14 @@ fn attack_files(system: usize) -> Res<()> {
     check!(block::write(disk, start + 8, &[0x55; 512]).is_err(), "a write to the whole disk reached it");
     let m = crate::fs::mount_disk(system, "/m");
     check!(matches!(m, DiskMount::Nothing(_)), "it was mounted: {:?}", m);
-    for cmd in ["format {} yes", "repair {} yes", "snapshot restore {} before yes", "mount {}"] {
+    for cmd in ["format {} yes", "check {}", "repair {} yes", "snapshot restore {} before yes", "snapshot create {} other", "snapshot delete {} before yes", "mount {}"] {
         let cmd = cmd.replace("{}", &system.to_string());
         let t = shell(&alloc::format!("desofs {}\n", cmd))?;
         check!(["busy", "being checked", "in use by another disk"].iter().any(|w| t.contains(w)), "desofs {} went through", cmd);
     }
     check!(crate::fs::mounts_of_disk(system).is_empty(), "it is mounted");
     for option in ["", "--repair "] {
-        let t = shell(&alloc::format!("desoinstall {}{}\nnvme0n1\nUSUN\n", option, DISK))?;
+        let t = shell(&alloc::format!("desoinstall {}{}\nnvme0n1\nERASE\n", option, DISK))?;
         check!(t.contains("is busy") && !t.contains("preparing"), "desoinstall {}: no refusal", option);
     }
     Ok(())
@@ -304,7 +314,12 @@ fn held(op: &str) -> Res<String> {
     const HOLD: &str = "/tmp/desofs-hold";
     const HELD: &str = "/tmp/desofs-held";
     let system = system_part()?;
-    let cmd = if op == "repair" { alloc::format!("desofs repair {} yes\n", system) } else { alloc::format!("desofs snapshot restore {} before yes\n", system) };
+    let (cmd, done) = match op {
+        "repair" => (alloc::format!("desofs repair {} yes\n", system), "- done"),
+        "restore" => (alloc::format!("desofs snapshot restore {} before yes\n", system), "back to snapshot before"),
+        "create" => (alloc::format!("desofs snapshot create {} held\n", system), "snapshot held created"),
+        _ => (alloc::format!("desofs snapshot delete {} before yes\n", system), "snapshot before deleted"),
+    };
     let paused = || -> Res<sched::TaskId> {
         let _ = crate::fs::remove(HELD);
         crate::fs::write_file(HOLD, op.as_bytes()).map_err(|e| e.to_string())?;
@@ -319,7 +334,7 @@ fn held(op: &str) -> Res<String> {
     let _ = crate::fs::remove(HOLD);
     let t = finish(id, 120_000)?;
     r?;
-    check!(t.contains(if op == "repair" { "- done" } else { "back to snapshot before" }), "desofs {} did not end well", op);
+    check!(t.contains(done), "desofs {} did not end well", op);
     let_go(system, "after its end")?;
     // Killed.
     let id = paused()?;
@@ -327,13 +342,18 @@ fn held(op: &str) -> Res<String> {
     check!(wait_for(60_000, || sched::task_info(id).is_none()), "a killed desofs {} did not end", op);
     let _ = crate::fs::remove(HOLD);
     let_go(system, "after a kill")?;
-    // An error: nothing to repair any more, no such snapshot.
+    // An error: nothing to repair any more, no such snapshot, that name again.
     let t = shell(&cmd.replace("before", "none"))?;
-    check!(t.contains("nothing to repair") || t.contains("no snapshot named"), "no error");
+    check!(["nothing to repair", "no snapshot named", "already exists"].iter().any(|w| t.contains(w)), "no error");
     let_go(system, "after an error")?;
-    let t = shell(&alloc::format!("desofs check {}\n", system))?;
-    check!(t.contains("result: 0 errors"), "the volume is not sound afterwards");
+    sound()?;
     Ok(alloc::format!("desofs {}: attacked from every side, killed, ended by an error - its partition held to the end, no write left given", op))
+}
+
+fn sound() -> Res<String> {
+    let t = shell(&alloc::format!("desofs check {}\n", system_part()?))?;
+    check!(t.contains("result: 0 errors"), "the volume is not sound");
+    Ok(String::from("desofs check: 0 errors"))
 }
 
 /// The guide's first step: the volume to read, a file copied to the stick this system started from.
@@ -406,7 +426,7 @@ fn versions(t: &str) -> String {
 
 fn repaired() -> Res<String> {
     let system = system_part()?;
-    let t = repair("nvme0n1\nNAPRAW\n")?;
+    let t = repair("nvme0n1\nREPAIR\n")?;
     check!(t.contains("desoinstall: done - "), "desoinstall --repair did not finish");
     check!(t.contains("\"DeSo system\" with your files is NOT touched"), "it does not say what it touches");
     check!(install::test_holder() == 0, "the partition is still held");
@@ -519,6 +539,191 @@ fn first() -> Res<String> {
     Ok(alloc::format!("slot A, /disk = \"DeSo system\" (disk {}) read-write, a file written; {}", system, if block::is_read_only(disk) { "every write outside the two partitions refused, twice" } else { "the disk is not locked" }))
 }
 
+const STATE: &str = "/disk/state";
+
+fn state(new: bool) -> Vec<u8> {
+    alloc::vec![if new { b'n' } else { b'o' }; 9000]
+}
+
+/// A command sent to the disk and not waited for: the disk is off from then on.
+fn late(kind: &str) -> Res<String> {
+    use crate::drivers::nvme::test;
+    let system = own_disk()?;
+    let disk = block::find(DISK).ok_or("no disk")?;
+    let sum = || block::control(disk, block::Control::MemorySum).map_err(|e| e.to_string());
+    crate::fs::write_file(STATE, &state(false)).map_err(|e| e.to_string())?;
+    crate::fs::write_file("/disk/state.new", &state(true)).map_err(|e| e.to_string())?;
+    let start = ticks();
+    test::STUCK.store(kind == "stuck", core::sync::atomic::Ordering::SeqCst);
+    // The steps of a rename, one commit: the new blocks, a flush, the superblock, a flush.
+    test::make_late(match kind {
+        "data" | "stuck" => "W",
+        "flush" => "F",
+        "sb" => "FW",
+        "flush2" => "FWF",
+        "read" => "R",
+        _ => return Err(String::from("which command?")),
+    });
+    let mut b = [0u8; 4096];
+    let r = if kind == "read" { block::read(system, 64, &mut b).map_err(|e| e.to_string()) } else { crate::fs::rename("/disk/state.new", STATE).map_err(|e| e.to_string()) };
+    check!(r.is_err(), "it was reported as done");
+    let took = ticks() - start;
+    let off = block::with_device(disk, |d| d.description()).map_err(|e| e.to_string())?;
+    check!(off.contains("OFF UNTIL THE NEXT START"), "the disk works on after a command it did not finish");
+    check!(took < 20_000, "{} ms until the error", took);
+    check!(test::bus_master() == (kind != "stuck"), "the controller's access to memory: {}", test::bus_master());
+    let before = sum()?;
+    for round in 0..20u8 {
+        check!(crate::fs::write_file(STATE, &[round; 5000]).is_err(), "a file was written afterwards");
+        check!(crate::fs::write_file("/disk/more", &[round; 100]).is_err(), "a new file afterwards");
+        check!(block::read(disk, round as u64, &mut b).is_err(), "a read went on");
+        check!(block::write(system, 64, &[round; 4096]).is_err(), "a write went on");
+        crate::time::sleep_ms(20);
+    }
+    check!(sum()? == before, "the disk's memory was used again");
+    Ok(alloc::format!("{} – an error after {} ms, the disk off, 80 more attempts refused, its memory untouched", kind, took))
+}
+
+fn after() -> Res<String> {
+    own_disk()?;
+    let b = crate::fs::read_file(STATE).map_err(|e| e.to_string())?;
+    check!(b == state(false) || b == state(true), "{} is neither the old nor the new one ({} bytes)", STATE, b.len());
+    Ok(alloc::format!("{} is the {} one, whole", STATE, if b == state(true) { "new" } else { "old" }))
+}
+
+/// Writers of `busyhalt`: what each was told is saved, and writes past the file system.
+const WRITERS: usize = 4;
+static ACKS: [core::sync::atomic::AtomicU64; WRITERS] = [const { core::sync::atomic::AtomicU64::new(0) }; WRITERS];
+static RAW: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+fn numbered(n: u64) -> Vec<u8> {
+    n.to_le_bytes().repeat(700)
+}
+
+fn writer_task(w: usize) {
+    use core::sync::atomic::Ordering::SeqCst;
+    for n in 1u64.. {
+        if crate::fs::write_file(&alloc::format!("/disk/w{}", w), &numbered(n)).is_ok() {
+            ACKS[w].store(n, SeqCst);
+        }
+        crate::sched::yield_now();
+    }
+}
+
+/// Writes a sector of somebody's own partition with what is already there, again and again.
+fn raw_task(part: usize) {
+    let last = block::with_device(part, |d| d.sector_count()).unwrap_or(1) - 1;
+    let mut b = [0u8; 512];
+    loop {
+        if block::read(part, last, &mut b).is_ok() && block::write(part, last, &b).is_ok() {
+            RAW.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        }
+        crate::time::sleep_ms(1);
+    }
+}
+
+/// A file system that cannot write its buffers, and one that says when it did.
+struct Buffers {
+    fails: bool,
+}
+
+impl crate::fs::FileSystem for Buffers {
+    fn kind(&self) -> &'static str {
+        "buffers"
+    }
+    fn source(&self) -> String {
+        String::from("test")
+    }
+    fn stat(&mut self, _: &str) -> crate::fs::Result<crate::fs::Metadata> {
+        Err(crate::fs::FsError::NotFound)
+    }
+    fn read_dir(&mut self, _: &str) -> crate::fs::Result<Vec<crate::fs::DirEntry>> {
+        Ok(Vec::new())
+    }
+    fn read(&mut self, _: &str, _: u64, _: &mut [u8]) -> crate::fs::Result<usize> {
+        Err(crate::fs::FsError::NotFound)
+    }
+    fn write(&mut self, _: &str, _: u64, _: &[u8]) -> crate::fs::Result<usize> {
+        Err(crate::fs::FsError::NotFound)
+    }
+    fn truncate(&mut self, _: &str, _: u64) -> crate::fs::Result<()> {
+        Err(crate::fs::FsError::NotFound)
+    }
+    fn create(&mut self, _: &str) -> crate::fs::Result<()> {
+        Err(crate::fs::FsError::NotFound)
+    }
+    fn mkdir(&mut self, _: &str) -> crate::fs::Result<()> {
+        Err(crate::fs::FsError::NotFound)
+    }
+    fn remove(&mut self, _: &str) -> crate::fs::Result<()> {
+        Err(crate::fs::FsError::NotFound)
+    }
+    fn stats(&mut self) -> Option<crate::fs::FsStats> {
+        None
+    }
+    fn sync(&mut self) -> crate::fs::Result<()> {
+        if self.fails {
+            return Err(crate::fs::FsError::ReadOnly);
+        }
+        serial_println!("[INSTALL TEST] the file system after the failing one: written");
+        Ok(())
+    }
+}
+
+/// The end of this system by `command`; the script sees what comes after.
+fn goes_down(command: &str, busy: bool) -> Res<String> {
+    own_disk()?;
+    crate::fs::write_file(STATE, &state(true)).map_err(|e| e.to_string())?;
+    for (at, fails) in [("/bad", true), ("/good", false)] {
+        let _ = crate::fs::mkdir(at);
+        crate::fs::mount(at, alloc::boxed::Box::new(Buffers { fails })).map_err(|e| e.to_string())?;
+    }
+    if busy {
+        WATCH.store(true, core::sync::atomic::Ordering::SeqCst);
+        for w in 0..WRITERS {
+            sched::spawn("busyhalt", writer_task, w)?;
+        }
+        sched::spawn("busyhalt-raw", raw_task, boot_part()?)?;
+        check!(wait_for(60_000, || ACKS.iter().chain([&RAW]).all(|a| a.load(core::sync::atomic::Ordering::SeqCst) > 5)), "the writers do not write");
+    }
+    start_shell(&alloc::format!("{}\n", command))?;
+    crate::time::sleep_ms(120_000);
+    Err(alloc::format!("{}: the system still runs", command))
+}
+
+static WATCH: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Called by `halt` and `reboot` between the last sync and the end of the disks.
+pub fn closed() {
+    use core::sync::atomic::Ordering::SeqCst;
+    if !WATCH.load(SeqCst) {
+        return;
+    }
+    let now = || -> Vec<u64> { ACKS.iter().chain([&RAW]).map(|a| a.load(SeqCst)).collect() };
+    crate::time::sleep_ms(300);
+    let before = now();
+    crate::time::sleep_ms(3000);
+    let after = now();
+    if before == after {
+        serial_println!("[INSTALL TEST] closed: saved {:?}, nothing more in 3 s PASS", before);
+    } else {
+        serial_println!("[INSTALL TEST] FAIL: closed: a write went through after the last sync: {:?} -> {:?}", before, after);
+    }
+}
+
+fn counted() -> Res<String> {
+    own_disk()?;
+    let mut t = String::from("saved");
+    for w in 0..WRITERS {
+        let b = crate::fs::read_file(&alloc::format!("/disk/w{}", w)).map_err(|e| e.to_string())?;
+        let n = u64::from_le_bytes(b.get(..8).and_then(|b| b.try_into().ok()).ok_or("an empty file")?);
+        check!(b == numbered(n), "/disk/w{} is not whole", w);
+        t.push_str(&alloc::format!(" {}", n));
+    }
+    after()?;
+    Ok(t)
+}
+
 fn mark() -> Res<String> {
     let system = own_disk()?;
     check!(crate::fs::read_file(MARK).is_ok_and(|b| b == b"kept"), "the file of the first start is not there");
@@ -533,8 +738,8 @@ fn step(step: &str) -> Res<String> {
             check!(t.contains("nothing changed"), "no \"nothing changed\"");
             Ok(String::from("refused"))
         }),
-        "nousun" => with_stick(|| {
-            let t = desoinstall("nvme0n1\nusun\n")?;
+        "noerase" => with_stick(|| {
+            let t = desoinstall("nvme0n1\nerase\n")?;
             check!(t.contains("not confirmed - nothing changed") && !t.contains("preparing"), "not refused");
             Ok(found(&t))
         }),
@@ -584,13 +789,13 @@ fn step(step: &str) -> Res<String> {
         }),
         "repair" => with_stick(repaired),
         "tryrepair" => with_stick(|| {
-            let t = repair("nvme0n1\nNAPRAW\n")?;
+            let t = repair("nvme0n1\nREPAIR\n")?;
             check!(!t.contains("preparing") && !t.contains("done - "), "desoinstall --repair was not refused");
             check!(t.contains("nothing changed"), "no \"nothing changed\"");
             Ok(String::from("refused"))
         }),
-        "nonapraw" => with_stick(|| {
-            for answers in ["nvme0n1\nnaprawa\n", "nvme0n1\nUSUN\n", "nvme0\nNAPRAW\n", "nvme0n1\n"] {
+        "norepair" => with_stick(|| {
+            for answers in ["nvme0n1\nrepair\n", "nvme0n1\nERASE\n", "nvme0\nREPAIR\n", "nvme0n1\n"] {
                 let t = repair(answers)?;
                 check!(t.contains("not confirmed - nothing changed") && !t.contains("preparing"), "answers {:?}: not refused", answers);
             }
@@ -620,6 +825,21 @@ fn step(step: &str) -> Res<String> {
         }),
         "held repair" => with_stick(|| held("repair")),
         "held restore" => with_stick(|| held("restore")),
+        "held create" => with_stick(|| held("create")),
+        "held delete" => with_stick(|| held("delete")),
+        "sound" => with_stick(sound),
+        "nosnap" => with_stick(|| {
+            let system = system_part()?;
+            let t = shell(&alloc::format!("desofs snapshot create {0} new\ndesofs snapshot delete {0} before yes\n", system))?;
+            check!(t.lines().filter(|l| l.contains("read-only")).count() == 2 && !t.contains("created") && !t.contains("deleted"), "not refused");
+            let_go(system, "after the refusals")?;
+            Ok(String::from("refused, nothing written"))
+        }),
+        "after" => after(),
+        "counted" => counted(),
+        "halt" | "reboot" => goes_down(step, false),
+        "busyhalt" => goes_down("halt", true),
+        s if s.starts_with("late ") => late(&s[5..]),
         "seed" => {
             let system = own_disk()?;
             let w = |p: &str| crate::fs::write_file(p, &pattern()).map_err(|e| alloc::format!("{}: {}", p, e));
@@ -643,7 +863,7 @@ fn step(step: &str) -> Res<String> {
             Ok(String::from("no program can change /esp"))
         }
         s if s.starts_with("stop ") => with_stick(|| stop(&s[5..], &alloc::format!("desoinstall {}\n{}", DISK, ANSWERS))),
-        s if s.starts_with("repair stop ") => with_stick(|| stop(&s[12..], &alloc::format!("desoinstall --repair {}\nnvme0n1\nNAPRAW\n", DISK))),
+        s if s.starts_with("repair stop ") => with_stick(|| stop(&s[12..], &alloc::format!("desoinstall --repair {}\nnvme0n1\nREPAIR\n", DISK))),
         _ => Err(alloc::format!("unknown step {:?}", step)),
     }
 }

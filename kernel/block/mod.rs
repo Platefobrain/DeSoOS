@@ -75,7 +75,7 @@ impl core::fmt::Display for BlockError {
             BlockError::ReadOnly => "device is read-only",
             BlockError::Io => "I/O error",
             BlockError::Unsupported => "operation not supported",
-            BlockError::Timeout => "device timeout",
+            BlockError::Timeout => "no answer from the disk in time - what the last write did is not known, restart and check",
             BlockError::NoDevice => "no such disk",
             BlockError::Busy => "the disk is busy (being checked, formatted or repaired)",
         };
@@ -168,6 +168,11 @@ pub enum Control {
     /// is allowed already; and that range taken back.
     Allow { start: u64, len: u64 },
     Disallow { start: u64, len: u64 },
+    /// The computer is going off or restarting: the disk gets no command after this one.
+    ShutDown,
+    /// Self-tests: a sum of the memory an NVMe controller knows.
+    #[cfg(selftest)]
+    MemorySum,
     /// Self-tests: a test flag sent to the device (usbd / the fake), the reply's status.
     #[cfg(selftest)]
     Test { flags: u32 },
@@ -371,9 +376,7 @@ pub fn flush_as(index: usize, uid: u64, owner: u64) -> Result<(), BlockError> {
     with_disk_uid_w(index, uid, owner, |d| if d.read_only() { Ok(()) } else { d.flush() })
 }
 
-// ------------------------------------------------------------
-// The claim – one owner takes the disk; no other write or flush reaches it meanwhile.
-// ------------------------------------------------------------
+// --- The claim – one owner takes the disk; no other write or flush reaches it meanwhile. ---
 //
 // Every write and flush of the layer goes through `on_disk_w`: under the disk's lock the claim
 // word is checked (claimseq::write_enter) and only then the device is called.  `with_device`
@@ -391,6 +394,26 @@ pub static CLAIM_LEAKED: core::sync::atomic::AtomicU64 = core::sync::atomic::Ato
 #[cfg(selftest)]
 pub static CLAIM_REFUSED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
+/// The task that shuts the system down, its number + 1 (0 – nobody): only its writes and flushes –
+/// the last sync – still go to any disk.
+static CLOSED_BY: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+fn closing() -> bool {
+    CLOSED_BY.load(core::sync::atomic::Ordering::SeqCst) == crate::sched::current_id() as u64 + 1
+}
+
+/// From now on nobody but the current task writes to any disk; there is no way back.
+pub fn close() {
+    CLOSED_BY.store(crate::sched::current_id() as u64 + 1, core::sync::atomic::Ordering::SeqCst);
+}
+
+/// Every disk told that the power goes, each under its own lock – after the operation it is at.
+pub fn shut_down() {
+    for i in (0..count()).filter(|&i| with_device(i, |d| d.parent()) == Ok(None)) {
+        let _ = control(i, Control::ShutDown);
+    }
+}
+
 fn on_disk_w<R>(d: &Disk, owner: u64, f: impl FnOnce(&mut dyn BlockDevice) -> Result<R, BlockError>) -> Result<R, BlockError> {
     let g = claimseq::write_enter(|| d.lock.lock(), &d.claim, owner);
     // The mutant: a refused write goes on anyway.
@@ -401,6 +424,10 @@ fn on_disk_w<R>(d: &Disk, owner: u64, f: impl FnOnce(&mut dyn BlockDevice) -> Re
         CLAIM_REFUSED.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
         return Err(BlockError::Busy);
     };
+    // Asked under the disk's lock: a write let through before is over when the last sync gets here.
+    if CLOSED_BY.load(core::sync::atomic::Ordering::SeqCst) != 0 && !closing() {
+        return Err(BlockError::Busy);
+    }
     #[cfg(selftest)]
     {
         let c = d.claim.load(core::sync::atomic::Ordering::SeqCst);
@@ -689,9 +716,7 @@ pub fn partitions_of(parent: usize) -> Vec<usize> {
     (0..list.len()).filter(|&i| matches!(&list[i], Some(d) if d.parent == Some(parent))).collect()
 }
 
-// ------------------------------------------------------------
-// Partitions as separate disks
-// ------------------------------------------------------------
+// --- Partitions as separate disks ---
 
 pub struct Partition {
     name: String,
@@ -865,14 +890,11 @@ pub fn partition_kind(index: usize) -> Option<&'static str> {
     with_device(index, |d| d.partition_kind()).ok().flatten()
 }
 
-// ------------------------------------------------------------
-// In-memory disk (file system tests without touching a real disk)
-// ------------------------------------------------------------
+// --- In-memory disk (file system tests without touching a real disk) ---
 // RAM disk in physical frames (`desofs ramdisk <MiB>`): a writable disk on a computer
 // whose own disks stay read-only (DeSoFS and the soak test on real hardware).  Its frames
 // stay taken until the next start – there is no way to remove it (its contents are lost
 // at power-off anyway).
-// ------------------------------------------------------------
 
 pub const RAM_DISK_MAX_MIB: u64 = 1024;
 const RAM_DISKS_MAX: usize = 4;
@@ -982,8 +1004,6 @@ pub fn create_ram_disk(mib: u64) -> Result<usize, String> {
         }
     }
 }
-
-// ------------------------------------------------------------
 
 /// A test RAM disk: its contents in 4 KiB physical frames, like `desofs ramdisk` – none of it
 /// on the kernel heap.  (Kept as 64 KiB heap blocks, the contents failed: DESOFS TEST holds

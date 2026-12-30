@@ -2,6 +2,32 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.95.5 — 2026-12-30 (ready for a real NVMe disk)
+
+Plan: `claude/V0955-PLAN-ver2.md` (Z1–Z3 yes). ABI 1.5, unchanged. QEMU only so far.
+
+- **Writes to a real SSD are possible** – only to its "DeSo boot" and "DeSo system", in the five cases of docs/GUIDE.md, "Is my data safe?".
+  The constant `REAL_NVME_GRANTS` is gone, and so is the tests' own way to lock QEMU's disk (`opt/deso/nvmelock`): the disk of the
+  tests now says it is another maker's (`use-intel-id=on`) and goes the way of a real one.
+- **A disk that does not answer in time is off until the next start** (`kernel/drivers/nvme.rs`, `give_up`). Before, the error came back but the
+  command stayed with the controller, and the next operation used the same buffer, PRP list and queues: a late write could have
+  sent new data to the old address, a late read could have changed the next one's data. Now the controller is stopped (at most CAP.TO,
+  then bus mastering goes) and its memory is never touched again. The same for a controller that fails while it is set up.
+- **`halt` and `reboot`** (`shell::close_down`): files closed first, then the disks, then the last sync, then every NVMe disk told that the power
+  goes (CC.SHN). Before, a program could still be told "saved" after the last sync, and an SSD counted every end as an unsafe
+  shutdown. The messages now reach the screen: `halt` and `reboot` never return, so their text was never shown.
+- **`sync` goes through all file systems**, also after one that fails. Before, the rest were skipped.
+- **`desofs snapshot create` and `delete` on an unmounted volume hold it** from the first look to the last write. Before, two at once could each
+  write with its own map of free blocks. With only a snapshot view mounted they now say "unmount first".
+- Tests: after every start of INSTALL TEST and RECOVERY TEST QEMU's own trace is read – which commands the disk got, for which
+  namespace, every write inside the partition that step may write. New: commands not answered (each kind), `halt` and `reboot` with
+  writers that go on, two namespaces, 4096 B blocks, the normal image; everybody at a volume while a snapshot is made or deleted. Four mutants:
+  `snapnoclaim`, `lateio`, `openhalt`, `noshutdown`. Results
+  (docs/RELEASE.md): TCG and KVM 52/52, INSTALL 97/97 and 9/9 mutants, RECOVERY 88/88 and 6/6, UPDATE 34/34 and 4/4, mem-mutants 19/19,
+  fs-mutants 15/15, SDK 18/18, PKG 7/7.
+- `desoinstall` asks for `ERASE` and `REPAIR`. Before, these two words were Polish, in a system that speaks English.
+- Section comments in the changed files: one line instead of three.
+
 ## v0.95.4 — 2026-12-29 (recovery from the stick; /bin, /etc/services and /esp closed to programs)
 
 Plan: `claude/V0954-PLAN-ver2.md` (O1–O3 yes). QEMU only, `REAL_NVME_GRANTS` stays off. **ABI 1.5** (one addition).

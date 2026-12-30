@@ -4,7 +4,7 @@
 #
 #   tests/recovery-test.sh
 #   ACCEL=kvm tests/recovery-test.sh
-#   tests/recovery-test.sh --mutants     five broken rules must be caught
+#   tests/recovery-test.sh --mutants     six broken rules must be caught
 #
 # The disk is installed by desoinstall itself (INSTALL TEST's stick, disk and starts – tests/installlib.sh),
 # locked like a real SSD, with a file, a snapshot and a file that only the snapshot still has.  Then it is
@@ -16,7 +16,8 @@
 # 3. refusals – the disk stays byte for byte the same;
 # 4. a power loss at every step of a repair, then a new repair;
 # 5. files: a damaged superblock (copied to the stick first, then repaired), a stick without room for a copy, both damaged, a snapshot brought back;
-#    other processes at the partition meanwhile; no write left given afterwards;
+#    other processes at the partition meanwhile, also while a snapshot is made or deleted; no write left
+#    given afterwards;
 # 6. /esp closed to every program.
 # Log: logs/test-recovery.log ("[RECOVERY HOST TEST] … PASS" per check).  Ends with the self-test build in
 # build/ (as tests/test.sh leaves it).
@@ -56,7 +57,7 @@ if [ "$MUTANTS" = 1 ]; then
   fails() { tr -d '\r' < "$Q" | grep -a "^\[INSTALL TEST\] FAIL:" | head -n 1; }
   # by STEP TEXT: this step must fail, and for this reason.
   by() { if ! boot "install $1" end && [[ "$(fails)" == *"$2"* ]]; then caught "$m" "$(fails)"; else missed "$m" "step $1: $(fails)"; fi; }
-  for m in repairall grantstays restorenoclaim espopen binopen; do
+  for m in repairall grantstays restorenoclaim snapnoclaim espopen binopen; do
     echo "mutant $m: building..."
     if ! build DESO_INSTALL_MUTANT=$m; then missed "$m" "the build failed"; continue; fi
     if ! seed; then missed "$m" "the installation itself failed"; continue; fi
@@ -74,6 +75,10 @@ if [ "$MUTANTS" = 1 ]; then
         STICK_AT="$STICK"
         by files "went through" ;;
       restorenoclaim) STICK_AT="$STICK"; by "held restore" "went through" ;;
+      snapnoclaim)
+        LOCK=0 STICK_AT="$STICK"
+        by "held create" "went through"
+        LOCK=1 ;;
       espopen) STICK_AT=""; by esp "a program changed /esp" ;;
       binopen)
         disk make "$D" desofs
@@ -83,9 +88,9 @@ if [ "$MUTANTS" = 1 ]; then
   done
   echo "Building the correct self-test image..."
   ./build.sh --selftest > "$W/build.log" 2>&1 || { tail -n 20 "$W/build.log"; exit 1; }
-  echo "[RECOVERY HOST TEST] mutants caught: $CAUGHT/5" >> "$LOG"
-  echo "mutants caught: $CAUGHT/5 (logs/test-recovery-mutants.log)"
-  [ "$CAUGHT" = 5 ]
+  echo "[RECOVERY HOST TEST] mutants caught: $CAUGHT/6" >> "$LOG"
+  echo "mutants caught: $CAUGHT/6 (logs/test-recovery-mutants.log)"
+  [ "$CAUGHT" = 6 ]
   exit
 fi
 
@@ -145,7 +150,7 @@ echo "3. refusals"
 STICK_AT="$STICK" DISK_AT=""
 copy "$SEED" "$D"
 disk harm "$D" state
-refused nonapraw "$D" "not confirmed" "wrong answers"
+refused norepair "$D" "not confirmed" "wrong answers"
 copy "$SEED" "$D"
 disk harm "$D" state foreign
 refused tryrepair "$D" "not DeSo OS's: /LETTERS.TXT" "somebody else's file on \"DeSo boot\""
@@ -158,7 +163,8 @@ printf '[inject-error]\nevent = "read_aio"\nerrno = "5"\nsector = "%s"\n' "$(dis
 DISK_AT="blkdebug:$W/error.conf:$D"
 refused tryrepair "$D" "read error" "a read error on \"DeSo boot\""
 disk make "$W/second.img" onlysystem
-AFTER=(-drive "file=$W/second.img,format=raw,if=none,id=vd1" -device nvme,serial=deso-other,drive=vd1)
+second_disk "$W/second.img"
+AFTER=("${SECOND[@]}")
 refused tryrepair "$D" "also has a DeSo partition" "a DeSo partition on another disk too"
 AFTER=()
 rm -f "$W/second.img" "$W/bad.img"
@@ -213,6 +219,16 @@ disk harm "$D" sbold
 from_stick "held repair" "$D" "everybody at the partition during a repair" && from_disk kept "$D" "the start after it"
 copy "$SEED" "$D"
 from_stick "held restore" "$D" "everybody at the partition during a restore" && from_disk restored "$D" "the start after it"
+# Snapshots of a volume that is not mounted, on a disk that may be written; on a locked one not at all.
+LOCK=0
+for op in create delete; do
+  copy "$SEED" "$D"
+  from_stick "held $op" "$D" "everybody at the partition while a snapshot is ${op}d" && from_disk kept "$D" "the start after it"
+done
+LOCK=1
+copy "$SEED" "$D"
+STICK_AT="$STICK" DISK_AT=""
+refused nosnap "$D" "read-only" "a snapshot made or deleted from the stick on a locked disk"
 
 echo "6. /esp"
 copy "$SEED" "$D"

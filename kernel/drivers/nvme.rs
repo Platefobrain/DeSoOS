@@ -27,11 +27,13 @@
 //     layer does not pass writes to such a disk anyway,
 //   * a locked disk may get writes to at most two ranges, its "DeSo boot" and "DeSo system"
 //     partitions (block/grants.rs decides; write_range() checks the driver's own list of ranges
-//     once more).  On real hardware even that is switched off: REAL_NVME_GRANTS,
-//   * the driver sends no medium-modifying commands (Write,
-//     Write Zeroes, DSM/TRIM, Format, Sanitize, Firmware) to a real SSD
-//     – only Identify, Get/Set Features (number of queues – a volatile
-//     setting), queue creation and Read,
+//     once more).  Without such a grant it is only read,
+//   * besides Read, Write (only inside those ranges) and Flush the driver sends only Identify,
+//     Set Features (number of queues – a volatile setting) and queue creation; never
+//     Write Zeroes, DSM/TRIM, Format, Sanitize or Firmware,
+//   * a command that is not finished in time still belongs to the controller: the controller is
+//     stopped and the disk is off until the next start (`give_up`).  Nothing is tried again,
+//   * the controller is told before the computer goes off (`shut_down`),
 //   * every OS resets the controller (CC.EN = 0) at boot (Linux
 //     too) – it writes nothing to the medium.
 
@@ -51,9 +53,6 @@ use crate::serial_println;
 pub const QEMU_VENDOR: u16 = 0x1B36;
 pub const QEMU_DEVICE: u16 = 0x0010;
 
-/// Whether a real SSD may be given writes to its two DeSo partitions at all.  Off: DeSo OS never
-/// writes to a real NVMe disk.  (The way there is tested on QEMU's disk treated as a real one.)
-const REAL_NVME_GRANTS: bool = false;
 /// The ranges a locked disk may have: "DeSo boot" and "DeSo system".
 const MAX_ALLOWED: usize = 2;
 
@@ -67,10 +66,14 @@ const REG_ACQ: u64 = 0x30;
 const DOORBELLS: u64 = 0x1000;
 
 const CC_EN: u32 = 1;
+const CC_SHN: u32 = 3 << 14; // shutdown notification: 01 = normal
+const CC_SHN_NORMAL: u32 = 1 << 14;
 const CC_IOSQES: u32 = 6 << 16; // 64 B
 const CC_IOCQES: u32 = 4 << 20; // 16 B
 const CSTS_RDY: u32 = 1;
 const CSTS_CFS: u32 = 2;
+const CSTS_SHST: u32 = 3 << 2; // shutdown status: 10 = complete
+const CSTS_SHST_DONE: u32 = 2 << 2;
 
 // Admin commands.
 const ADM_CREATE_SQ: u8 = 0x01;
@@ -92,6 +95,9 @@ const MAX_CMD: usize = 32 * 1024;
 const PRP_SLOT: usize = 64; // bytes of PRP list per command (up to 8 pages)
 const ADMIN_TIMEOUT_MS: u64 = 5000;
 const IO_TIMEOUT_MS: u64 = 10_000;
+/// A shutdown takes as long as the disk says (RTD3E), within these limits.
+const SHUTDOWN_MIN_MS: u64 = 5_000;
+const SHUTDOWN_MAX_MS: u64 = 60_000;
 
 /// Tasks waiting for a completion from any controller (woken by MSI).
 static NVME_WAIT: crate::sched::sync::WaitQueue = crate::sched::sync::WaitQueue::new();
@@ -120,7 +126,39 @@ fn w64(a: u64, v: u64) {
     w32(a + 4, (v >> 32) as u32);
 }
 
-/// Zeroed, physically contiguous block of `frames` pages.
+/// A moment between two looks at a register.
+fn pause() {
+    if interrupts::are_enabled() && crate::sched::can_block() {
+        crate::time::sleep_ms(1);
+    } else {
+        core::hint::spin_loop();
+    }
+}
+
+/// Stops the controller: CC.EN = 0, then at most `limit_ms` (the disk's own CAP.TO) for CSTS.RDY = 0.
+/// One that does not stop loses its access to memory.  Afterwards nothing it still had can reach
+/// memory or read from it.
+fn stop(name: &str, address: pci::Address, regs: u64, limit_ms: u64) {
+    w32(regs + REG_CC, r32(regs + REG_CC) & !CC_EN);
+    let deadline = crate::time::ticks() + limit_ms;
+    #[cfg(selftest)]
+    let stuck = test::STUCK.load(Ordering::SeqCst);
+    #[cfg(not(selftest))]
+    let stuck = false;
+    while stuck || r32(regs + REG_CSTS) & CSTS_RDY != 0 {
+        if crate::time::ticks() > deadline {
+            if let Some(d) = pci::devices().iter().find(|d| d.address == address) {
+                d.set_bus_master(false);
+            }
+            serial_println!("[NVMe] {}: the controller does not stop after {} ms - its access to memory is taken away", name, limit_ms);
+            return;
+        }
+        pause();
+    }
+}
+
+/// Zeroed, physically contiguous block of `frames` pages.  Never given back: a controller that
+/// stopped answering may still have its address.
 fn dma(frames: usize) -> Option<u64> {
     let p = alloc_frames(frames, 1)?;
     unsafe { core::ptr::write_bytes(phys_to_virt(p) as *mut u8, 0, frames * PAGE) };
@@ -218,10 +256,14 @@ pub struct Nvme {
     irq_kind: &'static str,
     /// Free writes to the whole disk (QEMU's controller).
     write_allowed: bool,
-    /// Locked, but its two DeSo partitions may be allowed (`Control::Allow`).
-    grants: bool,
     /// (first, number of) 512 B sectors allowed on a locked disk.
     allowed: Vec<(u64, u64)>,
+    /// How long the controller may take to stop (CAP.TO) and to shut down (RTD3E).
+    stop_ms: u64,
+    shutdown_ms: u64,
+    /// Off until the next start: it did not answer in time, or the system is going down.  No
+    /// command is sent any more, and nobody touches its memory (data buffer, PRP list, queues).
+    off: bool,
 }
 
 impl Nvme {
@@ -265,6 +307,7 @@ impl Nvme {
     /// Sends the commands at once (one doorbell) and waits for all of them.
     /// Returns the completions' DW0 (in command order).
     fn run(&mut self, admin: bool, cmds: &mut [[u32; 16]], timeout_ms: u64) -> Result<Vec<u32>, BlockError> {
+        self.working()?;
         let n = cmds.len();
         let mut cids = Vec::with_capacity(n);
         for c in cmds.iter_mut() {
@@ -289,9 +332,15 @@ impl Nvme {
         let mut results = alloc::vec![None::<u32>; n];
         let mut error = None;
         let mut done = 0;
+        #[cfg(selftest)]
+        let late = !admin && test::late(cmds[0][0] as u8);
+        #[cfg(not(selftest))]
+        let late = false;
         while done < n {
-            if let Err(e) = self.wait_completion(admin, deadline) {
+            let waited = if late { Err(BlockError::Timeout) } else { self.wait_completion(admin, deadline) };
+            if let Err(e) = waited {
                 serial_println!("[NVMe] {}: {} of {} commands not finished ({})", self.name, n - done, n, e);
+                self.give_up();
                 return Err(e);
             }
             let q = if admin { &mut self.admin } else { self.io.as_mut().unwrap() };
@@ -318,6 +367,43 @@ impl Nvme {
             return Err(BlockError::Io);
         }
         Ok(results.into_iter().map(|r| r.unwrap_or(0)).collect())
+    }
+
+    /// Err – the disk is off.  Asked before anything of its memory is touched.
+    fn working(&self) -> Result<(), BlockError> {
+        if self.off { Err(BlockError::Io) } else { Ok(()) }
+    }
+
+    /// The controller did not finish in time, or failed: what it still has it may do at any moment –
+    /// a late write would send whatever the shared buffer holds by then.  So nothing more is sent, the
+    /// controller is stopped, and its memory stays as it is until the next start.
+    fn give_up(&mut self) {
+        #[cfg(not(install_mutant = "lateio"))]
+        {
+            self.off = true;
+            stop(&self.name, self.pci, self.regs, self.stop_ms);
+            serial_println!("[NVMe] {}: NO ANSWER FROM THE DISK - it is off until the computer is started again.", self.name);
+            serial_println!("[NVMe] {}: whether the last write is on it is not known. Check it after the restart: 'desofs check' from a DeSo OS stick.", self.name);
+        }
+    }
+
+    /// Tells the controller that the power goes (CC.SHN = 01) and waits until it is ready for that.
+    /// No command is sent afterwards.
+    fn shut_down(&mut self) {
+        if self.off {
+            return;
+        }
+        self.off = true;
+        w32(self.regs + REG_CC, r32(self.regs + REG_CC) & !CC_SHN | CC_SHN_NORMAL);
+        let start = crate::time::ticks();
+        while r32(self.regs + REG_CSTS) & CSTS_SHST != CSTS_SHST_DONE {
+            if crate::time::ticks() > start + self.shutdown_ms {
+                serial_println!("[NVMe] {}: not ready for the power to go after {} ms - going on", self.name, self.shutdown_ms);
+                return;
+            }
+            pause();
+        }
+        serial_println!("[NVMe] {}: shut down in {} ms", self.name, crate::time::ticks() - start);
     }
 
     fn admin(&mut self, cmd: [u32; 16]) -> Result<u32, BlockError> {
@@ -385,7 +471,17 @@ impl Nvme {
         phys_to_virt(self.data) as *mut u8
     }
 
+    /// The disk ready to use; a controller that was started and fails on the way is stopped again.
     fn new(dev: &Device, index: usize) -> Result<Nvme, &'static str> {
+        let mut started = None;
+        Nvme::start(dev, index, &mut started).inspect_err(|_| {
+            if let Some((regs, limit_ms)) = started {
+                stop(&format!("nvme{}n1", index), dev.address, regs, limit_ms);
+            }
+        })
+    }
+
+    fn start(dev: &Device, index: usize, started: &mut Option<(u64, u64)>) -> Result<Nvme, &'static str> {
         let Bar::Memory { base, size, .. } = dev.bars[0] else {
             return Err("BAR0 is not a memory BAR");
         };
@@ -409,7 +505,9 @@ impl Nvme {
         }
         let version = r32(regs + REG_VS);
 
-        // 1. Reset: disable the controller and wait until it is no longer ready.
+        // 1. Reset: disable the controller and wait until it is no longer ready (what the firmware
+        // gave it must not be used any more either).
+        *started = Some((regs, timeout_ms));
         let cc = r32(regs + REG_CC);
         if cc & CC_EN != 0 {
             w32(regs + REG_CC, cc & !CC_EN);
@@ -449,12 +547,6 @@ impl Nvme {
         let data = dma(DATA_FRAMES).ok_or("out of memory (128 KiB DMA buffer)")?;
         let prp = dma(1).ok_or("out of memory (PRP list)")?;
         let qemu = dev.vendor == QEMU_VENDOR && dev.device == QEMU_DEVICE;
-        // Self-tests may lock QEMU's disk like a real one – then with grants, whatever the constant.
-        #[cfg(selftest)]
-        let test_lock = qemu && crate::selftest::nvme_lock();
-        #[cfg(not(selftest))]
-        let test_lock = false;
-        let write_allowed = qemu && !test_lock;
         let mut me = Nvme {
             name: format!("nvme{}n1", index),
             pci: dev.address,
@@ -476,9 +568,11 @@ impl Nvme {
             prp,
             vector: None,
             irq_kind: "polling",
-            write_allowed,
-            grants: test_lock || !qemu && REAL_NVME_GRANTS,
+            write_allowed: qemu,
             allowed: Vec::new(),
+            stop_ms: timeout_ms,
+            shutdown_ms: SHUTDOWN_MIN_MS,
+            off: false,
         };
 
         // 4. Interrupts: MSI-X, else MSI, else polling.
@@ -504,6 +598,8 @@ impl Nvme {
         if mdts != 0 {
             me.max_cmd = MAX_CMD.min(PAGE << mdts.min(20));
         }
+        let rtd3e_us = u32::from_le_bytes(id[88..92].try_into().unwrap()) as u64;
+        me.shutdown_ms = (rtd3e_us / 1000).clamp(SHUTDOWN_MIN_MS, SHUTDOWN_MAX_MS);
         let namespaces = u32::from_le_bytes(id[516..520].try_into().unwrap());
 
         // 6. First active namespace (active list, CNS 2).
@@ -577,6 +673,7 @@ impl Nvme {
 
     /// Writes – every check is behind.
     fn send_write(&mut self, lba: u64, count: u64, buf: &[u8]) -> Result<(), BlockError> {
+        self.working()?;
         let per = (DATA_BUFFER / self.lba_size) as u64;
         let (mut first, mut blocks, mut skip) = self.span(lba, count);
         let mut done = 0;
@@ -634,7 +731,13 @@ impl BlockDevice for Nvme {
             self.lba_count * self.lba_size as u64 / (1024 * 1024),
             self.lba_size,
             self.irq_kind,
-            if self.read_only_now() { ", READ-ONLY (write protection)" } else { "" }
+            if self.off {
+                ", OFF UNTIL THE NEXT START"
+            } else if self.read_only_now() {
+                ", READ-ONLY (write protection)"
+            } else {
+                ""
+            }
         )
     }
 
@@ -651,6 +754,7 @@ impl BlockDevice for Nvme {
     }
 
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+        self.working()?;
         let count = block::check_range(self.sector_count(), lba, buf.len())?;
         let per = (DATA_BUFFER / self.lba_size) as u64; // NVMe blocks per buffer
         let (mut first, mut blocks, mut skip) = self.span(lba, count);
@@ -706,7 +810,7 @@ impl BlockDevice for Nvme {
             Control::Allow { start, len } => {
                 // 512 B blocks only: a larger block would be read, changed and written back whole,
                 // past the edge of the range.
-                if self.write_allowed || !self.grants || self.lba_size != SECTOR_SIZE {
+                if self.write_allowed || self.lba_size != SECTOR_SIZE {
                     return Err(BlockError::Unsupported);
                 }
                 match start.checked_add(len) {
@@ -721,11 +825,17 @@ impl BlockDevice for Nvme {
                 }
                 Ok(0)
             }
-            Control::Disallow { .. } if self.write_allowed || !self.grants => Err(BlockError::Unsupported),
+            Control::Disallow { .. } if self.write_allowed => Err(BlockError::Unsupported),
             Control::Disallow { start, len } => {
                 self.allowed.retain(|&r| r != (start, len));
                 Ok(0)
             }
+            Control::ShutDown => {
+                self.shut_down();
+                Ok(0)
+            }
+            #[cfg(selftest)]
+            Control::MemorySum => Ok(self.memory_sum()),
             _ => Err(BlockError::Unsupported),
         }
     }
@@ -762,9 +872,8 @@ pub fn init() -> usize {
                 serial_println!("[NVMe] {}: {}", d.name, d.description());
                 if !d.write_allowed {
                     serial_println!(
-                        "[NVMe] {}: write protection ON ({})",
-                        d.name,
-                        if d.grants { "only its DeSo partitions can be given writes" } else { "nothing is ever written" }
+                        "[NVMe] {}: write protection ON (only its DeSo partitions can be given writes)",
+                        d.name
                     );
                 }
                 match block::register(alloc::boxed::Box::new(d)) {
@@ -784,9 +893,59 @@ pub fn init() -> usize {
     added
 }
 
-// ------------------------------------------------------------
-// TEST (selftest build only, --cfg selftest)
-// ------------------------------------------------------------
+/// INSTALL TEST: a command the driver does not wait for, and what is left in the disk's memory.
+#[cfg(selftest)]
+pub mod test {
+    use super::*;
+
+    /// The commands still to come before the late one, the late one last ('W', 'F', 'R'), one in a
+    /// byte, the next one lowest.
+    static LATE: AtomicU64 = AtomicU64::new(0);
+    /// The controller never says that it stopped.
+    pub static STUCK: AtomicBool = AtomicBool::new(false);
+
+    /// "FW": the first write after the next flush is sent and not waited for.
+    pub fn make_late(steps: &str) {
+        LATE.store(steps.bytes().rev().fold(0, |all, b| all << 8 | b as u64), Ordering::SeqCst);
+    }
+
+    pub(super) fn late(opcode: u8) -> bool {
+        let steps = LATE.load(Ordering::SeqCst);
+        let op = match opcode {
+            IO_WRITE => b'W' as u64,
+            IO_FLUSH => b'F' as u64,
+            _ => b'R' as u64,
+        };
+        if steps & 0xFF != op {
+            return false;
+        }
+        LATE.store(steps >> 8, Ordering::SeqCst);
+        steps >> 8 == 0
+    }
+
+    impl Nvme {
+        /// A sum of all the memory the controller knows: data, PRP list, both pairs of queues.
+        pub(super) fn memory_sum(&self) -> u64 {
+            let queue = |q: &Queue| [(q.sq, (q.size as usize * 64).div_ceil(PAGE)), (q.cq, (q.size as usize * 16).div_ceil(PAGE))];
+            let mut all = alloc::vec![(self.data, DATA_FRAMES), (self.prp, 1)];
+            all.extend(queue(&self.admin));
+            all.extend(self.io.iter().flat_map(queue));
+            all.iter().fold(0xcbf2_9ce4_8422_2325, |sum, &(at, frames)| {
+                (0..frames * PAGE / 8).fold(sum, |s, i| {
+                    let v = unsafe { read_volatile((phys_to_virt(at) + i as u64 * 8) as *const u64) };
+                    (s ^ v).wrapping_mul(0x0000_0100_0000_01b3)
+                })
+            })
+        }
+    }
+
+    /// Whether an NVMe controller may still reach memory.
+    pub fn bus_master() -> bool {
+        pci::devices().iter().any(|d| (d.class, d.subclass) == (0x01, 0x08) && d.command() & pci::CMD_BUS_MASTER != 0)
+    }
+}
+
+// --- TEST (selftest build only, --cfg selftest) ---
 
 #[cfg(selftest)]
 macro_rules! check {

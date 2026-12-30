@@ -235,9 +235,7 @@ pub trait ConcurrentFs {
     }
 }
 
-// ------------------------------------------------------------
-// File system with its own lock (USB disk)
-// ------------------------------------------------------------
+// --- File system with its own lock (USB disk) ---
 
 /// Wraps a file system without its own locks (FAT32) in a single sleeping
 /// lock – the VFS calls it like a `ConcurrentFs`, i.e. under FS_LOCK for
@@ -411,9 +409,7 @@ impl<F: FileSystem + Send> ConcurrentFs for Locked<F> {
     }
 }
 
-// ------------------------------------------------------------
-// Paths
-// ------------------------------------------------------------
+// --- Paths ---
 
 /// Joins `cwd` and `path` and normalizes ("." and "..", double "/").
 /// The result always starts with '/' and never ends with '/' (except "/" itself).
@@ -447,9 +443,7 @@ pub fn split_parent(path: &str) -> (&str, &str) {
     }
 }
 
-// ------------------------------------------------------------
-// Mount table
-// ------------------------------------------------------------
+// --- Mount table ---
 
 struct Mount {
     path: String,
@@ -924,9 +918,7 @@ fn resolve_change<R>(path: &str, f: impl FnOnce(&mut dyn FileSystem, &str) -> Re
     f(mounts()[i].fs.as_mut(), &rel)
 }
 
-// ------------------------------------------------------------
-// Operations (absolute paths)
-// ------------------------------------------------------------
+// --- Operations (absolute paths) ---
 
 pub fn stat(path: &str) -> Result<Metadata> {
     with_fs(path, |c, p| c.stat(p), |fs, p| fs.stat(p))
@@ -1129,13 +1121,16 @@ pub fn sync_each() -> Vec<(String, Result<()>)> {
     mounts().iter_mut().map(|m| (m.path.clone(), m.fs.sync())).collect()
 }
 
-/// Flushes the buffers of all file systems.
+/// Flushes the buffers of all file systems – of every one, also after a failure; Err – the first.
 pub fn sync_all() -> Result<()> {
-    let _g = FsWrite::lock();
-    for m in mounts().iter_mut() {
-        m.fs.sync()?;
-    }
-    Ok(())
+    sync_each().into_iter().map(|(_, r)| r).fold(Ok(()), |all, r| all.and(r))
+}
+
+/// Closes the files for good, before the computer goes off: operations that run now end first, every
+/// later one waits and is never answered.  The caller goes on using them (the lock can be taken
+/// again by the task that holds it).
+pub fn close() {
+    core::mem::forget(FsWrite::lock());
 }
 
 /// A zeroed buffer of `size` bytes for a whole file – the size comes from the disk (a
@@ -1265,9 +1260,7 @@ pub fn append_file(path: &str, data: &[u8]) -> Result<()> {
     resolve(path, |fs, _| fs.sync())
 }
 
-// ------------------------------------------------------------
-// Startup
-// ------------------------------------------------------------
+// --- Startup ---
 
 /// Mounts ramfs at "/" and the system volume at "/disk": in an installed system (an A/B start) the
 /// "DeSo system" partition of the disk it started from, otherwise the first disk (DeSoFS or
@@ -1490,9 +1483,7 @@ pub fn mount_esp() -> Option<usize> {
     None
 }
 
-// ------------------------------------------------------------
-// TEST (only in builds with --cfg selftest)
-// ------------------------------------------------------------
+// --- TEST (only in builds with --cfg selftest) ---
 
 #[cfg(selftest)]
 macro_rules! check {
