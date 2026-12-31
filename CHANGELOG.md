@@ -2,6 +2,21 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.95.6 — 2026-12-30 (corrections from a review)
+
+Review of v0.95.5 (f0a0f2e). ABI 1.5, unchanged.
+
+- **An NVMe controller that fails while it is set up always loses its access to memory.** Before, an error found before the controller was
+  started (registers that cannot be mapped, an unknown command set, a page size) left bus mastering on. New mutant `keepmaster`.
+- **The judge of QEMU's traces had two blind spots** (`tests/installdisk.py trace`): everything before the kernel's first stop of a controller
+  passed as the firmware's, also when the kernel never started, and commands between two shutdown notifications were forgotten. Now
+  the kernel's start must be in the trace (or must not, where the start is to end before it), a write before it only in "DeSo boot" (the selector's mark
+  of a trial) or in the partition table (the firmware repairs a damaged copy), a flush
+  must come after the last write and before the first notification, and nothing after it. `trace-test` gives the judge 30 made-up
+  traces, 23 of them bad; both tests begin with it.
+- A comment in the driver about locked disks, from the time before grants.
+- Results (docs/RELEASE.md): INSTALL 98/98 and 10/10 mutants, RECOVERY 89/89 and 6/6 mutants (KVM), `test.sh` 52/52 (TCG and KVM).
+
 ## v0.95.5 — 2026-12-30 (ready for a real NVMe disk)
 
 Plan: `claude/V0955-PLAN-ver2.md` (Z1–Z3 yes). ABI 1.5, unchanged. QEMU only so far.

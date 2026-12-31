@@ -66,7 +66,7 @@ NS=1
 OTHER_NS=""
 # What more the disk says about itself (-device options).
 DISK_OPTS=""
-# How the trace must end (tests/installdisk.py trace): empty, stopped or shutdown=N.
+# How the trace must end (tests/installdisk.py trace): empty, stopped, shutdown=N or unflushed=N.
 END=""
 # 0: a start of the normal image, no self-tests.
 SELFTEST=1
@@ -84,6 +84,11 @@ where() {
 }
 # QEMU's word for it, not the kernel's: which commands reached the disks in the last start.
 witness() { disk trace "$TRACE" "$NS,7" "$1" $END; }
+# The judge of those traces first: a blind one would let everything pass.
+judge() {
+  local seen
+  if seen="$(disk trace-test 2>&1)"; then ok "QEMU's trace: $seen"; else bad "QEMU's trace: $seen"; fi
+}
 boot() {
   local phase="$1" mode="$2" c t=0 off=0 stick=() target=() test=() id="" si=0 di=1 r=1 seen
   N=$((N + 1))
@@ -155,7 +160,7 @@ boot() {
   QPID=""
   echo "--- start $N: $phase" >> "$LOG"
   tr -d '\r' < "$Q" | grep -a "^\[INSTALL TEST\]\|^\[INSTALL\]\|^\[UPDATE TEST\]\|^DSSEL:\|^\[BOOT\]\|^\[FS\] /\|^\[FS\] disk\|^\[NVMe\] nvme0n1: [a-zN]" >> "$LOG"
-  if seen="$(witness "$([ "$mode" = nothing ] && echo none || where "$phase")")"; then
+  if seen="$(witness "$([ "$mode" = nothing ] && echo firmware || where "$phase")")"; then
     echo "[$TAG HOST TEST] QEMU saw: $seen" >> "$LOG"
   else
     bad "start $N ($phase): QEMU saw: $seen"

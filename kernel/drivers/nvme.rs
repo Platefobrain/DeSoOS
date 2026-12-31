@@ -471,13 +471,16 @@ impl Nvme {
         phys_to_virt(self.data) as *mut u8
     }
 
-    /// The disk ready to use; a controller that was started and fails on the way is stopped again.
+    /// The disk ready to use.  One that fails on the way – at any step – is stopped if it was started, and
+    /// loses its access to memory: nobody looks after it any more.
     fn new(dev: &Device, index: usize) -> Result<Nvme, &'static str> {
         let mut started = None;
         Nvme::start(dev, index, &mut started).inspect_err(|_| {
             if let Some((regs, limit_ms)) = started {
                 stop(&format!("nvme{}n1", index), dev.address, regs, limit_ms);
             }
+            #[cfg(not(install_mutant = "keepmaster"))]
+            dev.set_bus_master(false);
         })
     }
 
@@ -496,6 +499,8 @@ impl Nvme {
         let timeout_ms = ((cap >> 24) & 0xFF).max(1) * 500;
         let stride = 4u64 << ((cap >> 32) & 0xF);
         let css_nvm = (cap >> 37) & 1 == 1;
+        #[cfg(selftest)]
+        let css_nvm = css_nvm && !test::UNKNOWN.load(Ordering::SeqCst);
         let mps_min = (cap >> 48) & 0xF;
         if !css_nvm {
             return Err("controller does not support the NVM command set");
@@ -775,7 +780,8 @@ impl BlockDevice for Nvme {
 
     fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), BlockError> {
         let count = block::check_range(self.sector_count(), lba, buf.len())?;
-        // Data protection: real SSD – send nothing.
+        // A locked disk (a real SSD) takes nothing here, whatever is granted: its two partitions are
+        // written only through `write_range`, which checks the range.
         if self.read_only_now() {
             return Err(BlockError::ReadOnly);
         }
@@ -903,6 +909,19 @@ pub mod test {
     static LATE: AtomicU64 = AtomicU64::new(0);
     /// The controller never says that it stopped.
     pub static STUCK: AtomicBool = AtomicBool::new(false);
+
+    /// A controller whose command set the driver does not know.
+    pub static UNKNOWN: AtomicBool = AtomicBool::new(false);
+
+    /// Sets up the first controller again – its disk must be off already – as one the driver does not
+    /// know: an error before the controller is started.
+    pub fn refused() -> Result<(), &'static str> {
+        let dev = pci::devices().iter().find(|d| (d.class, d.subclass) == (0x01, 0x08)).ok_or("no controller")?;
+        UNKNOWN.store(true, Ordering::SeqCst);
+        let r = Nvme::new(dev, 0).map(|_| ());
+        UNKNOWN.store(false, Ordering::SeqCst);
+        r
+    }
 
     /// "FW": the first write after the next flush is sent and not waited for.
     pub fn make_late(steps: &str) {

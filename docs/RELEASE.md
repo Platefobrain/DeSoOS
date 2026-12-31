@@ -343,6 +343,34 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.95.6 — 2026-12-30
+
+**Status: three corrections from the review of v0.95.5, before the first installation on a real SSD. ABI 1.5, unchanged. QEMU only so far, not run
+on a real SSD.**
+
+### Tests
+
+In Claude's workspace (TCG, two cores), 2026-12-30:
+
+- `tests/install-test.sh`: **98/98** (113 starts, 1062 s); `--mutants`: **10/10**.
+- `tests/recovery-test.sh`: **89/89** (86 starts, 679 s).
+- The stricter judge found no write of the kernel outside the two partitions. For the first time it names the writes before the
+  kernel: the selector's mark of a trial in "DeSo boot", the firmware's repair of a damaged GPT; any other is an error.
+
+On Dawid's computer, 2026-12-31, everything at the first run:
+
+- `tests/install-test.sh` (KVM): **98/98** (113 starts, 890 s); `--mutants`: **10/10**.
+- `tests/recovery-test.sh` (KVM): **89/89** (86 starts, 561 s); `--mutants`: **6/6**.
+- `tests/test.sh`: TCG 899 s and KVM 701 s, **52/52** each, 455 tests, short soak PASS; `quota_ok=yes`, the clock 0 ms from the HPET.
+
+Not run for this version: `update-test.sh`, `mem-mutants.sh`, `fs-mutants.sh`, `sdk-test.sh`, `pkg-test.sh`.
+
+### Known
+
+What was known in v0.95.5 stays.
+
+---
+
 ## v0.95.5 — 2026-12-30
 
 **Status: ready for the first installation on a real SSD – the NVMe driver gives up on a disk that does not answer, `halt` and `reboot` close

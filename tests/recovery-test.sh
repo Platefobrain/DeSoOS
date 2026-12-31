@@ -115,6 +115,7 @@ repairs() {
 }
 V="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
 
+judge
 echo "1. the start repaired"
 repairs "both copies of STATE damaged" "slot A $V, slot B $V, no warning" state
 repairs "both slots damaged" "slot A unknown, slot B unknown, WARNING unknown" slots

@@ -3015,7 +3015,8 @@ controller: a late write would send whatever the shared buffer holds by then to 
 
 No reset, no second try. What the last write did is not known: the program gets an error, never "saved"; DeSoFS turns read-only. After a
 restart the volume is as before that change or as after it, since the new superblock is written after its blocks and a flush –
-a mount checks the metadata, `desofs check` everything. A controller that fails while it is being set up is stopped the same way.
+a mount checks the metadata, `desofs check` everything. A controller that fails while it is being set up is stopped the same way and always loses bus mastering, also when
+the error comes before it was started.
 
 **The end of the system** (`shell::close_down`, for `halt` and `reboot`), always in this order:
 
@@ -3033,8 +3034,11 @@ and over an installed one, a killed installer, every other way of writing during
 installed system; no answer to a command (each kind of one commit, a read, a controller that does not stop); `halt` and `reboot`, also with
 writers that go on; two namespaces, 4096 B blocks, the normal image. SHA-256 of everything outside the two partitions before
 and after, and an independent witness: QEMU's own trace of every start says which commands reached the disk, to which
-namespace, and that each write lies inside the partition this step may write (`installdisk.py trace`). `--mutants`:
-`foreignpartition`, `earlystate`, `otherdisk`, `overlap`, `keepstate`, `noclaim`, `lateio`, `openhalt`, `noshutdown`.
+namespace, and that each write lies inside the partition this step may write (`installdisk.py trace`). The kernel's start must be in the
+trace (before it only the selector may write, in "DeSo boot", and the firmware, a damaged GPT), a flush after the last write before the first shutdown
+notification, and nothing after that one. The judge is tested itself, with made-up traces (`installdisk.py trace-test`). `--mutants`:
+`foreignpartition`, `earlystate`, `otherdisk`, `overlap`, `keepstate`, `noclaim`, `lateio`, `openhalt`, `noshutdown`,
+`keepmaster`.
 
 ## Packages – desopkg (`user/bin/desopkg.rs`, v0.82)
 

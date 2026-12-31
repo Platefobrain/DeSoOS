@@ -152,7 +152,7 @@ Installing on a disk, in QEMU from a stick image next to a disk with other syste
 
 ```bash
 ACCEL=kvm tests/install-test.sh            # INSTALL TEST: about 110 starts of QEMU, logs/test-install.log
-ACCEL=kvm tests/install-test.sh --mutants  # nine broken rules must be caught, logs/test-install-mutants.log
+ACCEL=kvm tests/install-test.sh --mutants  # ten broken rules must be caught, logs/test-install-mutants.log
 ACCEL=kvm tests/recovery-test.sh           # RECOVERY TEST: a harmed disk repaired from the stick, logs/test-recovery.log
 ACCEL=kvm tests/recovery-test.sh --mutants # six broken rules must be caught, logs/test-recovery-mutants.log
 ```

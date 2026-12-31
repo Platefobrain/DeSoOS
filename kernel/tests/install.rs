@@ -581,6 +581,10 @@ fn late(kind: &str) -> Res<String> {
         crate::time::sleep_ms(20);
     }
     check!(sum()? == before, "the disk's memory was used again");
+    if kind == "read" {
+        check!(test::refused().is_err(), "a controller of an unknown kind was taken");
+        check!(!test::bus_master(), "a controller that fails while it is set up keeps its access to memory");
+    }
     Ok(alloc::format!("{} – an error after {} ms, the disk off, 80 more attempts refused, its memory untouched", kind, took))
 }
 

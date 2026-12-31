@@ -159,7 +159,7 @@ program that uses the installer's rights, another program writing at the same ti
   sent (ARCHITECTURE, "Writing to an NVMe disk").
 - The old boot state goes first, the new one is written last: never half an installation, never the old kernel without its `/disk`.
 
-**How it is tested.** INSTALL TEST and its nine mutants; QEMU's own trace of the commands is the witness that no write leaves the two
+**How it is tested.** INSTALL TEST and its ten mutants; QEMU's own trace of the commands is the witness that no write leaves the two
 partitions.
 
 **Not covered.**

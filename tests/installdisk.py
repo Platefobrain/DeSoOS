@@ -34,12 +34,20 @@
 #       newer older      slot A's kernel says version 9.9.9 / 0.1.0 (signed again with the test key)
 #   installdisk.py stick IMG            SHA-256 of a stick without its "DeSo system" (that is its /disk)
 #   installdisk.py nosystem IMG         a stick's "DeSo system" taken out of its table (made without --with-disk)
-#   installdisk.py trace LOG NSIDS none|boot|system|both [stopped|shutdown=N]
+#   installdisk.py trace LOG NSIDS firmware|none|boot|system|both [stopped|shutdown=N|unflushed=N]
 #       what QEMU's own trace says the system sent to its NVMe disks: only reads, writes and flushes; every
-#       write in the first of NSIDS, whole inside that partition (either of the two); the last start of the
-#       controllers ended by a stop / by N shutdown notifications, and no command came after that.  The
-#       firmware's commands (before the kernel first stops a controller to start it anew) are only counted:
-#       it repairs a damaged backup GPT by itself.
+#       write in the first of NSIDS, whole inside that partition (either of the two).  How it must end: the
+#       controller stopped and no command after that; or a flush after the last write, then N shutdown
+#       notifications, and no command after the first of them (unflushed: a program wrote past the file
+#       systems, its last write may have no flush).
+#       The kernel begins where a controller is stopped and started anew: that must be there, or – for
+#       `firmware`, a start that is to end before the kernel – must not.  The commands before it are only
+#       counted, but the writes: only in "DeSo boot" (the selector marks a trial in STATE) or in the GPT (the
+#       firmware repairs a damaged copy by itself).
+#       The trace does not say which controller an event belongs to; commands are told apart by the
+#       namespace, and the rules about the end hold for all disks together.
+#   installdisk.py trace-test
+#       made-up traces, good and bad: each must be judged as it says
 #   installdisk.py version EFI OUT x.y.z      a kernel file that says another version (not signed)
 import hashlib
 import os
@@ -344,31 +352,49 @@ def harm(img, what):
     t.flush()
 
 
+def what_for(lba, n):
+    """What a write before the kernel may be: the selector's mark in STATE, or the firmware's repair of a GPT."""
+    if PARTS["boot"][0] <= lba and lba + n <= sum(PARTS["boot"]):
+        return "DeSo boot"
+    return "GPT" if lba + n <= 34 or lba >= SIZE_MIB * MIB - 33 else None
+
+
 def trace(log, nsids, where, end):
     """(problem or None, summary)"""
     ids = [int(n) for n in nsids.split(",")]
-    allowed = {"none": [], "both": ["boot", "system"]}.get(where, [where])
+    allowed = {"none": [], "firmware": [], "both": ["boot", "system"]}.get(where, [where])
     reads = writes = flushes = seen = 0
+    fw_commands = fw_writes = 0
+    kernel = stopping = flushed = False  # flushed: a flush after the last write
     stopped = shut = after = 0
-    firmware = True
-    for line in open(log, errors="replace"):
+    for line in log:
         m = re.match(r"pci_nvme_(\w+) ?(.*)", line)
         if not m:
             continue
         what, rest = m.groups()
         num = {k: int(v, 0) for k, v in re.findall(r"(\w+) (0x[0-9a-f]+|\d+)", rest)}
         if what == "mmio_start_success":
-            stopped = shut = after = 0
+            if shut:
+                return "a controller started after a shutdown notification", ""
+            kernel = kernel or stopping
+            stopped = after = 0
         elif what == "mmio_stopped":
-            stopped, after, firmware = stopped + 1, 0, False
+            stopping = True
+            stopped, after = stopped + 1, 0
         elif what == "mmio_shutdown_set":
-            shut, after = shut + 1, 0
-        elif firmware:
-            reads += what == "io_cmd"
+            if shut == 0:
+                after = 0
+            shut += 1
+        elif not stopping:
+            fw_commands += what == "io_cmd"
+            fw_writes += what == "write"
+            if what == "write" and what_for(num["lba"], num["nlb"]) is None:
+                return "a write before the kernel, sectors %d-%d" % (num["lba"], num["lba"] + num["nlb"] - 1), ""
         elif what == "admin_cmd":
             # Delete / create queues, Get Log Page, Identify, Set / Get Features, Asynchronous Event.
             if num["opc"] not in (0, 1, 2, 4, 5, 6, 9, 10, 12):
                 return "admin command %#x" % num["opc"], ""
+            after += 1
         elif what == "io_cmd":
             after += 1
             op, ns = num["opc"], num["nsid"]
@@ -377,20 +403,83 @@ def trace(log, nsids, where, end):
             if ns not in ids or (op != 2 and ns != ids[0]):
                 return "command %#x to namespace %d" % (op, ns), ""
             flushes, writes, reads = flushes + (op == 0), writes + (op == 1), reads + (op == 2)
+            flushed = op == 0 or flushed and op == 2
         elif what == "write":
             seen += 1
             lo, hi = num["lba"], num["lba"] + num["nlb"]
             if num["nsid"] != ids[0] or not any(PARTS[p][0] <= lo and hi <= sum(PARTS[p]) for p in allowed):
                 return "a write to namespace %d, sectors %d-%d, not in %s" % (num["nsid"], lo, hi - 1, where), ""
+    firmware = "before the kernel: %d commands, %d writes" % (fw_commands, fw_writes)
+    if where == "firmware":
+        if stopping:
+            return "the kernel started", ""
+        return (None, firmware) if fw_commands else ("nothing in the trace", "")
+    if not kernel:
+        return "no start of the kernel in the trace (%s)" % firmware, ""
     if seen != writes:
         return "%d write commands, %d of them described" % (writes, seen), ""
     if reads == 0:
-        return "nothing in the trace", ""
+        return "the kernel read nothing", ""
     if end == "stopped" and (stopped == 0 or after):
         return "the controller was stopped %d times, then %d commands" % (stopped, after), ""
-    if end.startswith("shutdown=") and (shut != int(end[9:]) or after or flushes == 0):
-        return "%d shutdown notifications, then %d commands; %d flushes" % (shut, after, flushes), ""
-    return None, "%d reads, %d writes, %d flushes" % (reads, writes, flushes)
+    rule, _, count = end.partition("=")
+    if rule in ("shutdown", "unflushed"):
+        if shut != int(count) or after:
+            return "%d shutdown notifications, %d commands after the first" % (shut, after), ""
+        if rule == "shutdown" and not flushed:
+            return "no flush between the last write and the shutdown notification", ""
+    elif shut:
+        return "%d shutdown notifications nobody asked for" % shut, ""
+    return None, "%d reads, %d writes, %d flushes; %s" % (reads, writes, flushes, firmware)
+
+
+def trace_test():
+    """The judge itself: made-up traces, (what, lines, where, end, a piece of the problem or None)."""
+    boot, system = PARTS["boot"][0], PARTS["system"][0]
+    io = lambda op, ns=1: ["pci_nvme_io_cmd cid 5 nsid 0x%x sqid 1 opc 0x%x opname 'x'" % (ns, op)]
+    write = lambda lba, n=8, ns=1: io(1, ns) + ["pci_nvme_write cid 5 opname 'x' nsid %d nlb %d count %d lba %d" % (ns, n, n * 512, lba)]
+    up, down, told = ["pci_nvme_mmio_start_success x"], ["pci_nvme_mmio_stopped x"], ["pci_nvme_mmio_shutdown_set x"]
+    admin = lambda op: ["pci_nvme_admin_cmd cid 5 sqid 0 opc 0x%x opname 'x'" % op]
+    firmware, kernel = up + io(2), down + up + io(2)
+    full = PARTS["system"][0] + PARTS["system"][1]
+    cases = [
+        ("a clean start", firmware + kernel + write(system) + io(0), "both", "", None),
+        ("a firmware's repair of the GPT", up + io(2) + write(1) + kernel, "none", "", None),
+        ("a selector's mark", up + io(2) + write(boot + 64) + kernel, "none", "", None),
+        ("a write into another partition before the kernel", up + io(2) + write(PARTS["linux"][0]) + kernel, "both", "", "a write before the kernel"),
+        ("a write into DeSo system before the kernel", up + io(2) + write(system) + kernel, "both", "", "a write before the kernel"),
+        ("an end in order", firmware + kernel + write(boot) + io(0) + io(2) + told, "both", "shutdown=1", None),
+        ("two disks told", firmware + kernel + write(boot) + io(0) + told + told, "both", "shutdown=2", None),
+        ("a disk given up", firmware + kernel + write(boot) + down, "both", "stopped", None),
+        ("no start of the kernel at all", firmware, "firmware", "", None),
+        ("a write, but no start of the kernel", firmware + write(5), "both", "", "no start of the kernel"),
+        ("a controller stopped, never started", firmware + down + io(2), "both", "", "no start of the kernel"),
+        ("an empty trace", [], "both", "", "no start of the kernel"),
+        ("a kernel where none may start", firmware + kernel, "firmware", "", "the kernel started"),
+        ("a write where none may be", firmware + kernel + write(boot), "none", "", "a write to"),
+        ("a write to the other partition", firmware + kernel + write(system), "boot", "", "a write to"),
+        ("a write across a partition's end", firmware + kernel + write(full - 4), "both", "", "a write to"),
+        ("a write to the other namespace", firmware + kernel + write(boot, ns=7), "both", "", "to namespace 7"),
+        ("a write between the kernel's stop and start", firmware + down + write(5) + up + io(2), "both", "", "a write to"),
+        ("a write command without its sectors", firmware + kernel + io(1), "both", "", "of them described"),
+        ("TRIM", firmware + kernel + io(9), "both", "", "I/O command 0x9"),
+        ("Format", firmware + kernel + admin(0x80), "both", "", "admin command 0x80"),
+        ("a command after a stop", firmware + kernel + down + io(2), "both", "stopped", "then 1 commands"),
+        ("no stop", firmware + kernel, "both", "stopped", "stopped 0 times"),
+        ("nobody told", firmware + kernel + io(0), "both", "shutdown=1", "0 shutdown notifications"),
+        ("one of two told", firmware + kernel + io(0) + told, "both", "shutdown=2", "1 shutdown notifications"),
+        ("a flush between two notifications", firmware + kernel + told + io(0) + told, "both", "shutdown=2", "1 commands after the first"),
+        ("a write between two notifications", firmware + kernel + io(0) + told + write(boot) + told, "both", "shutdown=2", "1 commands after the first"),
+        ("a flush before the last write only", firmware + kernel + io(0) + write(boot) + told, "both", "shutdown=1", "no flush between"),
+        ("a start after the end", firmware + kernel + io(0) + told + up, "both", "shutdown=1", "started after a shutdown"),
+        ("a shutdown nobody asked for", firmware + kernel + told, "both", "", "nobody asked for"),
+    ]
+    for what, lines, where, end, want in cases:
+        got, _ = trace(lines, "1,7", where, end)
+        if (got is None) != (want is None) or want and want not in got:
+            return "%s: %s, not %s" % (what, got or "accepted", want or "accepted")
+    bad = sum(c[4] is not None for c in cases)
+    print("%d made-up bad traces refused, %d good ones accepted" % (bad, len(cases) - bad))
 
 
 def main():
@@ -410,9 +499,12 @@ def main():
     elif len(a) == 2 and a[0] == "nosystem":
         nosystem(a[1])
     elif len(a) in (4, 5) and a[0] == "trace":
-        bad, text = trace(a[1], a[2], a[3], a[4] if len(a) == 5 else "")
+        with open(a[1], errors="replace") as log:
+            bad, text = trace(log, a[2], a[3], a[4] if len(a) == 5 else "")
         print(bad or text)
         sys.exit(1 if bad else 0)
+    elif a == ["trace-test"]:
+        sys.exit(trace_test())
     elif len(a) >= 3 and a[0] == "harm":
         harm(a[1], a[2:])
     elif len(a) == 4 and a[0] == "version":
@@ -420,7 +512,7 @@ def main():
     elif len(a) == 2 and a[0] == "sector" and a[1] in ("gpt", "boot", "system"):
         print(sector(a[1]))
     else:
-        sys.exit("usage: installdisk.py make IMG [WHAT...] | table IMG WHAT | others IMG | sector gpt|boot|system | part IMG boot|system | harm IMG WHAT... | stick IMG | nosystem IMG | trace LOG NSIDS WHERE [END] | version EFI OUT x.y.z")
+        sys.exit("usage: installdisk.py make IMG [WHAT...] | table IMG WHAT | others IMG | sector gpt|boot|system | part IMG boot|system | harm IMG WHAT... | stick IMG | nosystem IMG | trace LOG NSIDS WHERE [END] | trace-test | version EFI OUT x.y.z")
 
 
 if __name__ == "__main__":

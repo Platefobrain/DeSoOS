@@ -4,7 +4,7 @@
 #
 #   tests/install-test.sh
 #   ACCEL=kvm tests/install-test.sh
-#   tests/install-test.sh --mutants     nine broken rules must be caught
+#   tests/install-test.sh --mutants     ten broken rules must be caught
 #
 # The stick: make-usb.sh --with-disk --image (the code of a real one) with the self-test kernel, signed
 # with the test key.  The disk: tests/installdisk.py – other systems' partitions around "DeSo boot" and
@@ -54,7 +54,7 @@ if [ "$MUTANTS" = 1 ]; then
   caught() { CAUGHT=$((CAUGHT + 1)); echo "[INSTALL HOST TEST] mutant $1: caught - $2" >> "$LOG"; echo "mutant $1: caught - $2"; }
   missed() { echo "[INSTALL HOST TEST] mutant $1: NOT caught - $2" >> "$LOG"; echo "mutant $1: NOT caught - $2"; }
   fails() { tr -d '\r' < "$Q" | grep -a "^\[INSTALL TEST\] FAIL:" | head -n 1; }
-  for m in foreignpartition earlystate otherdisk overlap keepstate noclaim lateio openhalt noshutdown; do
+  for m in foreignpartition earlystate otherdisk overlap keepstate noclaim lateio openhalt noshutdown keepmaster; do
     echo "mutant $m: building..."
     if ! build DESO_INSTALL_MUTANT=$m; then missed "$m" "the build failed"; continue; fi
     disk make "$D"
@@ -64,10 +64,11 @@ if [ "$MUTANTS" = 1 ]; then
         boot "install install" end || { missed "$m" "the installation itself failed"; continue; }
         STICK_AT=""
         if ! boot "install first" end && [[ "$(fails)" == *"went through"* ]] && ! witness both > "$W/seen"; then caught "$m" "$(fails); QEMU saw: $(cat "$W/seen")"; else missed "$m" "no write outside the partitions seen"; fi ;;
-      lateio|openhalt|noshutdown)
+      lateio|openhalt|noshutdown|keepmaster)
         { boot "install install" end && STICK_AT="" && boot "install first" end; } || { missed "$m" "the installation itself failed"; continue; }
         case "$m" in
           lateio) if ! boot "install late data" end && [[ "$(fails)" == *"works on after a command"* ]]; then caught "$m" "$(fails)"; else missed "$m" "the disk was off"; fi ;;
+          keepmaster) if ! boot "install late read" end && [[ "$(fails)" == *"keeps its access to memory"* ]]; then caught "$m" "$(fails)"; else missed "$m" "its access to memory was taken away"; fi ;;
           openhalt) boot "install busyhalt" halt; if [[ "$(fails)" == *"went through after the last sync"* ]]; then caught "$m" "$(fails)"; else missed "$m" "no write after the last sync"; fi ;;
           noshutdown)
             boot "install halt" halt
@@ -101,9 +102,9 @@ if [ "$MUTANTS" = 1 ]; then
   done
   echo "Building the correct self-test image..."
   ./build.sh --selftest > "$W/build.log" 2>&1 || { tail -n 20 "$W/build.log"; exit 1; }
-  echo "[INSTALL HOST TEST] mutants caught: $CAUGHT/9" >> "$LOG"
-  echo "mutants caught: $CAUGHT/9 (logs/test-install-mutants.log)"
-  [ "$CAUGHT" = 9 ]
+  echo "[INSTALL HOST TEST] mutants caught: $CAUGHT/10" >> "$LOG"
+  echo "mutants caught: $CAUGHT/10 (logs/test-install-mutants.log)"
+  [ "$CAUGHT" = 10 ]
   exit
 fi
 
@@ -113,6 +114,7 @@ build || { echo "FAIL - build"; exit 1; }
 STICK_SUM="$(disk stick "$STICK")"
 disk make "$BLANK" || exit 1
 
+judge
 echo "1. install, start without the stick, update"
 copy "$BLANK" "$D"
 STICK_AT="$STICK"
@@ -257,10 +259,10 @@ for kind in data flush sb flush2 read stuck; do
   END=""
   from_disk after "$D" "the start after it" && from_stick sound "$D" "its volume"
 done
-# down STEP MODE NSHUT WHAT: the system ends by itself, the disks are told, the file is there afterwards.
+# down STEP MODE NSHUT WHAT [unflushed]: the system ends by itself, the disks are told, the file is there afterwards.
 down() {
   copy "$OLD" "$D"
-  STICK_AT="" DISK_AT="$D" END="shutdown=$3"
+  STICK_AT="" DISK_AT="$D" END="${5:-shutdown}=$3"
   if ! boot "install $1" "$2"; then bad "$4"; END=""; return 1; fi
   END=""
   if ! grep -aq "^/bad: NOT EVERYTHING WAS WRITTEN" "$Q" || ! grep -aq "the file system after the failing one: written" "$Q"; then
@@ -274,7 +276,7 @@ down reboot reboot 1 "reboot" && from_disk after "$D" "the start after reboot"
 AFTER=("${SECOND[@]}")
 down halt halt 2 "halt with two disks"
 AFTER=()
-if down busyhalt halt 1 "halt while others write"; then
+if down busyhalt halt 1 "halt while others write" unflushed; then
   closed="$(tr -d '\r' < "$Q" | grep -a "^\[INSTALL TEST\] closed: saved .* PASS")"
   if [ -n "$closed" ] && from_disk counted "$D" "the files of the writers"; then
     if python3 - "$closed" "$(said counted)" <<'PY'
