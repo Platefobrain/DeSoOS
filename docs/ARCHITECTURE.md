@@ -775,6 +775,14 @@ execute `hlt`.
 - **Time:** the HPET is the only shared counter – **TSCs of different cores are not guaranteed to be
   synchronized** on real hardware, so measurements are taken on one CPU (task CPU time). The tick count follows
   the HPET (below); wall clock = RTC at boot + uptime.
+- **The timer is checked before anybody waits for it** (`time::check_start`, right after interrupts are enabled). Nearly every wait
+  sleeps until a tick, so a PIT whose interrupt never comes would end the start without a word; on a laptop that happened after a
+  warm restart, when the hardware may keep what the system before had set. The HPET's "legacy replacement" (its timer 0 takes
+  IRQ0) is always switched off, TPR set to 0. Then 3 **interrupts** must come within 200 ms by the HPET – interrupts, not ticks, since one
+  interrupt may add many ticks. If not, step by step: leftovers "in service" in the local APIC ended, the interrupt line set
+  again, the PIT programmed again. If nothing helps: the state of these parts, "The timer does not tick", and the end, before any
+  disk is touched. No substitute clock. Waits at the start (`clock::Limit`, the PS/2 controller) end by the HPET **and** by
+  a number of turns, should the HPET stand still too.
 - **Ticks follow the HPET** (v0.94.2, `kernel/time/mod.rs` `pit_tick_early`, the arithmetic and the seqlock in
   `kernel/time/clockseq.rs`): the PIT interrupt (CPU 0 only, before the BKL) only triggers an update, the HPET says
   how many ticks are due: `target = TICKS_FIRST + HPET_TOTAL × period × PIT frequency` (u128, from the start of the
@@ -3024,7 +3032,14 @@ the error comes before it was started.
 2. disks closed (`block::close`): writes and flushes only of the task that shuts down, asked under each disk's lock;
 3. the last sync, of every file system also after one that failed (that one is named on the screen);
 4. every NVMe disk told (CC.SHN = 01), under its lock and so after its last operation; waiting for CSTS.SHST = 10 as long as the
-   disk says it needs (RTD3E), at least 5 s, at most 60 s. No command follows.
+   disk says it needs (RTD3E), at least 5 s, at most 60 s. No command follows;
+5. the other processors stopped (`smp::stop_others`): an IPI, and an NMI to those that wait with interrupts disabled; each says that it
+   stopped. Otherwise they would report the clock, which stands still with CPU 0, as a hang.
+
+Then `halt` says so and stops. `reboot` (`arch/x86_64/reset.rs`) tries one way after another: the cold reset of port 0xCF9 (0x0E – the
+computer goes through "off" for a moment, so nothing keeps its old state; 0x06 is the warm one), the reset register the firmware
+names in the ACPI table FADT, the keyboard controller, a triple fault. On an AMD processor in this order, elsewhere the
+firmware's register first.
 
 A kernel panic sends nothing to a disk.
 
@@ -3038,7 +3053,8 @@ namespace, and that each write lies inside the partition this step may write (`i
 trace (before it only the selector may write, in "DeSo boot", and the firmware, a damaged GPT), a flush after the last write before the first shutdown
 notification, and nothing after that one. The judge is tested itself, with made-up traces (`installdisk.py trace-test`). `--mutants`:
 `foreignpartition`, `earlystate`, `otherdisk`, `overlap`, `keepstate`, `noclaim`, `lateio`, `openhalt`, `noshutdown`,
-`keepmaster`.
+`keepmaster`, `haltone`, `hpetlegacy`, `notickcheck`, `promptlost`. The same script starts with a timer that somebody left unusable, that stands still,
+never ticks or stops later, and checks the line being edited under the kernel's messages.
 
 ## Packages – desopkg (`user/bin/desopkg.rs`, v0.82)
 

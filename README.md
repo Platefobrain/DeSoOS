@@ -1,4 +1,4 @@
-# DeSo OS <img src="https://img.shields.io/badge/version-0.95.7-1f6feb?style=for-the-badge" alt="Version 0.95.7">
+# DeSo OS <img src="https://img.shields.io/badge/version-0.95.8-1f6feb?style=for-the-badge" alt="Version 0.95.8">
 <p>
   Written from scratch in Rust: its own boot loader, kernel, file system, TCP/IP, TLS 1.3, authenticated time and a
   graphical desktop
@@ -58,7 +58,7 @@ It has been tested in QEMU and on a real 16-thread AMD laptop with xHCI USB, an 
 | Time | authenticated time with NTS from three operators, the last known good time | [time/](docs/time/README.md) |
 | Packages | `desopkg` – signed programs from DecodeSoft's repository | [pkg/](docs/pkg/README.md) |
 | A/B start | two kernel slots on a "DeSo boot" partition: a new kernel (`desoupdate`, signed) is tried once and kept only when the system confirms it started well – otherwise the next start goes back by itself (tested in QEMU) | [ARCHITECTURE](docs/ARCHITECTURE.md#ab-start) |
-| Installing | `desoinstall`: from the USB stick onto an internal NVMe disk, into two prepared partitions and nothing else (tested in QEMU, not yet on a real SSD) | [GUIDE](docs/GUIDE.md#installing-on-a-disk) |
+| Installing | `desoinstall`: from the USB stick onto an internal NVMe disk, into two prepared partitions and nothing else (tested in QEMU and on one real SSD) | [GUIDE](docs/GUIDE.md#installing-on-a-disk) |
 | Recovery | a disk that does not start any more: `desoinstall --repair` from the stick makes the start anew and leaves the files alone; damaged files: `desofs check`, `repair`, snapshots (tested in QEMU) | [GUIDE](docs/GUIDE.md#when-deso-os-does-not-start) |
 | Kernel heap | every system call has a heap class; gated calls reserve their quota first, waiting calls hold none, every run is checked against the quotas – no program can use up the kernel heap | [SECURITY](docs/SECURITY.md) |
 | Tests | 52 self-test suites, 455 tests, stress and soak tests, in QEMU or on real hardware | [tests/](tests/README.md) |

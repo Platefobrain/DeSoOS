@@ -32,7 +32,7 @@ run_phase() {
   local args=(qemu-system-x86_64 -machine q35 -m 512M -smp "$SMP" "${ACCEL_ARGS[@]}"
     -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE")
   if [ "$3" = 1 ]; then
-    args+=(-device "$IOMMU_DEV")
+    args+=(-device "$IOMMU_DEV" "${IOMMU_FW[@]}")
   fi
   args+=(-netdev user,id=net0 -device e1000e,netdev=net0,addr=03
     -device qemu-xhci,id=xhci,addr=07

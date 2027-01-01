@@ -54,7 +54,7 @@ if [ "$MUTANTS" = 1 ]; then
   caught() { CAUGHT=$((CAUGHT + 1)); echo "[INSTALL HOST TEST] mutant $1: caught - $2" >> "$LOG"; echo "mutant $1: caught - $2"; }
   missed() { echo "[INSTALL HOST TEST] mutant $1: NOT caught - $2" >> "$LOG"; echo "mutant $1: NOT caught - $2"; }
   fails() { tr -d '\r' < "$Q" | grep -a "^\[INSTALL TEST\] FAIL:" | head -n 1; }
-  for m in foreignpartition earlystate otherdisk overlap keepstate noclaim lateio openhalt noshutdown keepmaster; do
+  for m in foreignpartition earlystate otherdisk overlap keepstate noclaim lateio openhalt noshutdown keepmaster haltone hpetlegacy notickcheck promptlost; do
     echo "mutant $m: building..."
     if ! build DESO_INSTALL_MUTANT=$m; then missed "$m" "the build failed"; continue; fi
     disk make "$D"
@@ -64,18 +64,22 @@ if [ "$MUTANTS" = 1 ]; then
         boot "install install" end || { missed "$m" "the installation itself failed"; continue; }
         STICK_AT=""
         if ! boot "install first" end && [[ "$(fails)" == *"went through"* ]] && ! witness both > "$W/seen"; then caught "$m" "$(fails); QEMU saw: $(cat "$W/seen")"; else missed "$m" "no write outside the partitions seen"; fi ;;
-      lateio|openhalt|noshutdown|keepmaster)
+      lateio|openhalt|noshutdown|keepmaster|haltone)
         { boot "install install" end && STICK_AT="" && boot "install first" end; } || { missed "$m" "the installation itself failed"; continue; }
         case "$m" in
           lateio) if ! boot "install late data" end && [[ "$(fails)" == *"works on after a command"* ]]; then caught "$m" "$(fails)"; else missed "$m" "the disk was off"; fi ;;
           keepmaster) if ! boot "install late read" end && [[ "$(fails)" == *"keeps its access to memory"* ]]; then caught "$m" "$(fails)"; else missed "$m" "its access to memory was taken away"; fi ;;
           openhalt) boot "install busyhalt" halt; if [[ "$(fails)" == *"went through after the last sync"* ]]; then caught "$m" "$(fails)"; else missed "$m" "no write after the last sync"; fi ;;
+          haltone) if boot "install halt" silent; then missed "$m" "silence after the end"; else caught "$m" "$(grep -a "after the end:" "$LOG" | tail -n 1 | sed 's/.*after the end: //')"; fi ;;
           noshutdown)
             boot "install halt" halt
             END=shutdown=1
             if witness both > "$W/seen"; then missed "$m" "the disk was told"; else caught "$m" "$(cat "$W/seen")"; fi
             END="" ;;
         esac ;;
+      hpetlegacy) if boot "install timer legacy" end; then missed "$m" "the timer ticks"; else caught "$m" "$(tr -d '\r' < "$Q" | grep -a "timer does not tick" | head -n 1)"; fi ;;
+      notickcheck) if boot "install timer dead" dead; then missed "$m" "it was said"; else caught "$m" "a timer that does not tick: not a word"; fi ;;
+      promptlost) if ! boot "install prompt" end && [[ "$(fails)" == *"while it waits"* ]]; then caught "$m" "$(fails)"; else missed "$m" "the edited line was there"; fi ;;
       earlystate)
         boot "install stop P2" power || { missed "$m" "P2 not reached"; continue; }
         STICK_AT=""
@@ -102,9 +106,9 @@ if [ "$MUTANTS" = 1 ]; then
   done
   echo "Building the correct self-test image..."
   ./build.sh --selftest > "$W/build.log" 2>&1 || { tail -n 20 "$W/build.log"; exit 1; }
-  echo "[INSTALL HOST TEST] mutants caught: $CAUGHT/10" >> "$LOG"
-  echo "mutants caught: $CAUGHT/10 (logs/test-install-mutants.log)"
-  [ "$CAUGHT" = 10 ]
+  echo "[INSTALL HOST TEST] mutants caught: $CAUGHT/14" >> "$LOG"
+  echo "mutants caught: $CAUGHT/14 (logs/test-install-mutants.log)"
+  [ "$CAUGHT" = 14 ]
   exit
 fi
 
@@ -271,11 +275,17 @@ down() {
   fi
   ok "$4: everything written, then $3 disk(s) told, no command after that"
 }
-down halt halt 1 "halt" && from_disk after "$D" "the start after halt"
+down halt silent 1 "halt (on the CPU with the clock), 15 s of silence" && from_disk after "$D" "the start after halt"
 down reboot reboot 1 "reboot" && from_disk after "$D" "the start after reboot"
 AFTER=("${SECOND[@]}")
-down halt halt 2 "halt with two disks"
+down "halt 1" silent 2 "halt with two disks (on the other CPU), 15 s of silence"
 AFTER=()
+# Each way to restart, alone: QEMU ends by itself (-no-reboot), and no second way was needed.
+for way in cold firmware keyboard fault; do
+  if down "reboot $way" reboot 1 "reboot, only the way \"$way\""; then
+    [ "$(tr -d '\r' < "$Q" | grep -ac "^\[RESET\]")" = 1 ] || bad "reboot, only the way \"$way\": tried more than once"
+  fi
+done
 if down busyhalt halt 1 "halt while others write" unflushed; then
   closed="$(tr -d '\r' < "$Q" | grep -a "^\[INSTALL TEST\] closed: saved .* PASS")"
   if [ -n "$closed" ] && from_disk counted "$D" "the files of the writers"; then
@@ -291,7 +301,17 @@ PY
   fi
 fi
 
-echo "6. namespaces, blocks, the normal image"
+echo "6. the timer, the edited line"
+copy "$BLANK" "$D"
+STICK_AT="$STICK" DISK_AT="$D"
+heard() { tr -d '\r' < "$Q" | grep -a "$1" | head -n 1; }
+if boot "install timer legacy" end && [ -n "$(heard "^\[CLOCK\] HPET had taken .* given back")" ]; then ok "the HPET had the PIT's interrupt: $(said "timer legacy")"; else bad "the HPET had the PIT's interrupt"; fi
+if boot "install timer pit" end && [ -n "$(heard "^\[TIME\] timer repaired: the PIT programmed again")" ]; then ok "a PIT that stands still: repaired, $(said "timer pit")"; else bad "a PIT that stands still"; fi
+if boot "install timer dead" dead && [ -n "$(heard "^\[TIME\]   HPET config")" ]; then ok "a timer that never ticks: $(heard "does not tick" | sed 's/^\[TIME\] //')"; else bad "a timer that never ticks"; fi
+if boot "install timer late" late; then ok "a timer that stops later: the keyboard does not wait for it"; else bad "a timer that stops later"; fi
+if boot "install prompt" end; then ok "$(said prompt)"; else bad "the edited line and the kernel's messages"; fi
+
+echo "7. namespaces, blocks, the normal image"
 copy "$BLANK" "$D"
 copy "$OLD" "$W/ns.img"
 NS=3 OTHER_NS="$W/ns.img"

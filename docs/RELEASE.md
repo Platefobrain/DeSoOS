@@ -343,6 +343,56 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.95.8 — 2027-01-01
+
+**Status: a start that cannot stand still without a word, `reboot` as a cold reset, `halt` that stops every processor. ABI 1.5, unchanged. Not run on
+the laptop yet.**
+
+### The first installation on a real SSD (v0.95.7, 2027-01-01)
+
+A laptop with a Ryzen 7 4800H and an SK hynix NVMe disk (476.9 GiB, 512 B sectors), beside Linux Mint 27: "DeSo boot" 512 MiB and "DeSo system" 64 GiB
+made with `sgdisk` in free space. `desoinstall` from the stick took under a second. Afterwards in Linux: the partition table and the other
+system's boot files unchanged (compared), SMART "unsafe shutdowns" 231 before and after `halt`. DeSo OS starts from the disk, slot A
+confirmed; a file written to `/disk` is there after `reboot`. `tests/update-test.sh` with v0.95.7 (KVM): 34/34.
+
+Found there: one start after `reboot` stood still at the PS/2 controller; the `[WATCHDOG]` report after `halt`; the prompt lost under messages.
+
+### Tests
+
+In Claude's workspace (TCG, two cores, QEMU 8.2.2), 2027-01-01:
+
+- `tests/install-test.sh`: **107/107** (122 starts, 1365 s), mutants **14/14**. `haltone` gave the very report seen on the laptop.
+- `tests/recovery-test.sh`: **89/89**; `tests/update-test.sh`: **34/34**.
+- `tests/test.sh`: **52/52**, 455 tests, all starts after the first one too.
+- `tests/iommu-mutants.sh`: 7 of 8 caught; `barefault` was not – the check ran only where QEMU logs a fault. Moved; `barefault` alone then caught, the
+  whole script not run again.
+
+- After one more change (the waits of the start touch no port 0x80 any more, the PS/2 controller is asked every 50 us instead of every 1 us): the installation,
+  both `halt`, all ways of `reboot`, the timer and the edited line again, all passed; a start without an HPET too. `tests/test.sh` was **not** passed with
+  it: KEYBOARD and MOUSE TEST passed, LOCK TEST 9/9 failed on the clock's lag (11.7 ms) and the run was cut at its time limit. LOCK TEST alone then
+  failed once more, and later passed 4 rounds of 4, as the version before did – the workspace was slow at that time.
+
+On Dawid's computer the first run of `tests/install-test.sh` ended at start 79 of 122, all before it good: the host's own kernel (Linux 7.0) crashed on an
+idle CPU while it went in or out of a sleep state – not in QEMU or KVM code.
+
+**On Dawid's computer, v0.95.8, 2027-01-01 (KVM, QEMU 10.2.1, Rust 1.101): everything passed at the first full run** (the deep sleep state C3 of the host's CPUs was
+switched off for it; the host did not crash again).
+
+- `tests/install-test.sh`: **107/107** (122 starts, 884 s), mutants **14/14**.
+- `tests/recovery-test.sh`: **89/89** (86 starts, 518 s), mutants **6/6**; `tests/update-test.sh`: **34/34**, mutants **4/4**.
+- `tests/iommu-mutants.sh`: IOMMU TEST 13/13, mutants **8/8** (the script still counted to 7 and said FAIL; corrected after the run).
+- `tests/test.sh`: **52/52** with TCG (943 s) and with KVM (703 s), 455 tests each, all starts.
+
+Not run with v0.95.8: `mem-mutants.sh`, `fs-mutants.sh`, `clock-mutants.sh`, `lock-mutants.sh`, `gui-mutants.sh`, `audio-mutants.sh`, `sdk-test.sh`, `pkg-test.sh`.
+
+### Known
+
+- Why the timer's interrupt does not come after some warm restarts is not proven; QEMU can only play the result. If it happens again the
+  screen says which part stood still.
+- What was known in v0.95.7 stays.
+
+---
+
 ## v0.95.7 — 2027-01-01
 
 **Status: the tests work on QEMU 10.2 and Rust 1.101 (Linux Mint 27); the kernel does the same as v0.95.6. ABI 1.5, unchanged. QEMU only so far, not

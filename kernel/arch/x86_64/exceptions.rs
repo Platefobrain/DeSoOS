@@ -83,9 +83,7 @@ const NAMES: [&str; EXCEPTION_VECTORS] = [
     "Reserved (31)",
 ];
 
-// ------------------------------------------------------------
-// State shared with the tests
-// ------------------------------------------------------------
+// --- State shared with the tests ---
 
 /// #PF while handling a kernel #PF on the same CPU (per CPU –
 /// different CPUs may handle #PF simultaneously).
@@ -134,17 +132,16 @@ fn try_recover(frame: &mut ExceptionFrame, cr2: u64) -> bool {
     true
 }
 
-// ------------------------------------------------------------
-// Dispatch
-// ------------------------------------------------------------
+// --- Dispatch ---
 
 #[unsafe(no_mangle)]
 pub extern "sysv64" fn exception_dispatch(frame: &mut ExceptionFrame) {
-    // "Stop" from a processor that panicked – without the BKL (that one
-    // holds it), we simply halt this CPU.  NMI during a panic likewise.
+    // "Stop" from a processor that panicked, or that ends the system – without the BKL (that one
+    // holds it), we simply halt this CPU.  NMI likewise.
     if frame.vector == super::lapic::HALT_VECTOR as u64
-        || (frame.vector == 2 && super::smp::panicking())
+        || (frame.vector == 2 && (super::smp::panicking() || super::smp::stop_nmi()))
     {
+        super::smp::note_stopped();
         loop {
             unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack)) };
         }
@@ -330,9 +327,7 @@ fn page_fault(frame: &mut ExceptionFrame) {
     fatal(frame, Some(cr2), "unrecoverable page fault");
 }
 
-// ------------------------------------------------------------
-// Error report
-// ------------------------------------------------------------
+// --- Error report ---
 
 fn describe_page_fault(error: u64) {
     serial_println!(
@@ -418,9 +413,7 @@ fn fatal(frame: &ExceptionFrame, cr2: Option<u64>, note: &str) -> ! {
     }
 }
 
-// ------------------------------------------------------------
-// TEST (only builds with --cfg selftest)
-// ------------------------------------------------------------
+// --- TEST (only builds with --cfg selftest) ---
 
 #[cfg(selftest)]
 macro_rules! check {

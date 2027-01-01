@@ -34,7 +34,7 @@
 #       newer older      slot A's kernel says version 9.9.9 / 0.1.0 (signed again with the test key)
 #   installdisk.py stick IMG            SHA-256 of a stick without its "DeSo system" (that is its /disk)
 #   installdisk.py nosystem IMG         a stick's "DeSo system" taken out of its table (made without --with-disk)
-#   installdisk.py trace LOG NSIDS firmware|none|boot|system|both [stopped|shutdown=N|unflushed=N]
+#   installdisk.py trace LOG NSIDS firmware|any|none|boot|system|both [stopped|shutdown=N|unflushed=N]
 #       what QEMU's own trace says the system sent to its NVMe disks: only reads, writes and flushes; every
 #       write in the first of NSIDS, whole inside that partition (either of the two).  How it must end: the
 #       controller stopped and no command after that; or a flush after the last write, then N shutdown
@@ -362,7 +362,7 @@ def what_for(lba, n):
 def trace(log, nsids, where, end):
     """(problem or None, summary)"""
     ids = [int(n) for n in nsids.split(",")]
-    allowed = {"none": [], "firmware": [], "both": ["boot", "system"]}.get(where, [where])
+    allowed = {"none": [], "firmware": [], "any": [], "both": ["boot", "system"]}.get(where, [where])
     reads = writes = flushes = seen = 0
     fw_commands = fw_writes = 0
     kernel = stopping = flushed = False  # flushed: a flush after the last write
@@ -417,6 +417,11 @@ def trace(log, nsids, where, end):
         if stopping:
             return "the kernel started", ""
         return (None, firmware) if fw_commands else ("nothing in the trace", "")
+    # A start that ends on the way: how far it came does not matter, only that nothing was written.
+    if where == "any":
+        if writes:
+            return "%d write commands" % writes, ""
+        return None, "%d reads, %d writes, %d flushes; %s" % (reads, writes, flushes, firmware)
     if not kernel:
         return "no start of the kernel in the trace (%s)" % firmware, ""
     if seen != writes:
@@ -479,6 +484,9 @@ def trace_test():
         ("a read between two stops", firmware + kernel + down + io(2) + down, "both", "stopped", "then 1 commands"),
         ("an end in order, then a stop", firmware + kernel + io(0) + told + down, "both", "shutdown=1", None),
         ("a start after the end", firmware + kernel + io(0) + told + up, "both", "shutdown=1", "started after a shutdown"),
+        ("a start that ended before the disk", firmware, "any", "", None),
+        ("a start that ended on the way", firmware + kernel, "any", "", None),
+        ("a write in a start that ended on the way", firmware + kernel + write(boot), "any", "", "a write to"),
         ("a shutdown nobody asked for", firmware + kernel + told, "both", "", "nobody asked for"),
     ]
     for what, lines, where, end, want in cases:

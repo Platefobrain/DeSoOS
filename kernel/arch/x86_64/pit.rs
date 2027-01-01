@@ -14,7 +14,6 @@ const COMMAND: u16 = 0x43;
 // Command byte: channel 0 | lobyte/hibyte access | mode 2 | binary.
 const CMD_CH0_LOHI_MODE2: u8 = 0b00_11_010_0;
 // Latch channel 0's counter.
-#[allow(dead_code)]
 const CMD_CH0_LATCH: u8 = 0b00_00_000_0;
 
 static mut DIVISOR: u16 = 0;
@@ -36,6 +35,16 @@ pub fn init(hz: u32) -> u32 {
     actual_frequency_millihz() as u32 / 1000
 }
 
+/// TIMER TEST: one interrupt more (mode 0), then none.
+#[cfg(selftest)]
+pub fn stop() {
+    without_interrupts(|| unsafe {
+        outb(COMMAND, 0b00_11_000_0);
+        outb(CHANNEL0, 0xFF);
+        outb(CHANNEL0, 0xFF);
+    });
+}
+
 pub fn divisor() -> u16 {
     unsafe { DIVISOR }
 }
@@ -48,7 +57,6 @@ pub fn actual_frequency_millihz() -> u64 {
 
 /// Current value of channel 0's counter (counts down from `divisor` to 1,
 /// then reloads).
-#[allow(dead_code)]
 pub fn read_counter() -> u16 {
     without_interrupts(|| unsafe {
         outb(COMMAND, CMD_CH0_LATCH);

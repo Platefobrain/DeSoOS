@@ -205,7 +205,7 @@ fn list() -> Result<(), Fail> {
         match d.verdict.strip_prefix("no: ") {
             None => {
                 println!("           can be installed on: desoinstall {}", d.name);
-                println!("           DeSo OS is there and does not start: desoinstall --repair {} (keeps the files)", d.name);
+                println!("           if DeSo OS is there but does not start: desoinstall --repair {} (keeps the files)", d.name);
             }
             Some(why) => println!("           cannot be installed on: {}", why),
         }

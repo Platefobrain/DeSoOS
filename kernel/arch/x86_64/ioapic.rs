@@ -148,6 +148,15 @@ pub fn is_masked(irq: u8) -> bool {
     read(REG_REDIRECT + 2 * gsi) & MASKED != 0
 }
 
+/// The redirection entry of an ISA line as it is now (None – the PIC is used).
+pub fn raw_entry(irq: u8) -> Option<u64> {
+    if !active() || irq >= 16 {
+        return None;
+    }
+    let gsi = ISA_GSI[irq as usize].load(Ordering::Relaxed) as u32;
+    Some((read(REG_REDIRECT + 2 * gsi + 1) as u64) << 32 | read(REG_REDIRECT + 2 * gsi) as u64)
+}
+
 /// GSI of an ISA line (tests, diagnostics).
 #[allow(dead_code)]
 pub fn isa_gsi(irq: u8) -> u8 {

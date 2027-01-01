@@ -1994,17 +1994,24 @@ fn close_down() {
 
 fn cmd_reboot(_: &str, _: &mut dyn Write, _: &mut Context) {
     close_down();
+    crate::arch::x86_64::interrupts::disable();
+    crate::arch::x86_64::smp::stop_others();
     crate::serial_println!("Rebooting...");
-    crate::drivers::ps2::reset_cpu();
-    // The controller did not reset – triple fault (empty IDT + exception).
-    unsafe {
-        let null_idt: [u8; 10] = [0; 10];
-        core::arch::asm!("lidt [{}]", "int3", in(reg) &null_idt, options(noreturn));
-    }
+    crate::arch::x86_64::reset::restart();
 }
 
 fn cmd_halt(_: &str, _: &mut dyn Write, _: &mut Context) {
     close_down();
+    crate::arch::x86_64::interrupts::disable();
+    // INSTALL TEST: on the CPU it asks for – CPU 0 has the clock.
+    #[cfg(selftest)]
+    while crate::tests::install_halt_cpu().is_some_and(|c| c != crate::arch::x86_64::cpu::id()) {
+        crate::arch::x86_64::interrupts::enable();
+        crate::time::sleep_ms(1);
+        crate::arch::x86_64::interrupts::disable();
+    }
+    // All of them, or those left would report a clock that stands still.
+    crate::arch::x86_64::smp::stop_others();
     crate::serial_println!("System halted. You can switch the computer off.");
     loop {
         unsafe { core::arch::asm!("cli", "hlt") };
@@ -2434,7 +2441,7 @@ pub fn run() -> ! {
             // while waiting (e.g. a background process finished).
             let mut snapshot = String::new();
             editor.render(&mut snapshot);
-            console::set_input_line(Some(snapshot));
+            console::wait_with_line(Some(snapshot));
             let key = console::wait_key();
             console::set_input_line(None);
             match editor.handle(key) {

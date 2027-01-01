@@ -310,7 +310,7 @@ QEMU=(qemu-system-x86_64
   -machine q35 -m 512M -smp "$SMP"
   "${ACCEL_ARGS[@]}"
   -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE"
-  -device "$IOMMU_DEV"
+  -device "$IOMMU_DEV" "${IOMMU_FW[@]}"
   -netdev user,id=net0,hostfwd=tcp:127.0.0.1:58082-:8081 -device e1000e,netdev=net0,mac=52:54:00:12:34:56,addr=03
   -device qemu-xhci,id=xhci,p2=8,p3=8,addr=07
   -drive if=none,id=usbboot,format=raw,file=fat:"$ROOT/build",readonly=on

@@ -87,9 +87,7 @@ pub fn on_resched_ipi() {
     RESCHED_IPIS[cpu::id()].fetch_add(1, Ordering::Relaxed);
 }
 
-// ------------------------------------------------------------
-// Hang watchdog (like the "NMI watchdog" in Linux)
-// ------------------------------------------------------------
+// --- Hang watchdog (like the "NMI watchdog" in Linux) ---
 //
 // A hang = the PIT clock (interrupt on CPU 0) stops advancing for
 // WATCHDOG_MS.  The tick is counted before the BKL (time::pit_tick_early), so this
@@ -178,7 +176,8 @@ fn stall_poll() {
 
 /// Checks whether the clock has stopped (called from wait loops; cheap).
 pub fn watchdog_poll() {
-    if !active() {
+    // The clock stands still at the end of the system: nothing to report.
+    if !active() || STOPPER.load(Ordering::Relaxed) != 0 {
         return;
     }
     let me = cpu::id();
@@ -231,7 +230,7 @@ pub const BKL_WAIT_REPORT_MS: u64 = 10_000;
 
 #[cold]
 pub fn bkl_wait_report(ticket: u32, waited_ms: u64) {
-    if !active() {
+    if !active() || STOPPER.load(Ordering::Relaxed) != 0 {
         return;
     }
     lockup_dump(format_args!("CPU {} waits {} ms for the Big Kernel Lock (ticket {})", cpu::id(), waited_ms, ticket));
@@ -313,6 +312,55 @@ fn lockup_dump(what: core::fmt::Arguments) {
     WD_DONE.fetch_add(1, Ordering::Release);
 }
 
+// --- The end of the system: every processor stops ---
+
+/// The CPU that stops the others, + 1 (0 = nobody does).
+static STOPPER: AtomicUsize = AtomicUsize::new(0);
+/// Bit per CPU: it stopped.
+static STOPPED: AtomicU64 = AtomicU64::new(0);
+
+/// Whether this NMI says "stop" to this CPU.
+pub fn stop_nmi() -> bool {
+    !matches!(STOPPER.load(Ordering::Acquire), 0) && STOPPER.load(Ordering::Acquire) != cpu::id() + 1
+}
+
+/// From exception_dispatch: this CPU takes no part any more.
+pub fn note_stopped() {
+    STOPPED.fetch_or(1 << cpu::id(), Ordering::SeqCst);
+}
+
+/// `halt` and `reboot`: stops the other processors and waits until they say so.  Interrupts are disabled here.
+/// First an IPI – it gets through only where interrupts are enabled, so in no lock that an interrupt may take;
+/// who waits for a lock with interrupts disabled (the Big Kernel Lock, held here) gets an NMI.  Unlike
+/// `halt_others` this is no panic: nothing is taken over.
+pub fn stop_others() {
+    #[cfg(install_mutant = "haltone")]
+    return;
+    #[allow(unreachable_code)]
+    let me = cpu::id();
+    STOPPER.store(me + 1, Ordering::SeqCst);
+    if !active() {
+        return;
+    }
+    let missing = || (0..MAX_CPUS).filter(|&c| c != me && online(c) && STOPPED.load(Ordering::SeqCst) >> c & 1 == 0);
+    let wait = || {
+        let mut limit = clock::Limit::us(100_000);
+        while missing().next().is_some() && !limit.over() {}
+    };
+    lapic::send_ipi_others(lapic::HALT_VECTOR);
+    wait();
+    if missing().next().is_some() {
+        for c in missing() {
+            lapic::send_nmi_to(apic_id(c));
+        }
+        wait();
+    }
+    let left = missing().count();
+    if left != 0 {
+        crate::serial_println!("[SMP] {} processor(s) did not stop", left);
+    }
+}
+
 /// Panic: stops the other processors (so they do not write over the screen or
 /// corrupt the state we are reporting).
 pub fn halt_others() {
@@ -321,9 +369,7 @@ pub fn halt_others() {
     }
 }
 
-// ------------------------------------------------------------
-// Trampoline (copied to an address < 1 MiB)
-// ------------------------------------------------------------
+// --- Trampoline (copied to an address < 1 MiB) ---
 
 global_asm!(r#"
     .section .text

@@ -52,6 +52,9 @@ N=0
 #   MODE power    killed at "POWER OFF at"
 #   MODE nothing  no DeSo OS kernel may start: the selector says "recovery" or the firmware gives up
 #   MODE halt     killed when the system says that it is halted
+#   MODE silent   the same, 15 s later: not a line may come after that
+#   MODE dead     killed when the kernel says that the timer does not tick (60 s at most)
+#   MODE late     killed when the keyboard is done, one way or the other (60 s at most)
 #   MODE reboot   QEMU ends at the restart
 #   MODE shell    killed a while after the shell is there (the normal image)
 # FROM=disk: the disk is tried first although the stick is connected.
@@ -78,6 +81,9 @@ where() {
     "install live"|"install try"|"install noerase"|"install tryrepair"|"install norepair"|"install copy"|"install nodisk") echo none ;;
     "install nofiles"|"install nosnap"|"install sound"|"install unsafe"|normal) echo none ;;
     "install repair"*) echo boot ;;
+    "install timer dead") echo firmware ;;
+    "install timer late") echo any ;;
+    "install timer"*|"install prompt") echo none ;;
     "install files"|"install restore"|"install held "*) echo system ;;
     *) echo both ;;
   esac
@@ -123,11 +129,22 @@ boot() {
   # A start that says nothing from DeSo OS in the first minute hangs in the firmware or in QEMU: no
   # use to wait for the long limit.  It is a failure like any other, never tried again.
   local limit=600 first=60 alive=0
+  case "$mode" in dead|late) limit=60 ;; esac
   while kill -0 "$QPID" 2>/dev/null; do
     if [ "$mode" = power ] && grep -aq "POWER OFF at" "$Q"; then
       kill -9 "$QPID" 2>/dev/null; off=1; break
     fi
     if [ "$mode" = halt ] && grep -aq "System halted. You can switch the computer off" "$Q"; then
+      sleep 1; kill -9 "$QPID" 2>/dev/null; off=1; break
+    fi
+    if [ "$mode" = silent ] && grep -aq "System halted. You can switch the computer off" "$Q"; then
+      sleep 15; kill -9 "$QPID" 2>/dev/null
+      if [ "$(tr -d '\r' < "$Q" | sed '1,/^System halted/d' | grep -ac .)" = 0 ]; then off=1; else
+        echo "[$TAG HOST TEST] after the end: $(tr -d '\r' < "$Q" | sed '1,/^System halted/d' | head -n 1)" >> "$LOG"
+      fi
+      break
+    fi
+    if { [ "$mode" = dead ] && grep -aq "Switch the computer off, wait" "$Q"; } || { [ "$mode" = late ] && grep -aq "^\[KBD\] PS/2 keyboard" "$Q"; }; then
       sleep 1; kill -9 "$QPID" 2>/dev/null; off=1; break
     fi
     if [ "$mode" = shell ] && grep -aq "user-space shell (pid" "$Q"; then
@@ -170,14 +187,14 @@ boot() {
   c=$?
   QPID=""
   echo "--- start $N: $phase" >> "$LOG"
-  tr -d '\r' < "$Q" | grep -a "^\[INSTALL TEST\]\|^\[INSTALL\]\|^\[UPDATE TEST\]\|^DSSEL:\|^\[BOOT\]\|^\[FS\] /\|^\[FS\] disk\|^\[NVMe\] nvme0n1: [a-zN]" >> "$LOG"
+  tr -d '\r' < "$Q" | grep -a "^\[INSTALL TEST\]\|^\[INSTALL\]\|^\[UPDATE TEST\]\|^DSSEL:\|^\[BOOT\]\|^\[TIME\] .*t\(imer\|he timer\|he PIT\)\|^\[CLOCK\] HPET had\|^\[RESET\]\|^\[FS\] /\|^\[FS\] disk\|^\[NVMe\] nvme0n1: [a-zN]" >> "$LOG"
   if seen="$(witness "$([ "$mode" = nothing ] && echo firmware || where "$phase")")"; then
     echo "[$TAG HOST TEST] QEMU saw: $seen" >> "$LOG"
   else
     bad "start $N ($phase): QEMU saw: $seen"
   fi
   case "$mode" in
-    power|nothing|halt|shell) [ "$off" = 1 ] && r=0 ;;
+    power|nothing|halt|silent|dead|late|shell) [ "$off" = 1 ] && r=0 ;;
     reboot) [ "$c" = 0 ] && grep -aq "Rebooting" "$Q" && r=0 ;;
     end) [ "$c" = 33 ] && r=0 ;;
   esac

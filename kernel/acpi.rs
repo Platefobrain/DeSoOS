@@ -79,6 +79,7 @@ struct Acpi {
     madt: Option<Madt>,
     /// HPET address (HPET table; interval timer – clock.rs).
     hpet: Option<u64>,
+    reset: Option<ResetRegister>,
     /// Every table the XSDT/RSDT points to – (signature, address, length) – also those with a
     /// bad checksum, so that a user of one table (IVRS – iommu) can say why it is unusable.
     raw: Vec<([u8; 4], u64, u32)>,
@@ -122,6 +123,29 @@ fn parse_madt(t: &[u8]) -> Madt {
         o += len;
     }
     m
+}
+
+/// The reset register of the FADT.  `address`: a port, or a virtual address – mapped at the start, because
+/// at the restart the other processors already stand still.
+#[derive(Clone, Copy)]
+pub struct ResetRegister {
+    pub port: bool,
+    pub address: u64,
+    pub value: u8,
+}
+
+/// FADT: flags at byte 112 (bit 10 = there is a reset register), its address at 116 (address space, width,
+/// offset, access size, 64-bit address), the value at 128.
+fn parse_reset(t: &[u8]) -> Option<ResetRegister> {
+    if t.len() < 129 || u32_at(t, 112) & 1 << 10 == 0 {
+        return None;
+    }
+    let (address, value) = (u64_at(t, 120), t[128]);
+    match t[116] {
+        1 if (1..=0xFFFF).contains(&address) => Some(ResetRegister { port: true, address, value }),
+        0 if address != 0 => crate::memory::map_mmio(address, 1).map(|v| ResetRegister { port: false, address: v, value }),
+        _ => None,
+    }
 }
 
 static mut ACPI: Option<Acpi> = None;
@@ -229,6 +253,7 @@ pub fn init(rsdp_phys: u64) {
     let mut mcfg = Vec::new();
     let mut madt = None;
     let mut hpet = None;
+    let mut reset = None;
     let mut raw = Vec::new();
     let (root_table, root_bytes) = root;
     tables.push(root_table);
@@ -245,6 +270,9 @@ pub fn init(rsdp_phys: u64) {
         if let Some((t, b)) = read_table(phys) {
             if &t.signature == b"MCFG" {
                 mcfg = parse_mcfg(b);
+            }
+            if &t.signature == b"FACP" {
+                reset = parse_reset(b);
             }
             if &t.signature == b"APIC" {
                 madt = Some(parse_madt(b));
@@ -289,7 +317,7 @@ pub fn init(rsdp_phys: u64) {
         );
     }
     unsafe {
-        *core::ptr::addr_of_mut!(ACPI) = Some(Acpi { revision, oem_id, tables, mcfg, madt, hpet, raw });
+        *core::ptr::addr_of_mut!(ACPI) = Some(Acpi { revision, oem_id, tables, mcfg, madt, hpet, reset, raw });
     }
 }
 
@@ -317,6 +345,11 @@ pub fn madt() -> Option<&'static Madt> {
 /// Physical HPET address (None – no table).
 pub fn hpet_base() -> Option<u64> {
     acpi()?.hpet
+}
+
+/// How the firmware wants the computer restarted (None – it does not say).
+pub fn reset_register() -> Option<ResetRegister> {
+    acpi()?.reset
 }
 
 /// The bytes of the first table with this signature, checksum NOT checked (the caller's

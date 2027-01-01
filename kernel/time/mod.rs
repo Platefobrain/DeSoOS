@@ -21,6 +21,9 @@ static TICKS: AtomicU64 = AtomicU64::new(0);
 // fn(u64) as usize; 0 = no hook.
 static TICK_HOOK: AtomicUsize = AtomicUsize::new(0);
 
+/// Interrupts the PIT really raised – not ticks: one interrupt may add many (the catch-up below) or none.
+static PIT_IRQS: AtomicU64 = AtomicU64::new(0);
+
 pub type TickHook = fn(ticks: u64);
 
 /// Tick counter incremented even BEFORE the Big Kernel Lock
@@ -53,6 +56,7 @@ pub fn jump_take() -> (u64, u64) {
 }
 
 pub fn pit_tick_early() {
+    PIT_IRQS.fetch_add(1, Ordering::Relaxed);
     // Ticks follow the HPET, not the number of PIT interrupts: the interrupt only triggers the
     // update, the HPET measures the time.  CPU 0 waiting for the BKL with IF = 0 loses PIT
     // interrupts (the controller holds only one pending) – the next one adds every missing
@@ -274,9 +278,7 @@ pub fn wrap_gaps() -> alloc::vec::Vec<u64> {
     (0..n).map(|i| WRAP_GAP_MS[i].load(Ordering::Relaxed)).collect()
 }
 
-// ------------------------------------------------------------
-// Long gaps between PIT interrupts: who kept CPU 0 from taking them
-// ------------------------------------------------------------
+// --- Long gaps between PIT interrupts: who kept CPU 0 from taking them ---
 //
 // The PIT interrupt goes to CPU 0 only.  A gap > 2 ms means CPU 0 ran with
 // interrupts disabled (or was stalled by firmware, e.g. an SMI) for that long.
@@ -535,6 +537,10 @@ pub fn init() {
         panic!("time: IRQ0 already has a handler");
     }
     irq::unmask(TIMER_IRQ);
+    #[cfg(selftest)]
+    if crate::selftest::install() == Some("timer pit") {
+        pit::stop();
+    }
 
     let mhz = pit::actual_frequency_millihz();
     serial_println!(
@@ -545,6 +551,95 @@ pub fn init() {
         HZ,
         actual
     );
+}
+
+// --- The timer really ticks ---
+//
+// Nearly every wait in the kernel sleeps until a tick.  A timer whose interrupt never comes (seen on a
+// laptop after a warm restart: the hardware may keep what the system before had set) would stop the start at the
+// first such wait without a word.  So it is checked once, before anybody waits for it, without `hlt`.
+
+/// Interrupts that must come, and how long to look for them.
+const BEATS: u64 = 3;
+const BEATS_US: u64 = 200_000;
+
+/// Waits for BEATS interrupts of the PIT: how long it took (µs), None – they did not come.
+fn beats() -> Option<u64> {
+    #[cfg(selftest)]
+    if crate::selftest::install() == Some("timer dead") {
+        irq::mask(TIMER_IRQ);
+    }
+    let first = PIT_IRQS.load(Ordering::Relaxed);
+    let mut limit = crate::arch::x86_64::clock::Limit::us(BEATS_US);
+    loop {
+        if PIT_IRQS.load(Ordering::Relaxed).wrapping_sub(first) >= BEATS {
+            return Some(limit.passed());
+        }
+        if limit.over() {
+            return None;
+        }
+    }
+}
+
+/// Right after interrupts are enabled: the timer ticks, or is repaired, or the start ends here with a message.
+/// No disk was touched yet.
+pub fn check_start() {
+    use crate::arch::x86_64::{clock, ioapic, lapic, port};
+    #[cfg(install_mutant = "notickcheck")]
+    return;
+    #[allow(unreachable_code)]
+    if let Some(us) = beats() {
+        serial_println!("[TIME] timer ticks ({} interrupts in {} us)", BEATS, us);
+    } else {
+        serial_println!("[TIME] WARNING: no interrupts from the timer - trying to repair it");
+        let steps: [(&str, fn()); 3] = [
+            ("unfinished interrupts ended", || {
+                let n = lapic::end_leftovers();
+                serial_println!("[TIME]   {} unfinished interrupt(s) in the local APIC", n);
+            }),
+            ("its interrupt line set again", || {
+                irq::mask(TIMER_IRQ);
+                irq::unmask(TIMER_IRQ);
+            }),
+            ("the PIT programmed again", || {
+                pit::init(HZ);
+            }),
+        ];
+        let repaired = if cfg!(install_mutant = "hpetlegacy") {
+            None
+        } else {
+            steps.iter().find_map(|(what, step)| {
+                step();
+                beats().map(|us| (*what, us))
+            })
+        };
+        match repaired {
+            Some((what, us)) => serial_println!("[TIME] timer repaired: {} ({} interrupts in {} us)", what, BEATS, us),
+            None => {
+                let count = pit::read_counter();
+                for _ in 0..20 {
+                    port::io_wait();
+                }
+                serial_println!(
+                    "[TIME]   HPET config {:x?}, PIT counter {}, IRQ0 entry {:x?}, local APIC (TPR, in service, requested) {:x?}, {} interrupt(s) so far",
+                    clock::hpet_config(),
+                    if pit::read_counter() != count { "runs" } else { "stands still" },
+                    ioapic::raw_entry(TIMER_IRQ),
+                    lapic::vector_state(crate::arch::x86_64::idt::IRQ_BASE as u8 + TIMER_IRQ),
+                    PIT_IRQS.load(Ordering::Relaxed)
+                );
+                serial_println!("[TIME] The timer does not tick - DeSo OS cannot start this way.");
+                serial_println!("[TIME] Switch the computer off, wait a few seconds and switch it on again.");
+                loop {
+                    unsafe { core::arch::asm!("cli", "hlt") };
+                }
+            }
+        }
+    }
+    #[cfg(selftest)]
+    if crate::selftest::install() == Some("timer late") {
+        irq::mask(TIMER_IRQ);
+    }
 }
 
 /// Number of ticks since the timer started.
@@ -605,9 +700,7 @@ pub fn sleep_ms(ms: u64) {
     sleep_ticks(n + 1);
 }
 
-// ------------------------------------------------------------
-// TEST (only in builds with --cfg selftest)
-// ------------------------------------------------------------
+// --- TEST (only in builds with --cfg selftest) ---
 
 #[cfg(selftest)]
 macro_rules! check {

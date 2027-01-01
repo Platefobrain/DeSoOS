@@ -209,15 +209,41 @@ pub fn print_fmt(args: core::fmt::Arguments<'_>) {
     out_unlock(t);
 }
 
-/// Log line (`serial_println!`): text + '\n' without interjections from other CPUs.
+/// Log line (`serial_println!`): text + '\n' without interjections from other CPUs.  While the shell edits a
+/// line, that line goes below the message (as in `write_from_process`).
 pub fn print_line(args: core::fmt::Arguments<'_>) {
+    // A copy, so nothing is held while drawing; no heap and no waiting – called from panics and NMIs too.
+    let mut copy = [0u8; 1024];
+    let n = edited_line(&mut copy);
+    let line = core::str::from_utf8(&copy[..n]).unwrap_or("");
     let t = out_lock();
+    if !line.is_empty() {
+        let _ = ConsoleWriter.write_str("\r\x1b[K");
+        AT_LINE_START.store(true, Ordering::Relaxed);
+    }
     if AT_LINE_START.load(Ordering::Relaxed) {
         screen_stamp();
     }
     let _ = ConsoleWriter.write_fmt(args);
     let _ = ConsoleWriter.write_str("\n");
+    if !line.is_empty() {
+        let _ = ConsoleWriter.write_str(line);
+    }
     out_unlock(t);
+}
+
+/// The edited line into `to`: its length, 0 – none (or it cannot be asked for here, or is too long).
+fn edited_line(to: &mut [u8]) -> usize {
+    if cfg!(install_mutant = "promptlost") {
+        return 0;
+    }
+    match INPUT_LINE.try_lock().as_deref() {
+        Some(Some(l)) if l.len() <= to.len() => {
+            to[..l.len()].copy_from_slice(l.as_bytes());
+            l.len()
+        }
+        _ => 0,
+    }
 }
 
 /// On the screen only, before a kernel line: the time since the timer started, in seconds
@@ -250,9 +276,7 @@ pub fn write_str(s: &str) {
     out_unlock(t);
 }
 
-// ------------------------------------------------------------
-// Background messages vs. the line being edited in the shell
-// ------------------------------------------------------------
+// --- Background messages vs. the line being edited in the shell ---
 
 /// The line the shell is currently editing (ready text to draw: prompt +
 /// typed text + cursor position).  None = the shell is not waiting for keys.
@@ -263,6 +287,29 @@ static INPUT_LINE: crate::sched::spin::IrqSpinLock<Option<alloc::string::String>
 /// Shell: sets / clears the edited line (before and after waiting for a key).
 pub fn set_input_line(line: Option<alloc::string::String>) {
     *INPUT_LINE.lock() = line;
+}
+
+/// INSTALL TEST: `f` while this CPU holds the edited line.
+#[cfg(selftest)]
+pub fn test_line_locked(f: impl FnOnce()) {
+    let mut g = INPUT_LINE.lock();
+    *g = Some(alloc::string::String::from("never shown"));
+    f();
+    *g = None;
+}
+
+/// Shell, before it waits for a key: sets the edited line, and draws it again if a message came between the
+/// moment it was printed and now (the cursor is at the start of an empty line then).
+pub fn wait_with_line(line: Option<alloc::string::String>) {
+    let text = line.clone();
+    set_input_line(line);
+    if let Some(l) = text.filter(|l| !l.is_empty()) {
+        let t = out_lock();
+        if AT_LINE_START.load(Ordering::Relaxed) && !cfg!(install_mutant = "promptlost") {
+            let _ = ConsoleWriter.write_str(&l);
+        }
+        out_unlock(t);
+    }
 }
 
 /// Text of a background message: if the shell is editing a line – clear it, print
@@ -298,9 +345,7 @@ pub fn write_from_process(text: &str) {
     }
 }
 
-// ------------------------------------------------------------
-// Foreground processes (Ctrl+C)
-// ------------------------------------------------------------
+// --- Foreground processes (Ctrl+C) ---
 
 static FOREGROUND: [core::sync::atomic::AtomicU64; 16] = [const { core::sync::atomic::AtomicU64::new(0) }; 16];
 
@@ -403,11 +448,11 @@ pub fn top_foreground() -> u64 {
     FG_STACK.iter().map(|s| s.load(Ordering::SeqCst)).filter(|&v| v != 0).last().unwrap_or(0)
 }
 
-// ------------------------------------------------------------
-// Interruptible operations – Ctrl+C stops one long operation (`desofs check` / `repair`)
+// --- Interruptible operations ---
+//
+// Ctrl+C stops one long operation (`desofs check` / `repair`)
 // instead of ending its process.  The shell's own built-in commands run in the shell itself,
 // which is not on the foreground stack, so without this Ctrl+C would not reach them.
-// ------------------------------------------------------------
 //
 // Read by the keyboard interrupt, so atomics only, one word per entry: `pid << 1 | stop`.
 // The operation takes a free entry (0 -> pid << 1), Ctrl+C sets the stop bit only while the
@@ -542,9 +587,7 @@ pub fn writer() -> impl Write {
     ConsoleWriter
 }
 
-// ------------------------------------------------------------
-// Input
-// ------------------------------------------------------------
+// --- Input ---
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Key {

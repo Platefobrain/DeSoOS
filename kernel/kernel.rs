@@ -154,6 +154,8 @@ pub extern "sysv64" fn kernel_main(
     crate::drivers::rtc::init();
     arch::x86_64::interrupts::enable();
     serial_println!("[ARCH] Interrupts enabled");
+    // Before anybody waits for a tick.
+    time::check_start();
     // The random number generator: waits here until 256 bits of entropy are counted –
     // before any process and any key exists.
     random::init();

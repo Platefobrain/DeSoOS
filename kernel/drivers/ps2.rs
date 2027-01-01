@@ -10,13 +10,15 @@
 //   * translation enabled: the keyboard speaks scan code set 2, the controller
 //     translates to set 1 (simpler, one byte for most keys).
 //
-// Waiting for the controller: with interrupts enabled via `hlt`
-// (woken by the 1 ms tick – no tight loop on the ports), with
-// interrupts disabled – a bounded number of attempts.
+// Waiting for the controller never sleeps and never counts ticks: should the timer stop, nothing would end
+// the wait.  The status port is asked every ASK_US, until a limit by the HPET (clock::Limit) – on many laptops
+// the controller is a program in the embedded controller, which should not be flooded with questions.
 
 use crate::arch::x86_64::interrupts;
 use crate::arch::x86_64::port::{inb, outb};
 use crate::serial_println;
+
+const ASK_US: u64 = 50;
 
 const DATA: u16 = 0x60;
 const STATUS: u16 = 0x64;
@@ -83,24 +85,14 @@ fn status() -> u8 {
 
 /// Waits until `ready()` returns true, at most about `timeout_ms`.
 fn wait_until(timeout_ms: u64, ready: impl Fn() -> bool) -> bool {
-    if interrupts::are_enabled() {
-        let deadline = crate::time::ticks() + timeout_ms + 1;
-        while crate::time::ticks() < deadline {
-            if ready() {
-                return true;
-            }
-            interrupts::enable_and_hlt();
+    let mut limit = crate::arch::x86_64::clock::Limit::us(timeout_ms * 1000);
+    loop {
+        if ready() {
+            return true;
         }
-        ready()
-    } else {
-        // Without interrupts ticks are stopped – limit the number of attempts (~1 µs each).
-        for _ in 0..timeout_ms * 1000 {
-            if ready() {
-                return true;
-            }
-            core::hint::spin_loop();
+        if limit.pause(ASK_US) {
+            return ready();
         }
-        false
     }
 }
 
@@ -341,13 +333,9 @@ pub fn init() -> Result<(), Ps2Error> {
     Ok(())
 }
 
-/// Resets the computer via the 8042 controller (pulse on the CPU RESET line).
-/// Returns only if it did not work.
-pub fn reset_cpu() {
+/// Asks the 8042 controller for a reset (a pulse on the CPU's RESET line; arch/x86_64/reset.rs).
+pub fn pulse_reset() {
     write_command(0xFE);
-    for _ in 0..1_000_000 {
-        core::hint::spin_loop();
-    }
 }
 
 /// Test: the controller inserts `byte` into the buffer as if it came from the

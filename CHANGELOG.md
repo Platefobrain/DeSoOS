@@ -2,6 +2,29 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.95.8 — 2027-01-01 (a sure start after a restart, a clean end)
+
+Plan: `claude/V0958-PLAN.md` (T1–T3 yes). ABI 1.5, unchanged. DeSo OS was installed on a real SSD for the first time on this day, with v0.95.7: it starts from
+it, its files survive a restart, the other system on the disk is untouched. Four things QEMU had not shown:
+
+- **A start after a warm restart could stand still at "Initializing PS/2 controller + keyboard..."** – the first place that waits for a
+  tick, in a `hlt` that nothing ends when the timer's interrupt does not come. Why it does not come there is not proven. Now the
+  HPET's "legacy replacement", which takes the PIT's interrupt and was never looked at, is switched off; then the
+  kernel waits for 3 real interrupts (not ticks: one interrupt may add several), repairs what it can, or says "The timer does not tick"
+  with the state of the parts, before a disk is touched. The PS/2 waits end by the HPET, and by a number of turns should it stand still; the controller is asked every 50 us.
+- **`reboot` is a cold reset** (`arch/x86_64/reset.rs`): port 0xCF9 with 0x0E, the firmware's reset register (ACPI FADT), the keyboard
+  controller, a triple fault, one after another; before, only the last two. Elsewhere than on AMD the firmware's register goes first.
+- **`halt` stops every processor.** Before, only its own: when that was CPU 0, the clock stood still and 10 s later the others filled the
+  screen with a `[WATCHDOG]` report. The tests switched QEMU off after 1 s; now they listen for 15 s.
+- **The shell's prompt stays below the kernel's messages**, with what was typed. Before, it was left above them and the cursor stood in an
+  empty line until Enter.
+- `desoinstall` without a disk: "if DeSo OS is there but does not start: ..." – the line is shown for every usable disk.
+- IOMMU TEST takes a fault record without its address only where the script says that QEMU logs them so (review of v0.95.7); the judge of
+  these records is tested itself.
+- New mutants: `hpetlegacy`, `notickcheck`, `haltone`, `promptlost` (INSTALL TEST), `barefault` (IOMMU).
+- Results (docs/RELEASE.md): INSTALL 107/107 and 14/14 mutants, RECOVERY 89/89 and 6/6, UPDATE 34/34 and 4/4, IOMMU mutants 8/8 (KVM), `test.sh` 52/52
+  (TCG and KVM).
+
 ## v0.95.7 — 2027-01-01 (the tests on a newer QEMU and Rust)
 
 A new computer for the tests: Linux Mint 27, QEMU 10.2.1, Rust 1.101. The kernel does the same as before. ABI 1.5, unchanged.

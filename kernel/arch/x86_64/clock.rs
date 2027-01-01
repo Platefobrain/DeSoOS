@@ -22,6 +22,8 @@ const REG_CAP: u64 = 0x000;
 const REG_CONF: u64 = 0x010;
 const REG_COUNTER: u64 = 0x0F0;
 const CONF_ENABLE: u64 = 1;
+/// "Legacy replacement": the HPET's timer 0 takes IRQ0 and the PIT raises no interrupt.
+const CONF_LEGACY: u64 = 1 << 1;
 const CAP_64BIT: u64 = 1 << 13;
 
 static BASE: AtomicU64 = AtomicU64::new(0);
@@ -68,9 +70,23 @@ pub fn init() {
         BASE.store(0, Ordering::SeqCst);
         return;
     }
+    // TIMER TEST: the state somebody else left behind.
+    #[cfg(selftest)]
+    if crate::selftest::install() == Some("timer legacy") {
+        write64(REG_CONF, read64(REG_CONF) | CONF_LEGACY);
+    }
+    // The register may keep what the firmware or another system wrote over a warm restart.
     let conf = read64(REG_CONF);
-    if conf & CONF_ENABLE == 0 {
-        write64(REG_CONF, conf | CONF_ENABLE);
+    #[cfg(not(install_mutant = "hpetlegacy"))]
+    let want = (conf | CONF_ENABLE) & !CONF_LEGACY;
+    #[cfg(install_mutant = "hpetlegacy")]
+    let want = conf | CONF_ENABLE;
+    if conf != want {
+        write64(REG_CONF, want);
+    }
+    if conf & CONF_LEGACY != 0 {
+        let off = read64(REG_CONF) & CONF_LEGACY == 0;
+        serial_println!("[CLOCK] HPET had taken the PIT's interrupt (legacy replacement) - {}", if off { "given back" } else { "it CANNOT be given back" });
     }
     WIDE.store(cap & CAP_64BIT != 0, Ordering::SeqCst);
     // Whether the counter really ticks.
@@ -95,6 +111,54 @@ pub fn init() {
         1_000_000_000_000 / period,
         if cap & CAP_64BIT != 0 { 64 } else { 32 }
     );
+}
+
+/// The HPET's configuration register (None – no HPET), for the report of a timer that does not tick.
+pub fn hpet_config() -> Option<u64> {
+    hpet().then(|| read64(REG_CONF))
+}
+
+/// The end of a wait that must end: the time by the HPET, and a number of turns in case the HPET
+/// stands still too.  Each turn reads the HPET (about 1 µs on a real computer) or, without one, the TSC (some
+/// tens of ns), so the turns alone are a limit of some times the wanted time.  No port is touched.
+pub struct Limit {
+    start: u64,
+    us: u64,
+    turns: u64,
+}
+
+impl Limit {
+    pub fn us(us: u64) -> Self {
+        Limit { start: stamp(), us, turns: us.saturating_mul(Self::turns_per_us()) }
+    }
+
+    fn turns_per_us() -> u64 {
+        if hpet() { 8 } else { 200 }
+    }
+
+    /// Takes one turn; `true` – the time is over.
+    pub fn over(&mut self) -> bool {
+        core::hint::spin_loop();
+        self.turns = self.turns.saturating_sub(1);
+        self.turns == 0 || elapsed_us(self.start) >= self.us
+    }
+
+    /// Lets `us` pass – the gap between two questions to slow hardware; `true` – the whole time is over.
+    pub fn pause(&mut self, us: u64) -> bool {
+        let (from, end) = (stamp(), self.turns.saturating_sub(us * Self::turns_per_us()));
+        while !self.over() {
+            // By turns too: before the TSC is calibrated a computer without an HPET knows no time.
+            if elapsed_us(from) >= us || self.turns <= end {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Microseconds so far.
+    pub fn passed(&self) -> u64 {
+        elapsed_us(self.start)
+    }
 }
 
 /// Whether intervals are measured by HPET.

@@ -159,11 +159,12 @@ program that uses the installer's rights, another program writing at the same ti
   sent (ARCHITECTURE, "Writing to an NVMe disk").
 - The old boot state goes first, the new one is written last: never half an installation, never the old kernel without its `/disk`.
 
-**How it is tested.** INSTALL TEST and its ten mutants; QEMU's own trace of the commands is the witness that no write leaves the two
+**How it is tested.** INSTALL TEST and its mutants; QEMU's own trace of the commands is the witness that no write leaves the two
 partitions.
 
 **Not covered.**
-- Real SSDs: the way there is the one the tests take, but it has not been run on a real one yet.
+- Real SSDs: installed and started on one laptop so far (2027-01-01: the other partitions' entries and boot files unchanged, the disk's count of
+  unsafe shutdowns too). Updates and a repair have not been run on a real one yet.
 - A disk whose firmware lies about flushes.
 
 ## 5. A program that takes the place of the system's own – v0.95.4

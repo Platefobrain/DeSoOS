@@ -756,9 +756,7 @@ pub fn stats() -> (u64, u64, u64) {
     (ACQUIRES.get(), CONTENDED.get(), DEADLOCK_REPORTS.load(Ordering::Relaxed))
 }
 
-// ------------------------------------------------------------
-// Wait (spin) time per lock name
-// ------------------------------------------------------------
+// --- Wait (spin) time per lock name ---
 
 /// Table entry: name pointer and length, number of waits, TSC cycles.
 struct SpinSlot {
@@ -1162,10 +1160,24 @@ impl RawSpin {
             }
             spin_wait_record(self.name, super::bkl::rdtsc().saturating_sub(spin_t0));
         }
+        self.taken(caller);
+    }
+
+    fn taken(&self, caller: &'static Location<'static>) {
         self.owner.store(cpu::id() as u32 + 1, Ordering::Relaxed);
         self.site.store(caller as *const Location as usize, Ordering::Relaxed);
         self.since.store(crate::time::ticks(), Ordering::Relaxed);
         self.push_held();
+    }
+
+    /// Takes the lock if that is allowed here and nobody has it – never waits, never panics.
+    #[track_caller]
+    fn try_acquire(&self) -> bool {
+        let ok = self.check().is_ok() && self.try_take();
+        if ok {
+            self.taken(Location::caller());
+        }
+        ok
     }
 
     /// The owner as a CPU mask (0 = none known).
@@ -1258,9 +1270,7 @@ impl RawSpin {
     }
 }
 
-// ------------------------------------------------------------
-// SpinLock<T>
-// ------------------------------------------------------------
+// --- SpinLock<T> ---
 
 pub struct SpinLock<T> {
     raw: RawSpin,
@@ -1327,9 +1337,7 @@ impl<T> Drop for SpinGuard<'_, T> {
     }
 }
 
-// ------------------------------------------------------------
-// IrqSpinLock<T>
-// ------------------------------------------------------------
+// --- IrqSpinLock<T> ---
 
 pub struct IrqSpinLock<T> {
     raw: RawSpin,
@@ -1357,6 +1365,22 @@ impl<T> IrqSpinLock<T> {
         cpu::preempt_disable();
         self.raw.acquire();
         IrqSpinGuard { lock: self, irq_was_enabled }
+    }
+
+    /// The lock if it is free and may be taken here (any context, a panic and an NMI too); None – go on without.
+    #[track_caller]
+    pub fn try_lock(&self) -> Option<IrqSpinGuard<'_, T>> {
+        let irq_was_enabled = interrupts::are_enabled();
+        interrupts::disable();
+        cpu::preempt_disable();
+        if self.raw.try_acquire() {
+            return Some(IrqSpinGuard { lock: self, irq_was_enabled });
+        }
+        cpu::preempt_enable();
+        if irq_was_enabled {
+            interrupts::enable();
+        }
+        None
     }
 
     pub fn raw(&self) -> &RawSpin {
@@ -1387,9 +1411,7 @@ impl<T> Drop for IrqSpinGuard<'_, T> {
     }
 }
 
-// ------------------------------------------------------------
-// RwSpinLock – a spinning readers–writer lock
-// ------------------------------------------------------------
+// --- RwSpinLock – a spinning readers–writer lock ---
 //
 // For structures read very often, changed less often, with sections
 // on the order of µs (the ramfs directory tree).  A sleeping KRwLock paid for every

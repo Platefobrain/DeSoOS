@@ -152,14 +152,14 @@ Installing on a disk, in QEMU from a stick image next to a disk with other syste
 
 ```bash
 ACCEL=kvm tests/install-test.sh            # INSTALL TEST: about 110 starts of QEMU, logs/test-install.log
-ACCEL=kvm tests/install-test.sh --mutants  # ten broken rules must be caught, logs/test-install-mutants.log
+ACCEL=kvm tests/install-test.sh --mutants  # fourteen broken rules must be caught, logs/test-install-mutants.log
 ACCEL=kvm tests/recovery-test.sh           # RECOVERY TEST: a harmed disk repaired from the stick, logs/test-recovery.log
 ACCEL=kvm tests/recovery-test.sh --mutants # six broken rules must be caught, logs/test-recovery-mutants.log
 ```
 
 ## Installing on a disk
 
-**Tested in QEMU only so far**, with a disk that DeSo OS takes for a real SSD. On your own computer a full backup of everything that matters
+**Tested in QEMU, and on one laptop** beside Linux Mint (2027-01-01; an update and a repair on a real disk are still to come). On your own computer a full backup of everything that matters
 comes first – of every system on that disk, not only of the two partitions.
 
 1. **The signing key** – once: `tools/deso-repo.sh key` (docs/pkg/README.md). `make-usb.sh` signs the installer's files with it; the key
@@ -216,7 +216,10 @@ The order matters: first look, then copy, then repair.
 6. **"NO ANSWER FROM THE DISK"**: the disk took too long and is off until the computer is started again. Nothing was tried again, and whether
    the last change is on it is not known. Restart; if it works again, start from the stick once and run `desofs check N`. If it
    happens again, the disk itself is the likely reason: copy what matters first (step 3).
-7. **Nothing helps** ("no superblock with a sound tree"): the files cannot be brought back with these tools. Install again
+7. **"The timer does not tick"**, or the start stands still: switch the computer off (hold the power button), wait a few seconds and switch it
+   on again – a restart is not enough, parts of the hardware may keep their state over it. No disk was touched yet. The line above
+   that message (HPET, PIT, IRQ0, local APIC) says what stood still: a photo of it is what a report needs.
+8. **Nothing helps** ("no superblock with a sound tree"): the files cannot be brought back with these tools. Install again
    (`desoinstall nvme0n1`) – that erases everything.
 
 Switch the computer off with `halt` and wait for "You can switch the computer off", or restart with `reboot`: both write everything and tell

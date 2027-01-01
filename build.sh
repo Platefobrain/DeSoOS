@@ -65,13 +65,13 @@ RELIAB_CHECK='cfg(reliab_mutant, values("nolimit", "noservices", "nocheck", "noh
 IOMMU_MUTANT_CFG=()
 if [ -n "${DESO_IOMMU_MUTANT:-}" ]; then
   case "$DESO_IOMMU_MUTANT" in
-    noattach|noinval|freefirst|noquarantine|nodomaininval|requirefallback|unitsplain) ;;
-    *) echo "DESO_IOMMU_MUTANT: noattach, noinval, freefirst, noquarantine, nodomaininval, requirefallback or unitsplain (got: $DESO_IOMMU_MUTANT)"; exit 1 ;;
+    noattach|noinval|freefirst|noquarantine|nodomaininval|requirefallback|unitsplain|barefault) ;;
+    *) echo "DESO_IOMMU_MUTANT: noattach, noinval, freefirst, noquarantine, nodomaininval, requirefallback, unitsplain or barefault (got: $DESO_IOMMU_MUTANT)"; exit 1 ;;
   esac
   [ "$MODE" = "selftest" ] || { echo "DESO_IOMMU_MUTANT only with --selftest"; exit 1; }
   IOMMU_MUTANT_CFG=(--cfg "iommu_mutant=\"$DESO_IOMMU_MUTANT\"")
 fi
-IOMMU_MUTANT_CHECK='cfg(iommu_mutant, values("noattach", "noinval", "freefirst", "noquarantine", "nodomaininval", "requirefallback", "unitsplain"))'
+IOMMU_MUTANT_CHECK='cfg(iommu_mutant, values("noattach", "noinval", "freefirst", "noquarantine", "nodomaininval", "requirefallback", "unitsplain", "barefault"))'
 # DESO_GUI_MUTANT (tests/gui-mutants.sh): one rule of the screen or the window service switched
 # off – only with --selftest, only a known name; the kernel and windowd get it.
 GUI_MUTANT_CFG=()
@@ -136,8 +136,11 @@ CLOCK_MUTANT_CHECK='cfg(clock_mutant, values("clockfloor"))'
 # Again tests/install-test.sh: lateio – the disk works on after a command it did not finish in time;
 # openhalt – writes go on between the last sync and the end; noshutdown – the disks are not told of it;
 # keepmaster – a controller that fails while it is set up keeps its access to memory.
+# The start and the end: hpetlegacy – the HPET keeps the PIT's interrupt (and nothing is repaired); notickcheck –
+# nobody looks whether the timer ticks; haltone – `halt` stops its own processor only; promptlost – the
+# edited line is not drawn again below a kernel message.
 INSTALL_MUTANT_CFG=()
-INSTALL_MUTANTS="foreignpartition earlystate otherdisk overlap keepstate noclaim repairall grantstays restorenoclaim espopen binopen snapnoclaim lateio openhalt noshutdown keepmaster"
+INSTALL_MUTANTS="foreignpartition earlystate otherdisk overlap keepstate noclaim repairall grantstays restorenoclaim espopen binopen snapnoclaim lateio openhalt noshutdown keepmaster hpetlegacy notickcheck haltone promptlost"
 if [ -n "${DESO_INSTALL_MUTANT:-}" ]; then
   case " $INSTALL_MUTANTS " in
     *" $DESO_INSTALL_MUTANT "*) ;;
@@ -146,7 +149,7 @@ if [ -n "${DESO_INSTALL_MUTANT:-}" ]; then
   [ "$MODE" = "selftest" ] || { echo "DESO_INSTALL_MUTANT only with --selftest"; exit 1; }
   INSTALL_MUTANT_CFG=(--cfg "install_mutant=\"$DESO_INSTALL_MUTANT\"")
 fi
-INSTALL_MUTANT_CHECK='cfg(install_mutant, values("foreignpartition", "earlystate", "otherdisk", "overlap", "keepstate", "noclaim", "repairall", "grantstays", "restorenoclaim", "espopen", "binopen", "snapnoclaim", "lateio", "openhalt", "noshutdown", "keepmaster"))'
+INSTALL_MUTANT_CHECK='cfg(install_mutant, values("foreignpartition", "earlystate", "otherdisk", "overlap", "keepstate", "noclaim", "repairall", "grantstays", "restorenoclaim", "espopen", "binopen", "snapnoclaim", "lateio", "openhalt", "noshutdown", "keepmaster", "hpetlegacy", "notickcheck", "haltone", "promptlost"))'
 # DESO_BOOT_MUTANT (tests/update-test.sh --mutants): one rule of the A/B start switched off.
 # noabfallback – the selector (boot/dssel.rs) never rejects a trial that did not confirm;
 # nobootsig – the selector does not check a slot's signature; hungok – init confirms a start

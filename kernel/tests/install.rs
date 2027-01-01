@@ -695,6 +695,69 @@ fn goes_down(command: &str, busy: bool) -> Res<String> {
     Err(alloc::format!("{}: the system still runs", command))
 }
 
+/// The CPU on which `halt` is to end: 0 has the clock, so the others notice; 1 – the other way round.
+pub fn halt_cpu() -> Option<usize> {
+    match crate::selftest::install() {
+        Some("halt") => Some(0),
+        Some("halt 1") => Some(1),
+        _ => None,
+    }
+}
+
+/// The clock after a start that had to get it going (kernel/time, `check_start`): it runs as the HPET says.
+fn timer() -> Res<String> {
+    use crate::arch::x86_64::clock;
+    check!(clock::hpet(), "no HPET");
+    let (t0, h0) = (ticks(), clock::stamp());
+    crate::time::sleep_ms(500);
+    let (t, h) = (ticks() - t0, clock::elapsed_us(h0) / 1000);
+    check!(t.abs_diff(h) <= 20, "{} ticks in {} ms", t, h);
+    Ok(alloc::format!("{} ticks in {} ms", t, h))
+}
+
+/// A kernel message while the shell edits a line: the line is below it, whole.
+fn prompt() -> Res<String> {
+    use crate::console;
+    const LINE: &str = "\rdeso:/$ cat /di\x1b[K";
+    let rows = || -> Res<Vec<String>> {
+        console::with_framebuffer(|fb| {
+            let (cols, rows) = (fb.cols.min(40), fb.rows);
+            (0..rows).map(|r| (0..cols).map(|c| fb.visible_cell(c, r).ch).collect::<String>().trim_end().to_string()).filter(|l| !l.is_empty()).collect()
+        })
+        .ok_or_else(|| String::from("no screen"))
+    };
+    let after = |f: &dyn Fn()| -> Res<Vec<String>> {
+        console::with_framebuffer(|fb| fb.write_bytes(b"\x1b[2J\x1b[H"));
+        f();
+        let r = rows();
+        console::set_input_line(None);
+        console::write_str("\n");
+        r
+    };
+    let is_message = |l: &str, m: &str| l.starts_with('[') && l.ends_with(m);
+    // 1. The message comes while the shell waits.
+    let r = after(&|| {
+        console::write_str(LINE);
+        console::wait_with_line(Some(LINE.to_string()));
+        serial_println!("first message");
+        serial_println!("second message");
+    })?;
+    check!(r.len() == 3 && is_message(&r[0], "first message") && is_message(&r[1], "second message") && r[2] == "deso:/$ cat /di", "while it waits: {:?}", r);
+    // 2. It comes between the line printed and the wait.
+    let r = after(&|| {
+        console::write_str(LINE);
+        serial_println!(" a message too early");
+        console::wait_with_line(Some(LINE.to_string()));
+    })?;
+    check!(r.len() == 2 && r[1] == "deso:/$ cat /di", "too early: {:?}", r);
+    // 3. The line is locked (as in an NMI that interrupted its owner): printed, without waiting.
+    let r = after(&|| {
+        console::test_line_locked(|| serial_println!("locked"));
+    })?;
+    check!(r.len() == 1 && is_message(&r[0], "locked"), "locked: {:?}", r);
+    Ok(String::from("the edited line stays below the kernel's messages"))
+}
+
 static WATCH: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// Called by `halt` and `reboot` between the last sync and the end of the disks.
@@ -841,7 +904,10 @@ fn step(step: &str) -> Res<String> {
         }),
         "after" => after(),
         "counted" => counted(),
-        "halt" | "reboot" => goes_down(step, false),
+        "halt" | "halt 1" => goes_down("halt", false),
+        "reboot" | "reboot cold" | "reboot firmware" | "reboot keyboard" | "reboot fault" => goes_down("reboot", false),
+        "prompt" => prompt(),
+        "timer legacy" | "timer pit" => timer(),
         "busyhalt" => goes_down("halt", true),
         s if s.starts_with("late ") => late(&s[5..]),
         "seed" => {

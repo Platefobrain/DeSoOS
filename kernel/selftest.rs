@@ -407,7 +407,8 @@ fn detect_phase() {
         let rest = text["install".len()..].trim();
         let ok = matches!(rest, "try" | "noerase" | "live" | "install" | "busy" | "first" | "again" | "again stick" | "gone" | "other" | "unsafe" | "oldcopy")
             || matches!(rest, "repair" | "tryrepair" | "norepair" | "files" | "copy" | "nodisk" | "nofiles" | "restore" | "held repair" | "held restore" | "held create" | "held delete" | "nosnap" | "sound" | "seed" | "kept" | "restored" | "esp")
-            || matches!(rest, "late data" | "late flush" | "late sb" | "late flush2" | "late read" | "late stuck" | "after" | "halt" | "reboot" | "busyhalt" | "counted")
+            || matches!(rest, "late data" | "late flush" | "late sb" | "late flush2" | "late read" | "late stuck" | "after" | "halt" | "halt 1" | "reboot" | "busyhalt" | "counted")
+            || matches!(rest, "reboot cold" | "reboot firmware" | "reboot keyboard" | "reboot fault" | "prompt" | "timer legacy" | "timer pit" | "timer dead" | "timer late")
             || rest.strip_prefix("repair ").unwrap_or(rest).strip_prefix("stop ").is_some_and(|p| matches!(p, "K1" | "K2" | "K3" | "K4" | "K5" | "K6" | "K7" | "P1" | "P2"));
         let mut b = [0u8; 24];
         if ok {

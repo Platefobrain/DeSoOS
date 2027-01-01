@@ -155,7 +155,7 @@ pub use mem::self_test as mem_self_test;
 #[cfg(selftest)]
 pub use update::run as update_test;
 #[cfg(selftest)]
-pub use install::{closed as install_closed, run as install_test};
+pub use install::{closed as install_closed, halt_cpu as install_halt_cpu, run as install_test};
 #[cfg(selftest)]
 pub use tls::self_test as tls_self_test;
 #[cfg(selftest)]

@@ -299,9 +299,7 @@ fn event_task(_: usize) {
     }
 }
 
-// ------------------------------------------------------------
-// Devices of services (user/device.rs calls these).
-// ------------------------------------------------------------
+// --- Devices of services (user/device.rs calls these). ---
 
 /// Self-test hook: what the IVRS table says about a device, replaced (a wrong alias, a group).
 #[cfg(selftest)]
@@ -837,6 +835,16 @@ fn claim_edu(a: pci::Address) -> Result<(crate::userspace::device::DevClaim, Edu
     Ok((claim, e, buf, phys))
 }
 
+/// A logged fault of a write by device `id` to frame `f`: None – not that one, Some(whether the address was missing).
+/// QEMU from 10.2 on logs every fault with address 0 and as a read: taken only where the script says that it is
+/// such a QEMU (tests/iommu/device.sh).
+#[cfg(selftest)]
+fn judge_fault(id: u16, f: u64, bare_ok: bool, dev: u64, addr: u64, write: bool) -> Option<bool> {
+    let bare_ok = bare_ok || cfg!(iommu_mutant = "barefault");
+    let bare = addr == 0 && !write;
+    (dev == id as u64 && if bare { bare_ok } else { write && addr & !0xFFF == f }).then_some(bare)
+}
+
 #[cfg(selftest)]
 fn isolation_check(a: pci::Address, id: u16) -> Result<String, String> {
     amdvi::FREED_WHILE_MAPPED.store(false, core::sync::atomic::Ordering::SeqCst);
@@ -864,13 +872,24 @@ fn isolation_check(a: pci::Address, id: u16) -> Result<String, String> {
         if !all_bytes(f, 0x33) {
             return Err(String::from("isolated edu wrote into a frame outside its buffers"));
         }
+        // The judge of the records below, on made-up ones (an older QEMU logs none).
+        let id64 = id as u64;
+        let judged = [
+            (judge_fault(id, f, false, id64, f + 8, true), Some(false)),
+            (judge_fault(id, f, true, id64, 0, false), Some(true)),
+            (judge_fault(id, f, false, id64, 0, false), None),
+            (judge_fault(id, f, true, id64 + 1, 0, false), None),
+            (judge_fault(id, f, true, id64, f + 4096, true), None),
+            (judge_fault(id, f, true, id64, f, false), None),
+        ];
+        if let Some(i) = judged.iter().position(|(got, want)| got != want) {
+            return Err(alloc::format!("the judge of IO_PAGE_FAULT records: case {} gave {:?}", i, judged[i].0));
+        }
         let fi = amdvi::faults();
         let note = if fi.count > faults0 {
-            // QEMU 10.2 logs every fault with address 0 and as a read.
-            let bare = fi.last_addr == 0 && !fi.last_write;
-            if fi.last_dev != id as u64 || !bare && (!fi.last_write || fi.last_addr & !0xFFF != f) {
-                return Err(alloc::format!("wrong IO_PAGE_FAULT: device {:#x} address {:#x} write {}", fi.last_dev, fi.last_addr, fi.last_write));
-            }
+            let bare_ok = crate::selftest::fw_cfg_file(b"opt/deso/iommubare", 8).is_some();
+            let wrong = || alloc::format!("wrong IO_PAGE_FAULT: device {:#x} address {:#x} write {}", fi.last_dev, fi.last_addr, fi.last_write);
+            let bare = judge_fault(id, f, bare_ok, fi.last_dev, fi.last_addr, fi.last_write).ok_or_else(wrong)?;
             String::from(if bare { " (IO_PAGE_FAULT logged, without its address)" } else { " (IO_PAGE_FAULT logged)" })
         } else {
             String::from(" (no IO_PAGE_FAULT logged by this IOMMU)")

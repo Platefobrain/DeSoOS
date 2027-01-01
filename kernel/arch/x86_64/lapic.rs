@@ -28,6 +28,9 @@ const REG_VERSION: u32 = 0x30;
 const REG_EOI: u32 = 0xB0;
 const REG_SVR: u32 = 0xF0;
 const REG_TPR: u32 = 0x80;
+/// In service / requested: 8 registers each, 0x10 apart, one bit per vector.
+const REG_ISR: u32 = 0x100;
+const REG_IRR: u32 = 0x200;
 const REG_ESR: u32 = 0x280;
 const REG_ICR_LOW: u32 = 0x300;
 const REG_ICR_HIGH: u32 = 0x310;
@@ -140,6 +143,9 @@ pub fn init() -> bool {
     let id = if x2 { read(REG_ID) as u64 } else { (read(REG_ID) >> 24) as u64 };
     ID.store(id, Ordering::SeqCst);
 
+    // No priority threshold, whatever was left there (the other CPUs: init_ap).
+    write(REG_TPR, 0);
+
     // LAPIC disabled in software (rare) – we enable it in the
     // "virtual wire" configuration (LINT0 = ExtINT from the PIC, LINT1 = NMI), like Linux,
     // so that interrupts from the PIC still get through.
@@ -169,6 +175,31 @@ pub fn eoi() {
     write(REG_EOI, 0);
 }
 
+/// Ends every interrupt still marked "in service" – only at the start, outside any handler, where such a mark
+/// can only be a leftover (it would hold back every vector of its priority and below).  How many.
+pub fn end_leftovers() -> u32 {
+    if !available() {
+        return 0;
+    }
+    crate::arch::x86_64::interrupts::without_interrupts(|| {
+        let mut n = 0;
+        while n < 256 && (0..8).any(|i| read(REG_ISR + 0x10 * i) != 0) {
+            eoi();
+            n += 1;
+        }
+        n
+    })
+}
+
+/// (TPR, `vector` in service, `vector` requested) – for the report of a timer that does not tick.
+pub fn vector_state(vector: u8) -> Option<(u32, bool, bool)> {
+    if !available() {
+        return None;
+    }
+    let bit = |base: u32| read(base + 0x10 * (vector as u32 / 32)) >> (vector % 32) & 1 != 0;
+    Some((read(REG_TPR), bit(REG_ISR), bit(REG_IRR)))
+}
+
 /// Local APIC ID of the boot processor (BSP) – recorded at init.
 pub fn bsp_id() -> u64 {
     ID.load(Ordering::Relaxed)
@@ -183,9 +214,7 @@ pub fn id() -> u64 {
     }
 }
 
-// ------------------------------------------------------------
-// LAPIC timer and inter-processor interrupts (IPI)
-// ------------------------------------------------------------
+// --- LAPIC timer and inter-processor interrupts (IPI) ---
 
 /// Calibrates the LAPIC timer against the PIT clock (1 ms ticks).  BSP, with interrupts
 /// enabled, after time::init.  `false` – it failed (no LAPIC / clock).

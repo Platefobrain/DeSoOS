@@ -11,6 +11,7 @@ pub mod lapic;
 pub mod msi;
 pub mod pic;
 pub mod pit;
+pub mod reset;
 pub mod smp;
 pub mod syscall;
 pub mod tlb;

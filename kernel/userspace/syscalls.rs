@@ -489,9 +489,7 @@ fn sys_renameat(p: &mut Process, f: &SyscallFrame) -> SysResult {
     fs::rename(&from, &to).map(|_| 0).map_err(rename_error)
 }
 
-// ------------------------------------------------------------
-// Process memory
-// ------------------------------------------------------------
+// --- Process memory ---
 
 static SMAP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
@@ -561,9 +559,7 @@ pub fn copy_to_user(p: &mut Process, ptr: u64, data: &[u8]) -> Result<(), i64> {
     Ok(())
 }
 
-// ------------------------------------------------------------
-// System calls
-// ------------------------------------------------------------
+// --- System calls ---
 
 fn sys_write(p: &mut Process, fd: u64, ptr: u64, len: u64) -> SysResult {
     let len = len.min(MAX_IO);
@@ -1269,9 +1265,7 @@ fn sys_close(p: &mut Process, fd: u64) -> SysResult {
     }
 }
 
-// ------------------------------------------------------------
-// Processes, directories, keys
-// ------------------------------------------------------------
+// --- Processes, directories, keys ---
 
 /// Path from process memory (1..=255 bytes of UTF-8), normalized
 /// relative to the current directory.
@@ -1779,7 +1773,7 @@ fn sys_readkey(p: &mut Process, ptr: u64, len: u64) -> SysResult {
             }
             return Ok(encode_key(k));
         }
-        console::set_input_line(line.clone());
+        console::wait_with_line(line.clone());
         // An unbounded wait: the ticket is given back while it sleeps and reserved again
         // before the line is copied for the next redraw (heapgate::wait).
         let again = super::heapgate::wait(&console::INPUT_WAIT, || console::input_pending() || sched::should_exit(), None);
@@ -1919,9 +1913,7 @@ fn output_handle_ok(p: &Process, fd: u64) -> Result<(), i64> {
     }
 }
 
-// ------------------------------------------------------------
-// Syscalls without the Big Kernel Lock
-// ------------------------------------------------------------
+// --- Syscalls without the Big Kernel Lock ---
 //
 // Without the BKL: getpid, uptime, write (console, stdout, files) and
 // files and directories: open, close, read from a file / stdin buffer, readkey from the buffer,
