@@ -416,7 +416,7 @@ impl Drop for ChanEnd {
                 }
                 super::kbuf::give(cost);
                 mine.len.store(q.len(), Ordering::SeqCst);
-                let _ = mine.chans.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| Some(v.saturating_sub(chans)));
+                let _ = mine.chans.try_update(Ordering::SeqCst, Ordering::SeqCst, |v| Some(v.saturating_sub(chans)));
                 #[cfg(selftest)]
                 if n > 0 {
                     drain_probe::batch(cost, n);

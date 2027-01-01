@@ -12,6 +12,7 @@
 # Caught only on KVM: there the PIT interrupts lost while CPU 0 had interrupts off are delivered
 # afterwards, one after another (QEMU's default; ticks pending on a line masked in the I/O APIC are
 # dropped instead); TCG does not do that, and the old rule then counts right.
+# So no kernel-irqchip=split here, unlike in every other script: with it the PIT is QEMU's, not KVM's.
 # Logs: logs/clock-mutant-NAME.log (QEMU) and logs/clock-mutants.out (the builds).  A mutant not
 # caught (a time-out included), or a failed control start, also keeps
 # logs/clock-mutant-NAME-FAIL-DATE-TIME.log, which the next run does not overwrite.
@@ -39,6 +40,7 @@ esac
 OVMF_CODE="/usr/share/OVMF/OVMF_CODE_4M.fd"
 [ -f "$OVMF_CODE" ] || OVMF_CODE="/usr/share/OVMF/OVMF_CODE.fd"
 [ -f "$OVMF_CODE" ] || { echo "OVMF not found (sudo apt install ovmf)"; exit 3; }
+. "$T/iommu/device.sh"
 
 # tests/test.sh (or QEMU from run-qemu.sh) still running?  It holds host port 58082, and this
 # script rebuilds build/ under it.
@@ -54,7 +56,7 @@ fi
 run_clock() {
   local args=(qemu-system-x86_64 -machine q35 -m 512M -smp "$SMP" "${ACCEL_ARGS[@]}"
     -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE"
-    -device amd-iommu,intremap=off
+    -device "$IOMMU_DEV"
     -netdev user,id=net0 -device e1000e,netdev=net0,addr=03
     -device qemu-xhci,id=xhci,addr=07
     -drive if=none,id=usbboot,format=raw,file=fat:"$ROOT/build",readonly=on

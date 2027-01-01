@@ -380,7 +380,10 @@ def trace(log, nsids, where, end):
             stopped = after = 0
         elif what == "mmio_stopped":
             stopping = True
-            stopped, after = stopped + 1, 0
+            # Only a first stop starts the count: after an end was announced, or a stop, a command stays counted.
+            if stopped == 0 and shut == 0:
+                after = 0
+            stopped += 1
         elif what == "mmio_shutdown_set":
             if shut == 0:
                 after = 0
@@ -471,6 +474,10 @@ def trace_test():
         ("a flush between two notifications", firmware + kernel + told + io(0) + told, "both", "shutdown=2", "1 commands after the first"),
         ("a write between two notifications", firmware + kernel + io(0) + told + write(boot) + told, "both", "shutdown=2", "1 commands after the first"),
         ("a flush before the last write only", firmware + kernel + io(0) + write(boot) + told, "both", "shutdown=1", "no flush between"),
+        ("a flush after the end, then a stop", firmware + kernel + told + io(0) + down, "both", "shutdown=1", "1 commands after the first"),
+        ("a flush between two notifications, then a stop", firmware + kernel + told + io(0) + told + down, "both", "shutdown=2", "1 commands after the first"),
+        ("a read between two stops", firmware + kernel + down + io(2) + down, "both", "stopped", "then 1 commands"),
+        ("an end in order, then a stop", firmware + kernel + io(0) + told + down, "both", "shutdown=1", None),
         ("a start after the end", firmware + kernel + io(0) + told + up, "both", "shutdown=1", "started after a shutdown"),
         ("a shutdown nobody asked for", firmware + kernel + told, "both", "", "nobody asked for"),
     ]

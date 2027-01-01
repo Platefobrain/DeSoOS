@@ -1,4 +1,4 @@
-# DeSo OS <img src="https://img.shields.io/badge/version-0.95.6-1f6feb?style=for-the-badge" alt="Version 0.95.6">
+# DeSo OS <img src="https://img.shields.io/badge/version-0.95.7-1f6feb?style=for-the-badge" alt="Version 0.95.7">
 <p>
   Written from scratch in Rust: its own boot loader, kernel, file system, TCP/IP, TLS 1.3, authenticated time and a
   graphical desktop
@@ -65,7 +65,7 @@ It has been tested in QEMU and on a real 16-thread AMD laptop with xHCI USB, an 
 
 ## Quick start
 
-Needs a Linux host with a Rust toolchain (edition 2024), binutils, `python3`, and for QEMU `qemu-system-x86` and OVMF
+Needs a Linux host with a Rust toolchain (1.95 or newer), binutils, `python3`, and for QEMU `qemu-system-x86` and OVMF
 (`sudo apt install ovmf qemu-system-x86`).
 
 ```bash
@@ -81,6 +81,8 @@ the computer's disks**:
 ./make-usb.sh --list                 # list USB disks
 ./make-usb.sh /media/$USER/<LABEL>   # build and copy DeSo OS to a FAT32 stick
 ```
+
+Newer desktops mount a stick in `/run/media/$USER/` instead of `/media/$USER/`: `lsblk` shows where.
 
 Every build option, the QEMU settings, the test scripts, real hardware step by step and the shell's commands:
 [`docs/GUIDE.md`](docs/GUIDE.md).

@@ -283,6 +283,8 @@ Any FAT32 USB stick works (for example a new, empty one). The whole system is a 
 ./make-usb.sh /media/$USER/<LABEL>   # build and copy DeSo OS to the mounted stick
 ```
 
+Newer desktops (Linux Mint 27) mount a stick in `/run/media/$USER/` instead of `/media/$USER/`: `lsblk` shows where.
+
 The script **does not format anything**. It checks that the target is FAT32 on a USB disk (not
 a system disk) and refuses to overwrite another boot loader (e.g. an OS installer) unless you
 add `--overwrite`. Sticks formatted as exFAT/NTFS (common for large, new ones) must be

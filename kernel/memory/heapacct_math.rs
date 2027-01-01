@@ -102,12 +102,12 @@ pub fn sat_inc_local(c: &core::sync::atomic::AtomicU64) {
     c.store(c.load(Relaxed).saturating_add(1), Relaxed);
 }
 
-/// +n on a counter several CPUs write: a `fetch_update` loop, never `fetch_add`;
+/// +n on a counter several CPUs write: a `try_update` loop, never `fetch_add`;
 /// stays at u64::MAX.  `true` when it saturated.
 pub fn sat_add_shared(c: &core::sync::atomic::AtomicU64, n: u64) -> bool {
     use core::sync::atomic::Ordering::Relaxed;
     let mut hit = false;
-    let _ = c.fetch_update(Relaxed, Relaxed, |v| {
+    let _ = c.try_update(Relaxed, Relaxed, |v| {
         let (s, sat) = sat_add(v, n);
         hit = sat;
         Some(s)
@@ -135,7 +135,7 @@ pub fn live_on_alloc(
     heap_max: u64,
 ) -> Option<u64> {
     use core::sync::atomic::Ordering::Relaxed;
-    match live.fetch_update(Relaxed, Relaxed, |v| live_add(v, size)) {
+    match live.try_update(Relaxed, Relaxed, |v| live_add(v, size)) {
         Ok(prev) => {
             let now = prev + size; // checked_add above succeeded
             peak.fetch_max(now, Relaxed);
@@ -155,7 +155,7 @@ pub fn live_on_alloc(
 /// unchanged) adds one to `overflow`.
 pub fn live_on_free(live: &core::sync::atomic::AtomicU64, overflow: &core::sync::atomic::AtomicU64, size: u64) {
     use core::sync::atomic::Ordering::Relaxed;
-    if live.fetch_update(Relaxed, Relaxed, |v| live_sub(v, size)).is_err() {
+    if live.try_update(Relaxed, Relaxed, |v| live_sub(v, size)).is_err() {
         sat_inc_shared(overflow);
     }
 }

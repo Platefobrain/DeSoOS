@@ -2,6 +2,28 @@
 
 Format: newest on top. Dates in Central European time.
 
+## v0.95.7 — 2027-01-01 (the tests on a newer QEMU and Rust)
+
+A new computer for the tests: Linux Mint 27, QEMU 10.2.1, Rust 1.101. The kernel does the same as before. ABI 1.5, unchanged.
+
+- **IOMMU TEST failed on QEMU 10.2: "isolated edu wrote into a frame outside its buffers".** From 10.2 on QEMU's AMD-Vi translates the DMA
+  of a device only with its new option `dma-remap=on`; without it every transfer passes, whatever the tables say. `tests/iommu/device.sh`
+  (new) turns it on where QEMU knows it, for every test with an IOMMU. An older QEMU gets the same arguments as before.
+- That QEMU logs every IO_PAGE_FAULT with address 0 and as a read. The test takes such a record when the device is right; that the memory
+  outside was not touched is checked as strictly as before.
+- **The judge of QEMU's traces forgot a command once more** (review of v0.95.6): after a shutdown notification, or after a stop, a later
+  stop set the count of commands back to zero. Now only the first stop does. `trace-test`: 34 made-up traces, 26 of them bad.
+- `fetch_update` of the atomic types is `try_update` in newer Rust (17 warnings with 1.101): renamed. Needs Rust 1.95 or newer.
+- **With KVM, QEMU 10.2.1 often stood still in the firmware**, before the first line of DeSo OS: 15 of 36 starts on the new computer. With
+  `kernel-irqchip=split` (the PIC, the I/O APIC and the PIT in QEMU, not in KVM) 6 of 6 started, and so did 6 of 6 without KVM. Every script
+  that starts QEMU with KVM uses it now, `run-qemu.sh` too; only `clock-mutants.sh` does not, its mutant shows only with the PIT of KVM.
+- INSTALL TEST and RECOVERY TEST end a start that has not said a line from DeSo OS in 60 s ("stopped before DeSo OS") instead of waiting
+  600 s. It is a failure, never tried again.
+- **MEM TEST 6/6 had a race of its own:** a task that the scheduler let run late found the whole budget taken by the other three and held
+  nothing. Now each of the four takes one block first and waits for the others; the rest they still take against each other.
+- README, GUIDE: newer desktops mount a stick in `/run/media/$USER/`.
+- Results (docs/RELEASE.md): INSTALL 98/98, RECOVERY 89/89 and IOMMU mutants 7/7 (KVM), `test.sh` 52/52 (TCG and KVM).
+
 ## v0.95.6 — 2026-12-30 (corrections from a review)
 
 Review of v0.95.5 (f0a0f2e). ABI 1.5, unchanged.

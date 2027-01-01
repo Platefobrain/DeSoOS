@@ -1726,7 +1726,7 @@ pub fn reap() -> usize {
                 i += 1;
             }
         }
-        let _ = DEAD_TASKS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |d| Some(d.saturating_sub(dead.len())));
+        let _ = DEAD_TASKS.try_update(Ordering::Relaxed, Ordering::Relaxed, |d| Some(d.saturating_sub(dead.len())));
     });
     let n = dead.len();
     // Heap measurement: the ended tasks' counters before they go.

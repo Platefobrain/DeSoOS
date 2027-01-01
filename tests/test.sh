@@ -74,7 +74,7 @@ ACCEL="${ACCEL:-tcg}"
 case "$ACCEL" in
   kvm)
     [ -w /dev/kvm ] || { echo "ACCEL=kvm: no access to /dev/kvm (sudo usermod -aG kvm $USER, then log out)"; exit 3; }
-    ACCEL_ARGS=(-accel kvm -cpu host) ;;
+    ACCEL_ARGS=(-accel kvm,kernel-irqchip=split -cpu host) ;;
   tcg) ACCEL_ARGS=(-accel tcg,thread=multi -cpu max) ;;
   *) echo "ACCEL: tcg or kvm (got: $ACCEL)"; exit 3 ;;
 esac
@@ -259,6 +259,7 @@ NAMES_HOST=$(grep -ac "^\[NAMES HOST TEST\] [0-9]/5 .* PASS" "$LOG_NAMES" || tru
 OVMF_CODE="/usr/share/OVMF/OVMF_CODE_4M.fd"
 [ -f "$OVMF_CODE" ] || OVMF_CODE="/usr/share/OVMF/OVMF_CODE.fd"
 [ -f "$OVMF_CODE" ] || { echo "OVMF not found (sudo apt install ovmf)"; exit 3; }
+. "$T/iommu/device.sh"
 
 # A separate, empty test disk – disk.img with your files stays untouched.
 TEST_DISK="$ROOT/build-test-disk.img"
@@ -309,7 +310,7 @@ QEMU=(qemu-system-x86_64
   -machine q35 -m 512M -smp "$SMP"
   "${ACCEL_ARGS[@]}"
   -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE"
-  -device amd-iommu,intremap=off
+  -device "$IOMMU_DEV"
   -netdev user,id=net0,hostfwd=tcp:127.0.0.1:58082-:8081 -device e1000e,netdev=net0,mac=52:54:00:12:34:56,addr=03
   -device qemu-xhci,id=xhci,p2=8,p3=8,addr=07
   -drive if=none,id=usbboot,format=raw,file=fat:"$ROOT/build",readonly=on
@@ -450,7 +451,7 @@ if [ "$CODE" = 33 ] && [ -z "$LOOP" ]; then
   START6=$(date +%s)
   QEMU6=(qemu-system-x86_64 -machine q35 -m 512M -smp "$SMP" "${ACCEL_ARGS[@]}"
     -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE"
-    -device amd-iommu,intremap=off
+    -device "$IOMMU_DEV"
     -netdev user,id=net0 -device e1000e,netdev=net0,addr=03
     -device qemu-xhci,id=xhci,addr=07
     -drive if=none,id=usbboot,format=raw,file=fat:"$ROOT/build",readonly=on

@@ -4,7 +4,7 @@
 
 ACCEL="${ACCEL:-tcg}"
 case "$ACCEL" in
-  kvm) ACCEL_ARGS=(-accel kvm -cpu host) ;;
+  kvm) ACCEL_ARGS=(-accel kvm,kernel-irqchip=split -cpu host) ;;
   tcg) ACCEL_ARGS=(-accel tcg,thread=multi -cpu max) ;;
   *) echo "ACCEL: kvm or tcg (got: $ACCEL)"; exit 3 ;;
 esac
@@ -120,7 +120,9 @@ boot() {
     -trace pci_nvme_io_cmd -trace pci_nvme_admin_cmd -trace pci_nvme_write -trace "pci_nvme_mmio_st*" -trace "pci_nvme_mmio_shutdown*" -D "$TRACE" \
     -serial stdio -display none -no-reboot < /dev/null > "$Q" 2>&1 &
   QPID=$!
-  local limit=600
+  # A start that says nothing from DeSo OS in the first minute hangs in the firmware or in QEMU: no
+  # use to wait for the long limit.  It is a failure like any other, never tried again.
+  local limit=600 first=60 alive=0
   while kill -0 "$QPID" 2>/dev/null; do
     if [ "$mode" = power ] && grep -aq "POWER OFF at" "$Q"; then
       kill -9 "$QPID" 2>/dev/null; off=1; break
@@ -146,6 +148,15 @@ boot() {
       sleep 1; kill -9 "$QPID" 2>/dev/null
       echo "[$TAG HOST TEST] start $N ($phase): kernel panic" >> "$LOG"
       break
+    fi
+    if [ "$alive" = 0 ] && [ "$t" -ge $((first * 5)) ]; then
+      if grep -aq "\[DeSo OS\]\|DSSEL:\|\[BOOT\]" "$Q"; then
+        alive=1
+      else
+        kill -9 "$QPID" 2>/dev/null
+        echo "[$TAG HOST TEST] start $N ($phase): stopped before DeSo OS - not a line from it in $first s (firmware or QEMU)" >> "$LOG"
+        break
+      fi
     fi
     if [ "$t" -ge $((limit * 5)) ]; then
       kill -9 "$QPID" 2>/dev/null

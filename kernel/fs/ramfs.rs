@@ -70,7 +70,7 @@ fn node_cost(name: &str) -> u64 {
 /// Takes `n` bytes of the ramfs limit – ERROR_NO_SPACE above it.
 fn charge(n: u64) -> Result<()> {
     use core::sync::atomic::Ordering::SeqCst;
-    RAMFS_BYTES.fetch_update(SeqCst, SeqCst, |u| u.checked_add(n).filter(|&t| t <= RAMFS_MAX)).map(|_| ()).map_err(|_| FsError::NoSpace)
+    RAMFS_BYTES.try_update(SeqCst, SeqCst, |u| u.checked_add(n).filter(|&t| t <= RAMFS_MAX)).map(|_| ()).map_err(|_| FsError::NoSpace)
 }
 
 fn refund(n: u64) {
@@ -91,7 +91,7 @@ impl FileInner {
         let old = self.data.len;
         if new_len > old {
             let delta = (new_len - old) as u64;
-            if RAMFS_BYTES.fetch_update(SeqCst, SeqCst, |u| u.checked_add(delta).filter(|&n| n <= RAMFS_MAX)).is_err() {
+            if RAMFS_BYTES.try_update(SeqCst, SeqCst, |u| u.checked_add(delta).filter(|&n| n <= RAMFS_MAX)).is_err() {
                 return Err(FsError::NoSpace);
             }
             if self.data.grow(new_len).is_err() {

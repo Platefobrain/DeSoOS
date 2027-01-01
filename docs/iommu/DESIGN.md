@@ -124,7 +124,7 @@ The kernel has no proof beyond the specification – that is stated in the limit
 
 A kernel task (`iommu-events`) reads it every 100 ms: `[IOMMU] IO_PAGE_FAULT device … address … (write|read)` – the
 first 16, then every 1000th; other events the first 16; an overflowing log is restarted. QEMU 8.2 blocks but logs no
-IO_PAGE_FAULT; on the test laptop the faults appear (seen with the firmware's USB DMA before the handoff existed).
+IO_PAGE_FAULT; QEMU 10.2 blocks only with `dma-remap=on` (`tests/iommu/device.sh`) and logs the fault with address 0, as a read; on the test laptop the faults appear (seen with the firmware's USB DMA before the handoff existed).
 
 ## 9. Tests
 

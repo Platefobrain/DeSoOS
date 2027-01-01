@@ -530,7 +530,7 @@ impl Drop for HeapTicket {
         let b = self.bytes;
         // Never below 0: a ticket given back that was not counted is a bug, counted (and
         // RESERVED left as it is – the other holders' bytes stay promised).
-        if RESERVED.fetch_update(Ordering::AcqRel, Ordering::Acquire, |r| r.checked_sub(b)).is_err() {
+        if RESERVED.try_update(Ordering::AcqRel, Ordering::Acquire, |r| r.checked_sub(b)).is_err() {
             RESERVE_UNDERFLOW.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -555,7 +555,7 @@ impl Drop for HeapTicket {
 /// are bounded by the lists' size limits, far below the 8 MiB reserve.
 pub fn reserve(bytes: usize) -> Option<HeapTicket> {
     use core::sync::atomic::Ordering;
-    let before = RESERVED.fetch_update(Ordering::AcqRel, Ordering::Acquire, |r| r.checked_add(bytes)).ok()?;
+    let before = RESERVED.try_update(Ordering::AcqRel, Ordering::Acquire, |r| r.checked_add(bytes)).ok()?;
     #[cfg(selftest)]
     let promised_before = before;
     // Mutant (MEM TEST 4/5 must catch it): the check forgets what is already promised.
@@ -576,7 +576,7 @@ pub fn reserve(bytes: usize) -> Option<HeapTicket> {
         Some(HeapTicket { bytes })
     } else {
         // Out again (never below 0: these bytes were added just above).
-        let _ = RESERVED.fetch_update(Ordering::AcqRel, Ordering::Acquire, |r| r.checked_sub(bytes));
+        let _ = RESERVED.try_update(Ordering::AcqRel, Ordering::Acquire, |r| r.checked_sub(bytes));
         None
     }
 }
@@ -607,7 +607,7 @@ pub fn reserved_max() -> usize {
 #[cfg(mem_mutant = "doublerelease")]
 pub fn release_again(bytes: usize) {
     use core::sync::atomic::Ordering;
-    if RESERVED.fetch_update(Ordering::AcqRel, Ordering::Acquire, |r| r.checked_sub(bytes)).is_err() {
+    if RESERVED.try_update(Ordering::AcqRel, Ordering::Acquire, |r| r.checked_sub(bytes)).is_err() {
         RESERVE_UNDERFLOW.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -1180,9 +1180,9 @@ fn note_large_free(layout: Layout) {
     use core::sync::atomic::Ordering::Relaxed;
     use watch::*;
     B_FREE[bucket(layout.size())].fetch_add(1, Relaxed);
-    let _ = LIVE_N.fetch_update(Relaxed, Relaxed, |v| Some(v.saturating_sub(1)));
+    let _ = LIVE_N.try_update(Relaxed, Relaxed, |v| Some(v.saturating_sub(1)));
     let block = block_size(layout) as u64;
-    let _ = LIVE_B.fetch_update(Relaxed, Relaxed, |v| Some(v.saturating_sub(block)));
+    let _ = LIVE_B.try_update(Relaxed, Relaxed, |v| Some(v.saturating_sub(block)));
 }
 
 /// The watch for [RESULT-MEM] and MEM TEST.

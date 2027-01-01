@@ -866,10 +866,12 @@ fn isolation_check(a: pci::Address, id: u16) -> Result<String, String> {
         }
         let fi = amdvi::faults();
         let note = if fi.count > faults0 {
-            if fi.last_dev != id as u64 || !fi.last_write || fi.last_addr & !0xFFF != f {
+            // QEMU 10.2 logs every fault with address 0 and as a read.
+            let bare = fi.last_addr == 0 && !fi.last_write;
+            if fi.last_dev != id as u64 || !bare && (!fi.last_write || fi.last_addr & !0xFFF != f) {
                 return Err(alloc::format!("wrong IO_PAGE_FAULT: device {:#x} address {:#x} write {}", fi.last_dev, fi.last_addr, fi.last_write));
             }
-            String::from(" (IO_PAGE_FAULT logged)")
+            String::from(if bare { " (IO_PAGE_FAULT logged, without its address)" } else { " (IO_PAGE_FAULT logged)" })
         } else {
             String::from(" (no IO_PAGE_FAULT logged by this IOMMU)")
         };

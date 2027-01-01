@@ -343,6 +343,54 @@ timings move by ±15% from run to run on the same build).
 
 ---
 
+## v0.95.7 — 2027-01-01
+
+**Status: the tests work on QEMU 10.2 and Rust 1.101 (Linux Mint 27); the kernel does the same as v0.95.6. ABI 1.5, unchanged. QEMU only so far, not
+run on a real SSD.**
+
+### Tests
+
+v0.95.6 on Dawid's computer with the new system (KVM, QEMU 10.2.1), 2026-12-31: `tests/test.sh` 51/52 – IOMMU TEST, the reason is in the
+CHANGELOG.
+
+In Claude's workspace (TCG, two cores, QEMU 10.2.1), 2026-12-31 and 2027-01-01:
+
+- `tests/iommu-mutants.sh`: IOMMU TEST 13/13, mutants **7/7**.
+- `tests/install-test.sh`: **98/98** (113 starts, 852 s); `tests/recovery-test.sh`: **89/89** (86 starts, 539 s).
+- `installdisk.py trace-test`: 26 bad traces refused, 8 good ones accepted.
+- `tests/test.sh`: **not passed**, three runs of 51/52. IOMMU TEST passed in each; MEM TEST part 6 failed in two (a task got no block, the others
+  had taken the room before it ran), TIME TEST in one (775 timer ticks in a second – the host too slow). The starts after the first one
+  (audio without MSI, restart, one stick, soak) were therefore not run.
+
+On Dawid's computer (v0.95.6, KVM), the night to 2027-01-01: `tests/install-test.sh` stood still at start 13, before the kernel. Six starts
+each with eight sets of options: 21 of 36 started with KVM, 6 of 6 with KVM and `kernel-irqchip=split`, 6 of 6 without KVM; each of
+the 15 that did not start stopped before the first line of DeSo OS. Six starts are few: the full runs with KVM have to confirm it.
+
+After the last three changes (split, the limit of 60 s, MEM TEST 6/6), in Claude's workspace (TCG, two cores, QEMU 8.2.2), 2027-01-01:
+
+- MEM TEST alone: 6/6 in five runs of five; mutant `budgetskip` still caught (the other memory mutants not run).
+- `tests/install-test.sh`: **98/98** (113 starts, 977 s); `tests/recovery-test.sh`: **89/89** (86 starts, 590 s).
+- A QEMU made to say nothing: each start ended after 60 s as "stopped before DeSo OS", a failure.
+- `tests/test.sh`: **not passed**, 51/52: MEM TEST passed, TIME TEST failed (758 timer ticks in a second – the host too slow). The starts
+  after the first one were not run.
+
+**On Dawid's computer, v0.95.7, 2027-01-01 (Linux Mint 27, QEMU 10.2.1, Rust 1.101): everything passed at the first run.**
+
+- `tests/install-test.sh` (KVM): **98/98** (113 starts, 803 s); `tests/recovery-test.sh` (KVM): **89/89** (86 starts, 504 s). None of the 199
+  starts stood still in the firmware: `kernel-irqchip=split` is confirmed.
+- `tests/test.sh`: **52/52** with TCG (934 s) and with KVM (703 s), 455 tests each, the starts after the first one included.
+- `tests/iommu-mutants.sh` (KVM): IOMMU TEST 13/13, mutants **7/7**.
+
+Not run with v0.95.7: the mutants of the install, recovery and update tests, `update-test.sh`, `mem-mutants.sh` (but `budgetskip`),
+`fs-mutants.sh`, `clock-mutants.sh`, `sdk-test.sh`, `pkg-test.sh`.
+
+### Known
+
+- `clock-mutants.sh` needs the PIT of KVM and runs without `kernel-irqchip=split`: on QEMU 10.2.1 its starts can still stand still.
+- What was known in v0.95.6 stays.
+
+---
+
 ## v0.95.6 — 2026-12-30
 
 **Status: three corrections from the review of v0.95.5, before the first installation on a real SSD. ABI 1.5, unchanged. QEMU only so far, not run

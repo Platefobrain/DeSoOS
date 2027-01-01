@@ -16,7 +16,7 @@ static DENIED: AtomicU64 = AtomicU64::new(0);
 
 /// All of `n` or nothing.
 pub fn try_take(n: u64) -> bool {
-    let ok = USED.fetch_update(SeqCst, SeqCst, |u| u.checked_add(n).filter(|&x| x <= KBUF_MAX)).is_ok();
+    let ok = USED.try_update(SeqCst, SeqCst, |u| u.checked_add(n).filter(|&x| x <= KBUF_MAX)).is_ok();
     if !ok {
         DENIED.fetch_add(1, SeqCst);
     }
@@ -26,7 +26,7 @@ pub fn try_take(n: u64) -> bool {
 /// Up to `n` bytes (as much as fits) – returns the amount reserved.
 pub fn take_upto(n: u64) -> u64 {
     let mut got = 0;
-    let _ = USED.fetch_update(SeqCst, SeqCst, |u| {
+    let _ = USED.try_update(SeqCst, SeqCst, |u| {
         got = n.min(KBUF_MAX.saturating_sub(u));
         Some(u + got)
     });

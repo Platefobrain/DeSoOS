@@ -13,7 +13,8 @@
 //   4/6 32 programs write to DeSoFS at once with the heap just under the gate: some are refused,
 //       the rest finish; no grant ever put the heap plus the promises above the line; the heap
 //       never came closer than 4 MiB to its maximum; nothing stays promised;
-//   6/6 one budget for the heap and the large blocks: 4 tasks take blocks at once – two of
+//   6/6 one budget for the heap and the large blocks: 4 tasks take blocks at once (one
+//       each, then as many as they get) – two of
 //       128 KiB from the heap, two of 256 KiB from the large-block area – up to the gate's line
 //       (not to the refusal: the kernel's own infallible allocations need the rest), hold them:
 //       budget = heap + large (a stable read), never above the maximum; all back after;
@@ -628,9 +629,10 @@ const P6_ROUNDS: u64 = 3;
 static P6_BLOCKS: [[core::sync::atomic::AtomicUsize; P6_MAX]; P6_TASKS] =
     [const { [const { core::sync::atomic::AtomicUsize::new(0) }; P6_MAX] }; P6_TASKS];
 /// The round the test is in (0 = stop), whether it is giving back, and per task the last round
-/// it reached the line in, and the last round it gave everything back in.
+/// it has its first block in (or none), reached the line in, and gave everything back in.
 static P6_ROUND: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static P6_GIVE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static P6_FIRST: [core::sync::atomic::AtomicU64; P6_TASKS] = [const { core::sync::atomic::AtomicU64::new(0) }; P6_TASKS];
 static P6_HELD: [core::sync::atomic::AtomicU64; P6_TASKS] = [const { core::sync::atomic::AtomicU64::new(0) }; P6_TASKS];
 static P6_BACK: [core::sync::atomic::AtomicU64; P6_TASKS] = [const { core::sync::atomic::AtomicU64::new(0) }; P6_TASKS];
 static P6_COUNT: [core::sync::atomic::AtomicUsize; P6_TASKS] = [const { core::sync::atomic::AtomicUsize::new(0) }; P6_TASKS];
@@ -671,7 +673,18 @@ fn p6_task(k: usize) {
                 }
                 P6_BLOCKS[k][n].store(p as usize, SeqCst);
                 n += 1;
+                // A task that the scheduler lets run late would find the budget used up by the
+                // others: nobody takes a second block before everyone has the first.
+                if n == 1 {
+                    P6_FIRST[k].store(round, SeqCst);
+                    let end = ticks() + 15_000;
+                    while P6_ROUND.load(SeqCst) == round && P6_FIRST.iter().any(|f| f.load(SeqCst) != round) && ticks() < end {
+                        core::hint::spin_loop();
+                    }
+                }
             }
+            // Also without a block – the others must not wait for it.
+            P6_FIRST[k].store(round, SeqCst);
             P6_COUNT[k].store(n, SeqCst);
             P6_HELD[k].store(round, SeqCst);
             // Hold until the test has looked.
@@ -698,6 +711,7 @@ fn part6(_fill: &mut Fill, _base: usize) -> R {
     P6_GIVE.store(0, SeqCst);
     P6_EXITED.store(0, SeqCst);
     for k in 0..P6_TASKS {
+        P6_FIRST[k].store(0, SeqCst);
         P6_HELD[k].store(0, SeqCst);
         P6_BACK[k].store(0, SeqCst);
     }

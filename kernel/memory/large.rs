@@ -371,7 +371,7 @@ fn release(slot: usize, addr: u64, mapped: usize, bytes: usize) {
         a.slots[slot] = EMPTY;
     }
     let sub = |b: usize| {
-        let _ = USED.fetch_update(Relaxed, Relaxed, |u| Some(u.saturating_sub(b)));
+        let _ = USED.try_update(Relaxed, Relaxed, |u| Some(u.saturating_sub(b)));
     };
     sub(bytes);
     if cfg!(mem_mutant = "doublecount") {

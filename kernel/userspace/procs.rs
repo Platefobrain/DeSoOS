@@ -277,7 +277,7 @@ pub fn on_exit(me: TaskId, kind: ExitKind) {
             if pp.exiting.load(Ordering::SeqCst) {
                 return Push::Refused;
             }
-            let _ = pp.live_children.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_sub(1));
+            let _ = pp.live_children.try_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_sub(1));
             z.push(Zombie { pid: me, status });
             pp.child_gen.fetch_add(1, Ordering::SeqCst);
             Push::Done

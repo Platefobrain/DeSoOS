@@ -31,7 +31,7 @@ cd "$ROOT"
 
 ACCEL="${ACCEL:-tcg}"
 case "$ACCEL" in
-  kvm) ACCEL_ARGS=(-accel kvm -cpu host) ;;
+  kvm) ACCEL_ARGS=(-accel kvm,kernel-irqchip=split -cpu host) ;;
   tcg) ACCEL_ARGS=(-accel tcg,thread=multi -cpu max) ;;
   *) echo "ACCEL: kvm or tcg (got: $ACCEL)"; exit 3 ;;
 esac

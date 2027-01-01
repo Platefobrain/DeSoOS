@@ -771,7 +771,7 @@ fn table_record(i: usize, s: &Scope, cal: Option<CalSample>, sw: SwSample) -> u6
         _ => None,
     };
     // The tested rule itself (heapacct_math.rs, MEM HOST TEST 1/6): the largest per-call need.
-    let _ = row.need_max.fetch_update(Relaxed, Relaxed, |n| Some(need_after(n, clean_held, s.rise)));
+    let _ = row.need_max.try_update(Relaxed, Relaxed, |n| Some(need_after(n, clean_held, s.rise)));
     let need = call_need(clean_held, s.rise);
     if sw.n > 0 {
         if sat_add_shared(&row.sw_calls, 1) {

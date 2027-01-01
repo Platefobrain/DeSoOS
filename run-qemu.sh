@@ -44,7 +44,7 @@ ACCEL="${ACCEL:-tcg}"
 case "$ACCEL" in
   kvm)
     [ -w /dev/kvm ] || { echo "ACCEL=kvm: no access to /dev/kvm (sudo usermod -aG kvm $USER, then log out)"; exit 1; }
-    ACCEL_ARGS=(-accel kvm -cpu host) ;;
+    ACCEL_ARGS=(-accel kvm,kernel-irqchip=split -cpu host) ;;
   tcg) ACCEL_ARGS=(-accel tcg,thread=multi -cpu max) ;;
   *) echo "ACCEL: tcg or kvm (got: $ACCEL)"; exit 1 ;;
 esac

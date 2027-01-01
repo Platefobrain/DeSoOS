@@ -10,13 +10,14 @@ TIMEOUT="${TIMEOUT:-240}"
 case "$ACCEL" in
   kvm)
     [ -w /dev/kvm ] || { echo "ACCEL=kvm: no access to /dev/kvm (sudo usermod -aG kvm $USER, then log out)"; exit 3; }
-    ACCEL_ARGS=(-accel kvm -cpu host) ;;
+    ACCEL_ARGS=(-accel kvm,kernel-irqchip=split -cpu host) ;;
   tcg) ACCEL_ARGS=(-accel tcg,thread=multi -cpu max) ;;
   *) echo "ACCEL: tcg or kvm (got: $ACCEL)"; exit 3 ;;
 esac
 OVMF_CODE="/usr/share/OVMF/OVMF_CODE_4M.fd"
 [ -f "$OVMF_CODE" ] || OVMF_CODE="/usr/share/OVMF/OVMF_CODE.fd"
 [ -f "$OVMF_CODE" ] || { echo "OVMF not found (sudo apt install ovmf)"; exit 3; }
+. "$ROOT/tests/iommu/device.sh"
 
 # tests/test.sh (or QEMU from run-qemu.sh) still running?  It holds host port 58082, and
 # this script rebuilds build/ under it.
@@ -31,7 +32,7 @@ run_phase() {
   local args=(qemu-system-x86_64 -machine q35 -m 512M -smp "$SMP" "${ACCEL_ARGS[@]}"
     -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE")
   if [ "$3" = 1 ]; then
-    args+=(-device amd-iommu,intremap=off)
+    args+=(-device "$IOMMU_DEV")
   fi
   args+=(-netdev user,id=net0 -device e1000e,netdev=net0,addr=03
     -device qemu-xhci,id=xhci,addr=07
